@@ -1,0 +1,17 @@
+# CMake package for qwan. Defines the imported target qwan::qwan.
+#
+#   find_package(qwan CONFIG REQUIRED)
+#   target_link_libraries(app PRIVATE qwan::qwan)
+
+set(qwan_VERSION "@QWAN_VERSION@")
+set(qwan_PREFIX "@QWAN_PREFIX@")
+
+if(NOT TARGET qwan::qwan)
+    add_library(qwan::qwan STATIC IMPORTED)
+    set_target_properties(qwan::qwan PROPERTIES
+        IMPORTED_LOCATION "${qwan_PREFIX}/@QWAN_LIBDIR@/libqwan.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${qwan_PREFIX}/include"
+        INTERFACE_LINK_LIBRARIES "m")
+endif()
+
+set(qwan_FOUND TRUE)

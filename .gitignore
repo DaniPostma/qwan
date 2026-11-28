@@ -1,0 +1,8 @@
+/build/
+/compiled/*.qbin
+/compiled/*.json
+/organize-plan.json
+/chat history
+*.o
+*.a
+.DS_Store

@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: qwan
+Description: QWAN .qbin compiled model format and runtime
+Version: @VERSION@
+Libs: -L${libdir} -lqwan -lm
+Cflags: -I${includedir}
