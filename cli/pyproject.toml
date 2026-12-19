@@ -1,0 +1,21 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "qwan-studio"
+version = "1.0.0"
+description = "QWAN Studio — terminal workbench for compiled reasoning"
+requires-python = ">=3.11"
+dependencies = [
+    "textual>=8.2",
+    "pydantic>=2.0",
+    "typer>=0.12",
+    "pytest-asyncio>=0.24",
+]
+
+[project.scripts]
+qwan-studio = "qwan_studio.cli:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
