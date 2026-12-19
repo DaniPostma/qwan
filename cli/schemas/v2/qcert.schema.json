@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://qwan.studio/schemas/v2/qcert.schema.json",
+  "title": "qcert",
+  "description": "QWAN Studio portable proof certificate, schema v2 (§7.3).",
+  "type": "object",
+  "required": [
+    "schema_version", "kind", "proof_id", "bank_digest", "status",
+    "goal", "claim", "admission", "nodes", "edges", "provenance"
+  ],
+  "properties": {
+    "schema_version": {"const": 2},
+    "kind": {"const": "qcert"},
+    "proof_id": {"type": "string", "pattern": "^prf_[0-9a-f]{12}$"},
+    "bank_digest": {"type": "string"},
+    "engine_version": {"type": ["string", "null"]},
+    "engine_build": {"type": ["string", "null"]},
+    "created_at": {"type": ["string", "null"]},
+    "status": {"enum": ["certified", "abstained"]},
+    "goal": {"type": "string"},
+    "claim": {"type": "string"},
+    "answer": {"type": ["string", "null"]},
+    "root": {"type": ["string", "null"]},
+    "rejection": {"type": ["string", "null"]},
+    "admission": {
+      "type": "object",
+      "required": ["admitted"],
+      "properties": {
+        "admitted": {"type": "boolean"},
+        "energy": {"type": ["number", "null"]},
+        "threshold": {"type": ["number", "null"]},
+        "op": {"type": ["string", "null"]},
+        "spectral_gap": {"type": ["number", "null"]},
+        "spectral_gap_threshold": {"type": ["number", "null"]},
+        "gap_op": {"type": ["string", "null"]},
+        "confidence": {"type": ["number", "null"]}
+      },
+      "additionalProperties": true
+    },
+    "checks": {"type": "array"},
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "kind"],
+        "properties": {
+          "id": {"type": ["string", "integer"]},
+          "kind": {"type": "string"},
+          "token": {"type": ["string", "null"]},
+          "relation": {"type": ["string", "null"]},
+          "doc_id": {"type": ["integer", "null"]},
+          "rule_id": {"type": ["integer", "null"]},
+          "provenance": {"type": ["string", "null"]},
+          "section": {"type": ["array", "null"]},
+          "energy": {"type": ["number", "null"]},
+          "weight": {"type": ["number", "null"]},
+          "premises": {"type": "array"}
+        },
+        "additionalProperties": true
+      }
+    },
+    "edges": {"type": "array", "items": {"type": "object"}},
+    "provenance": {
+      "type": "object",
+      "properties": {"records": {"type": "array", "items": {"type": "object"}}},
+      "additionalProperties": true
+    },
+    "evidence": {"type": ["object", "null"]},
+    "options_digest": {"type": ["string", "null"]},
+    "signature": {"type": ["object", "null"]}
+  },
+  "additionalProperties": true
+}
