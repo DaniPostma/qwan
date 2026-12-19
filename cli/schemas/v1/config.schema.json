@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "ConfigShowResult": {
+      "additionalProperties": false,
+      "properties": {
+        "origins": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Origins",
+          "type": "object"
+        },
+        "requires_restart": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Requires Restart",
+          "type": "array"
+        },
+        "values": {
+          "additionalProperties": true,
+          "title": "Values",
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
+    "VersionResult": {
+      "additionalProperties": false,
+      "properties": {
+        "bank_format": {
+          "default": "qbin-v1_1",
+          "title": "Bank Format",
+          "type": "string"
+        },
+        "build": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Build"
+        },
+        "engine": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Engine"
+        },
+        "protocol": {
+          "default": 1,
+          "title": "Protocol",
+          "type": "integer"
+        },
+        "schemas": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Schemas",
+          "type": "object"
+        },
+        "studio": {
+          "title": "Studio",
+          "type": "string"
+        }
+      },
+      "required": [
+        "studio"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "config",
+  "type": "object"
+}
