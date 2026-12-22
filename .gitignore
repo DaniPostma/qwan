@@ -1,8 +1,50 @@
+# Build outputs
 /build/
+build/
 /compiled/*.qbin
 /compiled/*.json
-/organize-plan.json
-/chat history
 *.o
 *.a
+
+# Compiled model banks, weights and native libraries
+*.qbin
+*.qbin.*
+*.gguf
+*.onnx
+*.so
+*.so.*
+
+# Python and tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.qwan/
+
+# Runtime state and local logs
+*.qstate.weights
+chat history
+the-vault.md
+/config/compiled/
+/config/dataset/
+/tools/compiled/
+/tools/dataset/
+/tools/benchmark-report.html
+
+# Local datasets and corpora (kept on disk, never committed)
+/dataset/
+
+# Local notes, ledgers, and scratch files
+/idea.md
+/ternary.md
+/scratch.md
+/journal/
+/development/
+/cli/SHARED_CONTEXT.md
+/tools/mappings/
+
+# Vendored and downloaded dependencies
+/third_party/
+/models/
+
+# OS noise
 .DS_Store
