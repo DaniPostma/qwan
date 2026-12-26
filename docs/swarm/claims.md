@@ -214,7 +214,7 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
 
 | Agent | Role | Owned paths | Status |
 |-------|------|-------------|--------|
-| A16 | Modal / Overlay System | `cli/src/studio/shell/modals/`, `docs/swarm/A16-report.md` | claimed — implementing modal stack, overlay manager, focus trap, escape semantics, confirm/prompt dialogs, wizard shell, sheet/drawer patterns, best-effort backdrop, keyboard/mouse, empty/loading/error states, inline help, plain/16-color fallback |
+| A16 | Modal / Overlay System | `cli/src/studio/shell/modals/`, `docs/swarm/A16-report.md` | done — landed: modal stack, overlay manager, focus trap, escape semantics, confirm/prompt dialogs, wizard shell, sheet/drawer patterns, best-effort backdrop, keyboard/mouse, empty/loading/error states, inline help, plain/16-color fallback |
 
 ### Run 4 A16 conventions
 
