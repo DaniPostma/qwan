@@ -1,272 +1,214 @@
-# A17 — `qwan train` (Run 2) report
+# A17 — Latent Reasoning Engine (Run 3)
 
 **Owner:** A17
-**Scope:** `cli/src/commands/train/` excluding `cli/src/commands/train/tui/` (owned by A18).
-**Deliverable status:** complete (10 Python modules, no TODO/FIXME stubs).
+**Owned paths:** `src/reasoning/latent/`, `docs/swarm/A17-report.md`
+**Deliverable status:** complete (headers + implementations, no TODO/FIXME stubs,
+C++17 standard library only).
+**Note:** this report replaces the Run 2 A17 `qwan train` CLI report in this
+slot; Run 2 train command files were not modified by this pass.
 
-> Verification note: per Run 2 hard rules this agent did **not** execute any
-> compile/build/run/test/lint/check or git command. Verification was limited to
-> manual inspection of every file (imports, syntax, control flow, and cross-module
-> contracts). No runtime result is claimed.
+> Verification note: per swarm hard rules this agent did **not** compile,
+> build, run, test, check, lint, or run git commands. Verification was by
+> manual inspection of every file (shapes, control flow, accounting, and
+> cross-header contracts). No runtime result is claimed.
 
 ## Shipped files
 
 | File | Responsibility |
 | --- | --- |
-| `cli/src/commands/train/__init__.py` | Public API re-exports; `run`/`handle` aliases for `run_train`; TUI hook re-export. |
-| `cli/src/commands/train/cli.py` | argparse parser (`add_train_arguments`, `build_parser`, `TrainArgumentParser`), `run_train`, `main`, human/JSON error and summary emission, dry-run output, TUI dispatch. |
-| `cli/src/commands/train/config.py` | `TrainConfig` dataclass, aliases/coercion, layered merge (defaults < `qwan.toml` < `QWAN_TRAIN_*` < CLI), minimal TOML parser fallback for Python 3.10, `runner_arguments()`. |
-| `cli/src/commands/train/errors.py` | `ExitCode` IntEnum, `Diagnostic`, `TrainError` hierarchy, `map_returncode`, `signal_exit_code`. |
-| `cli/src/commands/train/log_parser.py` | `TrainEvent`, tolerant JSONL + human `key=value` parser, ANSI stripping, `LogParser`, `parse_stream`. |
-| `cli/src/commands/train/process.py` | Executable discovery, `RunnerSpec`, `ProcessLauncher`/`SubprocessLauncher`, `ProcessHandle`/`SubprocessHandle`, `SignalManager`, `SubprocessTrainRunner`, `CallableTrainRunner`, `run_process`, `run_training`. |
-| `cli/src/commands/train/checkpoints.py` | Checkpoint metadata/sidecar discovery, resume resolution, history discovery, `RunHistoryWriter`, `make_run_id`. |
-| `cli/src/commands/train/validation.py` | `validate_config`, `validate_or_raise`, `DryRunPlan`, `build_dry_run_plan`. |
-| `cli/src/commands/train/render.py` | `MetricsTracker`, `build_summary`, plain/JSON/Rich-log/Rich-Live renderers, `create_renderer`. |
-| `cli/src/commands/train/tui_bridge.py` | Lazy A18 TUI loader/launcher (`load_train_tui`, `is_train_tui_available`, `launch_train_tui`). |
+| `src/reasoning/latent/latent_types.hpp` | Status/halt-reason enums, `LatentConfig` (thought budget, halting/fast-path, token-space cost model, cache config), `LatentWeights`/`Matrix`, `LatentState`, `ThoughtState`, request/result types, `AccountingStats`, cache/trace/hook record types. |
+| `src/reasoning/latent/latent_hooks.hpp` | Dependency-free `FastWeightHook` and `TraceCacheHook` interfaces plus `std::function`-backed `FunctionFastWeightHook` / `FunctionTraceCacheHook` adapters. |
+| `src/reasoning/latent/latent_reasoner.hpp` / `.cpp` | Vector-space inner loop: init, iterative recurrent attention/FFN blocks, adaptive halting and fast path, readout, cache integration, hook orchestration, compute/bandwidth accounting. |
+| `src/reasoning/latent/thought_cache.hpp` / `.cpp` | Thread-safe bounded thought cache: exact content-hash lookup then embedding cosine-similarity reuse, LRU eviction, byte/entry limits, hit/eviction stats. |
+| `src/reasoning/latent/thought_state.hpp` / `.cpp` | Deterministic little-endian binary serialization/deserialization of `ThoughtState` with magic/version/shape validation and CRC-32, plus binary file save/load. |
+| `src/reasoning/latent/latent.hpp` | Umbrella header for integrators. |
 
-No files outside the owned paths were modified.
+## Latent inner loop (no tokens)
 
-## Command flags
+`LatentReasoner::reason(ReasonRequest, ReasonResult)` runs entirely in float32
+vector space; no tokenizer, sampler, or token emission is called.
 
-Positional: `SPEC` (optional, alias of `--spec`).
+1. **Query identity** — `query_hash` is caller-supplied or computed with
+   deterministic FNV-1a 64 over the embedding’s float bits
+   (`hash_embedding`).
+2. **Reuse** — internal `ThoughtCache` lookup (hash then embedding cosine
+   similarity, isolated by config+weights fingerprint), then optional external
+   `TraceCacheHook` lookup. Both short-circuit with 0 thought steps.
+3. **Latent state init** — input embedding is projected through optional
+   `init_proj [dim, input_dim]` + `init_bias`, or copied when `init_proj` is
+   empty and `input_dim == dim`. The state is `[slots, dim]` (broadcast from
+   the initial vector across slots), enabling multi-slot latent attention.
+4. **Thought steps** — up to the budget (`request.thought_budget` override,
+   else `config.max_thought_steps`; `0` is legal). Each step applies
+   `recurrent_blocks` residual blocks:
+   - weightless RMSNorm (`rms_eps`) per slot;
+   - multi-head self-attention across latent slots (`heads` divides `dim`,
+     Q/K/V `[dim,dim]`, scaled dot-product + stable softmax, output projection
+     `Wo`);
+   - residual step `h += step_size * attn_out`;
+   - RMSNorm + SiLU FFN (`w1 [hidden,dim]`, `w2 [dim,hidden]`) residual update.
+   Weights are supplied through `LatentWeights`; missing blocks are
+   deterministically seeded (SplitMix64, Xavier-like scale) from `config.seed`.
+5. **Readout** — pooling mode `MeanPool` (default), `LastSlot`, or `FirstSlot`,
+   then optional `readout_proj [readout_dim, dim]` + `readout_bias` (identity
+   copy when empty and `readout_dim == dim`).
+6. **Results** — `ReasonResult` contains final latent state, readout,
+   steps/halt reason/difficulty/last relative delta, cache/fast-path flags,
+   accounting, and a populated `ThoughtState`.
 
-Core: `--spec PATH`, `--dataset PATH`, `--epochs N`, `--batch-size N`, `--lr RATE`, `--min-lr RATE`.
+The loop is deterministic for fixed inputs, config, and weights (no RNG in the
+inner loop; deterministic hash/similarity/cache ordering).
 
-Optimizer / clipping: `--optimizer {sgd,adam,adamw}` (aliases `adam_w`, `adam-w`), `--weight-decay F`, `--momentum F`, `--nesterov`, `--beta1/--beta2/--eps`, `--max-grad-norm F`, `--max-grad-value F`.
+## Thought budget, adaptive halting, fast-path skip
 
-Schedule: `--schedule {constant,linear,cosine,cosine_warm_restarts,step,inverse_sqrt}` plus aliases (`const`, `none`, `warmup_decay`, `step_decay`, `inv_sqrt`, `cosine_restarts`, `warm_restarts`), `--warmup-steps`, `--total-steps`, `--decay-steps`, `--decay-rate`, `--power`, `--restart-period`, `--restart-mult`, `--cycle-min-lr`.
+- **Thought budget knob:** `LatentConfig::max_thought_steps` plus per-request
+  `ReasonRequest::thought_budget` (`-1` uses config; `0` forces zero steps).
+- **Difficulty:** `norm(pool(latent)) / (norm + difficulty_scale)`; 0 is easy.
+- **Fast path (0 steps):** before any thought step, a query halts as
+  `HaltReason::FastPath` if the halting head (when present) gives probability
+  `>= halt_threshold`, or if `difficulty <= fast_path_threshold`. The decision
+  can be forced with `fast_path_override` (1 = force fast path, 2 = force full
+  reasoning). Fast path still performs init + readout and populates cache.
+- **Adaptive halting during steps:** after each step (`step >= min_steps`),
+  stop with `Converged` when relative latent change
+  `||h_new - h_old|| / (||h_old|| + 1e-6) <= convergence_eps`, or with
+  `HaltingHead` when a linear halting head `sigmoid(w·pool(h) + b)` reaches
+  `halt_threshold`. Otherwise the loop stops at `StepBudget`.
+- Other stop reasons: `Cancelled` (optional callback polled before each step),
+  `CacheHit`, `TraceCacheHit`. `budget_steps` and `budget_unused` are recorded.
 
-Run control: `--checkpoint-dir DIR` (default `checkpoints`), `--resume [PATH|latest]` (bare `--resume` = `latest`), `--seed N`, `--precision {fp32,fp16,bf16}` (aliases `float32`, `f32`, `full`, `float16`, `f16`, `half`, `bfloat16`), `--device {cpu,auto}` (aliases `default`, `host`), `--cpu`, `--grad-accum N`, `--eval-every N`, `--log-format {human,plain,json,jsonl}` (aliases `pretty`, `rich`, `text`, `ndjson`, `json-lines`), `--log-every N`, `--max-seq-len N`, `--objective {causal,mlm}` (aliases `causal_lm`, `autoregressive`, `masked`, `masked_lm`), `--shuffle` / `--no-shuffle`, `--drop-last`, `--early-stop-patience N`, `--checkpoint-every-steps N`, `--checkpoint-every-epochs N`, `--keep-history` / `--no-history`.
+## Thought state serialization
 
-Output / UI: `--json`, `--no-tui`, `--live` (one-shot Rich Live dashboard), `--dry-run`.
+`serialize_thought_state` / `deserialize_thought_state` (and binary file
+`save_thought_state` / `load_thought_state`) encode query hash, config
+fingerprint, dim/slots, steps, halt reason, difficulty, last delta, flattened
+latent state, readout, and a trailing CRC-32/IEEE. Magic `"QWLT"`, format
+version `1`, little-endian fixed-width fields, exact header size 60 bytes.
+Deserialization validates magic, version, `dim*slots == latent_count`,
+halt-reason range, exact payload length, and CRC; failures return
+`Status::CorruptData` / `IoError` and leave `out` untouched.
 
-Meta: `--config PATH`, `--runner PATH`.
+## Thought cache
 
-All argparse options use `SUPPRESS` defaults so only explicitly supplied flags
-enter the merge layer.
+- Keys: `query_hash` (+ config/weights fingerprint), with optional embedding
+  for similarity reuse.
+- **Hash path:** exact `(query_hash, config_hash)` match wins, LRU updated.
+- **Embedding path:** when enabled, scans same-config entries with matching
+  `embedding_dim`, computes cosine similarity, accepts the highest
+  `>= similarity_threshold`; returns `CacheLookupInfo` with hit kind, entries
+  scanned, bytes compared, MACs, similarity.
+- Bounded by `max_entries` and `max_bytes`; LRU eviction is deterministic;
+  duplicate keys update in place; oversized entries are rejected and counted.
+- Thread-safe via `std::mutex`; engine clears cache on initialize /
+  `set_weights` so stale dimensions/weights cannot be reused.
+- Cache hits return the cached latent state + readout with 0 thought steps and
+  use the cached entry’s original step count as the token-space counterfactual
+  baseline for savings accounting.
 
-## Configuration precedence and sources
+## Fast-weights and trace-cache integration hooks
 
-`defaults < qwan.toml < QWAN_TRAIN_* environment < CLI flags`.
+**`FastWeightHook`** (pointer set on the engine, no link-time dependency on a
+fast-weight store):
+- `begin_query(HookQueryInfo, HookAccounting&)` — once before the step loop
+  (only when steps will run).
+- `before_step(LatentState&, HookStepInfo, HookAccounting&)` — may mutate the
+  latent state in place (e.g. apply a low-rank fast-weight delta).
+- `after_step(const LatentState&, HookStepInfo, HookAccounting&)` — observe
+  updated state / update fast weights.
+- `end_query(HookQueryInfo, const HookAccounting&)` — cleanup.
+Hook-reported `bytes_read`, `bytes_written`, `macs`, `flops` are added into
+the request accounting. `FunctionFastWeightHook` wraps lambdas/callables.
 
-- `qwan.toml` discovery: `--config PATH` → `$QWAN_CONFIG` → nearest `qwan.toml`
-  walking up from `cwd`/process cwd.
-- Reads the `[train]` table; if absent, accepts top-level scalar keys that map
-  to known train fields (does not pull unrelated tables such as `[compile]`).
-- Key aliases include `model`/`model_spec` → `spec`, `data`/`data_dir` → `dataset`,
-  `learning_rate`/`base_lr` → `lr`, `scheduler`/`lr_schedule` → `schedule`,
-  `ckpt_dir`/`checkpoint_directory` → `checkpoint_dir`, `resume_from`/`checkpoint`
-  → `resume`, `dtype` → `precision`, `grad_accum_steps` → `grad_accum`,
-  `eval_interval` → `eval_every`, `format` → `log_format`, etc.
-- Env: `QWAN_TRAIN_<FIELD>` (case-insensitive field names with `_` or `-`).
-  Special: `QWAN_TRAIN_TUI=false` maps to `no_tui=true`; `QWAN_TRAIN_JSON=true`
-  triggers JSON error output; `QWAN_TRAIN_BIN` selects the runner binary;
-  `QWAN_NO_TUI=true` disables TUI dispatch; `QWAN_DEBUG=true` prints tracebacks.
-- Unknown TOML keys / unknown `QWAN_TRAIN_*` env vars produce non-fatal
-  warnings; invalid values or bad syntax produce config errors (exit 3).
-- `--cpu` forces `effective_device == "cpu"`.
-- Python 3.11+ uses stdlib `tomllib`; Python 3.10 uses the built-in minimal TOML
-  subset parser (comments, tables, dotted keys, inline tables, arrays, strings,
-  numbers, booleans).
+**`TraceCacheHook`**:
+- `lookup(HookQueryInfo, TraceRecord&, bool& found, HookAccounting&)` runs
+  before init; an accepted hit must match `dim`, `slots`, latent length
+  (`dim*slots`), and readout length, and short-circuits with 0 steps
+  (`HaltReason::TraceCacheHit`).
+- `store(const TraceRecord&, HookAccounting&)` receives completed traces
+  (including fast-path/budget-0 results). Hook failures surface as
+  `Status::HookError`.
 
-## Native runner contract
+`FunctionTraceCacheHook` adapts callables. Both hooks are optional; either can
+be used independently of the internal `ThoughtCache`.
 
-The runner is the self-based C++ `qwan-train` executable. Discovery order:
+## Compute / bandwidth accounting
 
-1. `--runner` / `runner` config key.
-2. `$QWAN_TRAIN_BIN`.
-3. Repository/cwd build candidates: `build/qwan-train`, `build/bin/qwan-train`,
-   `build/train/qwan-train`, `build/Release/qwan-train`, `build/Debug/qwan-train`,
-   `bin/qwan-train`.
-4. `qwan-train` on `$PATH`.
+`AccountingStats` reports per-request:
 
-An explicit configured runner that cannot be resolved does not silently fall
-back to another binary.
+- `thought_steps`, `budget_steps`, `budget_unused`, `halting_checks`;
+- compute: `matmul_macs`, `elementwise_flops`, `hook_macs`, `hook_flops`,
+  `total_flops() = 2*matmul_macs + elementwise_flops + 2*hook_macs +
+  hook_flops` (`cache_lookup_macs` reported separately);
+- bandwidth: `latent_weight_bytes_read`, `latent_state_bytes_read`,
+  `latent_state_bytes_written`, `input_embedding_bytes_read`,
+  `hook_bytes_read/written`, `cache_lookup_bytes`, `latent_bytes()` total;
+- token-space comparison: `token_space_baseline_steps`,
+  `token_space_tokens`, `token_space_bytes`, `tokens_emitted` (always 0 for
+  the latent path), `bytes_saved`, `bandwidth_ratio`;
+- flags: `cache_hit`, `trace_cache_hit`, `fast_path`.
 
-`TrainConfig.runner_arguments()` builds the deterministic argv tail and
-`build_runner_spec()` prepends the resolved executable. Selected options are
-emitted explicitly so the native runner does not need to guess defaults:
+### How it saves bandwidth vs token-space CoT
+
+Token-space chain-of-thought must (a) emit tokens autoregressively and (b)
+re-read model weights and growing KV context for every emitted token, plus
+decode/attention overhead. The latent engine emits **zero tokens**; each
+thought step only reads its recurrent-block weights and the small latent state
+`[slots, dim]`, and the context never grows with emitted tokens.
+
+Per thought step, with `D=dim`, `F=hidden_dim`, `S=slots`, `B=recurrent_blocks`:
+
+- latent block weights read = `B * (4*D^2 + 2*F*D) * 4` bytes;
+- latent MACs = `B * (4*D^2*S + 2*S^2*D + 2*F*D*S)` (attention + FFN);
+- latent state traffic is `O(B*S*D)` floats, independent of sequence length;
+- plus optional halting-head / hook / cache lookup bytes.
+
+Counterfactual token-space CoT cost configured by
+`TokenSpaceCostModel` (caller supplies the target token model’s measured
+per-token traffic; no numbers are hardcoded/fabricated):
 
 ```
-<executable> --spec S --dataset D --epochs N --batch-size N --lr R --min-lr R
---optimizer NAME --weight-decay F [sgd: --momentum F --nesterov]
-[adam|adamw: --beta1 F --beta2 F --eps F] --max-grad-norm F --max-grad-value F
---schedule NAME --warmup-steps N --total-steps N
-[step: --decay-steps N --decay-rate F] [inverse_sqrt: --power F]
-[cosine_warm_restarts: --restart-period F --restart-mult F --cycle-min-lr R]
---checkpoint-dir DIR [--resume PATH] --seed N --precision DTYPE --device cpu
-[--cpu] --grad-accum N --eval-every N --log-format human|plain|jsonl
---log-every N --max-seq-len N --objective NAME [--no-shuffle] [--drop-last]
---early-stop-patience N --checkpoint-every-steps N --checkpoint-every-epochs N
+tokens = baseline_steps * tokens_per_thought_step
+token_space_bytes = tokens * (weight_bytes_per_token + kv_bytes_per_token)
+                  + baseline_steps * fixed_bytes_per_step
+bytes_saved = max(0, token_space_bytes - latent_bytes)
+bandwidth_ratio = latent_bytes / token_space_bytes   (0 if baseline unset)
 ```
 
-`--log-format` passed to the runner is `plain` or `jsonl` when configured,
-otherwise `human` (`--json` and `human` both request human runner output while
-the Python side formats/aggregates). The child also receives
-`QWAN_TRAIN_LOG_FORMAT=<config.log_format>` and `PYTHONUNBUFFERED=1`, runs with
-stdin `/dev/null` unless a stream is injected, and is started in a new session
-/ process group on POSIX.
+`baseline_steps` is the executed thought-step count (for cache/trace hits it
+is the original cached step count). If the token model’s per-token traffic is
+set, the savings and ratio are filled automatically; with the default zero
+cost model the baseline is reported as 0 rather than inventing a figure. Easy
+queries on the fast path execute 0 thought steps (no latent loop, no tokens,
+no KV growth); cache hits skip init/loop/readout compute entirely.
 
-### Log contract
+## Integration notes
 
-Parsed by `log_parser.py`, tolerating both JSONL and human `key=value` lines:
-
-- Events kinds: `train`/`metric`, `eval`, `checkpoint`, `error`, `status`,
-  `log`, `raw`.
-- Recognised keys/aliases: `step`/`global_step`, `epoch`, `loss`/`train_loss`,
-  `eval_loss`/`val_loss`/`validation_loss`, `lr`/`learning_rate`,
-  `grad_norm`/`gnorm`, `tokens_per_sec`/`tok/s`/`tps`, `valid_tokens`/`tokens`,
-  `elapsed`/`elapsed_s`, `eta`/`eta_s`, `checkpoint`/`path`/`ckpt`,
-  `checkpoint_kind`, `message`/`msg`.
-- Human lines may use prefixes `[train]`, `train:`, `[eval]`, `eval:`,
-  `[checkpoint]`, `checkpoint:`, `error:`, `status:`, or plain `key=value`.
-- JSON objects may be flat events or wrapped `{"type": ..., "payload": {...}}`;
-  `type`/`event`/`kind` are normalised (e.g. `train.metric` → `train`).
-- ANSI escapes are stripped; unknown lines become `raw` events and are still
-  forwarded to renderers.
-- `TrainEvent.to_dict()` is JSON-serialisable and reused for history records.
-
-### Subprocess abstraction and signals
-
-- `ProcessLauncher.launch(RunnerSpec, stdin=...) -> ProcessHandle` is the
-  injectable boundary; `SubprocessLauncher` is the default using
-  `subprocess.Popen(text=True, utf-8)` with piped stdout/stderr.
-- Reader threads pump both streams into a queue; `run_process` parses lines in
-  arrival order, records events, and invokes `on_event` (callback failures are
-  collected as warnings, never aborting the run).
-- `SignalManager` temporarily installs SIGINT/SIGTERM/SIGBREAK handlers on the
-  main thread and restores them afterwards. The first signal is forwarded to
-  the child process group; a second signal escalates to `kill()`.
-- Ctrl-C / SIGINT maps to exit 130; SIGTERM maps to 143. Child return codes are
-  mapped through `map_returncode` (0 → 0, 1..7 → matching `ExitCode`, signal
-  codes → 130/143, other non-zero → 7).
-- `CallableTrainRunner` adapts an in-process callable/binding with the same
-  event and `ProcessResult` contract.
-
-## Renderers
-
-`create_renderer(config, stdout=, stderr=)` selects:
-
-- `--json`: logs go to **stderr** (`PlainRenderer` for human/plain, `JsonRenderer`
-  for json/jsonl) so stdout carries exactly one final JSON document.
-- `--log-format json|jsonl`: one JSON object per parsed event on stdout.
-- `--log-format plain`: `PlainRenderer` (`[train] step=... loss=...` lines).
-- human (default): Rich log renderer when Rich is importable, else plain.
-- `--live`: one-shot `RichLiveRenderer` with a Rich Live panel (header, metrics
-  table, progress bar, checkpoint line, last log lines), active only when Rich
-  is available and stdout is a TTY. The panel is stopped on completion and a
-  final summary table/state line is printed; it never retains terminal control.
-
-`MetricsTracker` accumulates latest/best train and eval loss, LR, grad norm,
-throughput, tokens, elapsed/ETA, checkpoint list, and error state. The final
-result (human summary or JSON document) contains: `ok`, `status`, `exit_code`,
-`returncode`, `run_id`, `duration`, `duration_human`, `metrics`, `config`,
-`checkpoint_dir`, `command`, optional `signal`, `error`, `warnings`, and
-`diagnostics`.
-
-## Checkpoints, resume, and history
-
-- Checkpoint discovery scans `--checkpoint-dir` recursively for files with
-  extensions `.qbin`, `.ckpt`, `.checkpoint`, `.chk`, `.bin` (`.json`/`.jsonl`
-  excluded) or files with an accompanying `.json` / `.meta.json` /
-  `.metadata.json` sidecar, and directories containing `metadata.json`.
-- Metadata is inferred from filenames (`stepN`, `epochN`, `loss0.123`,
-  `best`/`latest`/`final`/`resume`) and overlaid with JSON sidecar /
-  `metadata.json` fields (`step`/`global_step`, `epoch`, `loss`/`train_loss`,
-  `eval_loss`/`val_loss`, `lr`/`learning_rate`, `kind`/`checkpoint_kind`,
-  nested `metadata` object supported).
-- `--resume` resolves in order: explicit path, path relative to checkpoint dir,
-  checkpoint filename match under the directory, or `latest`/`auto`/`last` →
-  newest valid checkpoint. Missing resume target → exit 5 (`NOT_FOUND`);
-  under `--dry-run` the unresolved resume becomes a warning and the plan still
-  prints.
-- History readers look for `history.jsonl`, `metrics.jsonl`, `events.jsonl`,
-  `log.jsonl`, `training_history.json`, `history.json`, and `runs/*.json`.
-- `RunHistoryWriter` appends `run_start`, one record per parsed `TrainEvent`,
-  and `run_end` records to `<checkpoint-dir>/history.jsonl`, each tagged with
-  `run_id` and timestamp. I/O failures are non-fatal and reported as warnings
-  in the final summary. `--no-history` disables writing.
-
-## Validation and dry-run
-
-`validate_config` checks:
-
-- Scalar ranges: epochs ≥ 1, batch-size ≥ 1, grad-accum ≥ 1, seed ≥ 0,
-  eval-every ≥ 0, log-every ≥ 1, max-seq-len ≥ 0, early-stop-patience ≥ 0,
-  checkpoint intervals ≥ 0.
-- Optimizer/schedule parameters: LR/min-LR finite and ≥ 0 with min-lr ≤ lr,
-  weight decay ≥ 0, momentum/beta1/beta2 in [0, 1), Nesterov requires
-  momentum > 0, eps > 0, clip values ≥ 0; warmup ≥ 0, total-steps ≥ 1,
-  decay rate in (0, 1], power > 0, restart period/mult ≥ 1, cycle-min-lr ≥ 0
-  and ≤ lr, step schedule requires decay-steps ≥ 1.
-- Enum values for optimizer, schedule, precision, device, log-format, objective.
-- Device must resolve to CPU (self-based runner); non-fp32 precision on CPU is a
-  warning.
-- Inputs: at least one of `--spec` / `--dataset` required; provided paths must
-  exist (spec must be a file); missing spec or dataset individually is a
-  warning. Explicit resume paths must exist.
-- `--json` with `--live`/human formats emits warnings.
-
-`--dry-run` validates, resolves resume when possible, discovers existing
-checkpoints/history, prints a human plan or a single JSON `DryRunPlan`
-(`argv`, `command`, `executable`, `runner_found`, counts, `resume_resolved`,
-diagnostics) and exits without creating directories or spawning a process. A
-missing runner is a warning in dry-run (exit 0) and a launch error in a real run
-(exit 6).
-
-## TUI hook (A18)
-
-`tui_bridge.py` lazily imports `cli/src/commands/train/tui` and prefers the
-contract:
-
-```python
-def launch_train_tui(
-    config: TrainConfig,
-    *,
-    runner: TrainRunner | None = None,
-    history_writer: RunHistoryWriter | None = None,
-    stdout=None,
-    stderr=None,
-    stdin=None,
-) -> int | None: ...
-```
-
-It also accepts `run_tui`, `launch`, `run_app`, `run`, an optional `tui.app`
-submodule, or classes `TrainTUI` / `TrainApp` / `TrainUI` / `QwanTrainApp`
-(instantiating with `config` and calling `.run()`). Keyword arguments are
-filtered by `inspect.signature`, so the TUI can accept a subset or `**kwargs`.
-The TUI is auto-launched only when stdin/stdout are TTYs, `--no-tui`, `--live`,
-`--json`, and `QWAN_NO_TUI=true` are all absent, and an entry point exists.
-Exit codes are passed through; if the TUI package/entry point is unavailable
-the command silently falls back to the one-shot renderer. If the TUI module
-exists but fails to import/launch, that error is surfaced (not masked).
-
-## Exit codes
-
-| Code | Meaning |
-| --- | --- |
-| 0 | Success (also `--help`, successful dry-run with warnings only) |
-| 1 | Generic failure / I/O failure |
-| 2 | Usage / argument error, TUI launch wrapper misuse |
-| 3 | Configuration error (parse, invalid value, bad config path, checkpoint-dir creation) |
-| 4 | Validation error |
-| 5 | Not found (missing resume checkpoint / target) |
-| 6 | Launch error (executable missing in real run, not executable, spawn failure) |
-| 7 | Runtime failure (child failure/unexpected internal error) |
-| 130 | Interrupted (SIGINT) |
-| 143 | Terminated (SIGTERM) |
-
-`--json` guarantees stdout contains exactly one JSON object (error object
-`{"ok": false, "error": ..., "exit_code": ...}` or success summary/dry-run
-plan); human diagnostics, warnings, and event logs go to stderr.
-
-## Async / concurrency notes and known limits
-
-- Log pumping uses daemon threads per stream and a queue; callback and history
-  writer exceptions are captured so training continues.
-- `TUI` auto-launch requires interactive stdin+stdout TTYs and a loadable A18
-  entry point; currently `cli/src/commands/train/tui/` exposes neither, so the
-  bridge falls back to one-shot output until A18 lands the entry point.
-- No automated tests were added or executed in this run (hard rule); the
-  implementation is self-contained and relies only on Python standard library
-  plus optional Rich for human/live output and optional Textual via A18.
+- **Fast weights (A16/adapters/run 3 runtime):** implement `FastWeightHook`
+  (or wrap a lambda via `FunctionFastWeightHook`) and call
+  `engine.set_fast_weight_hook(&hook)`. Apply fast-weight transforms in
+  `before_step`; feed observed deltas back to the fast-weight store in
+  `after_step`; report touched bytes/MACs through `HookAccounting` so
+  `latent_bytes()` stays accurate. The hook receives `HookStepInfo` with the
+  1-based step, total budget, dim/slots, and block count.
+- **Trace cache:** attach `TraceCacheHook` with `set_trace_cache_hook(&hook)`.
+  Lookups run after the internal thought cache and before latent init; stored
+  traces contain query hash, embedding, latent state, readout, steps, halt
+  reason, and difficulty. Keep external trace keys compatible with
+  `hash_embedding` / `query_hash` if cross-sharing with the internal cache.
+- **No tokenizer dependency:** input is an embedding pointer/width; an
+  upstream intent/embedding stage supplies it, and a downstream composer
+  consumes `ReasonResult::readout` or `ThoughtState::readout`. `ThoughtState`
+  can be persisted with `save_thought_state` and replayed/audited later.
+- **Build wiring:** root `CMakeLists.txt` currently globs explicit source
+  directories and does not list `src/reasoning/latent/`; the integrator should
+  add `${CMAKE_CURRENT_SOURCE_DIR}/src/reasoning/latent/*.cpp` to
+  `QWAN_LIB_SOURCES` (or a separate static target). No root/shared files were
+  modified by A17 per ownership rules.
+- **Cache configuration:** `LatentConfig::cache` controls entry/byte caps and
+  similarity threshold; disable with `use_thought_cache=false` or
+  `cache.enabled=false`. Similarity reuse compares raw `input_dim` embeddings
+  via cosine similarity and only across entries with the same
+  config+weights fingerprint.
+- **Defaults:** `dim=64`, `slots=1`, `hidden=2*dim`, `heads=1`,
+  `max_thought_steps=8`, `recurrent_blocks=1`, fast-path threshold 0.15,
+  halting threshold 0.85, convergence eps 1e-3. All are configuration knobs.
