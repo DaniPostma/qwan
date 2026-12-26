@@ -537,7 +537,6 @@ bool GraphExecutor::bind_output_owned(const std::string& name_or_id, DType dtype
     t.dtype = dtype == DType::Unknown ? mit->second.dtype : dtype;
     t.shape = shape.empty() ? mit->second.shape : std::move(shape);
     if (t.quant.empty()) t.quant = mit->second.quant;
-    if (!normalize_bound_tensor(id, t, true, error)) return false;
     uint64_t numel = 0;
     uint64_t expected = 0;
     if (!shape_numel(t.shape, numel) ||
@@ -548,6 +547,7 @@ bool GraphExecutor::bind_output_owned(const std::string& name_or_id, DType dtype
     auto storage = std::make_shared<std::vector<uint8_t>>((size_t)expected, 0);
     t.data = storage->empty() ? nullptr : storage->data();
     t.bytes = expected;
+    if (!normalize_bound_tensor(id, t, true, error)) return false;
     owned_storage_[id] = storage;
     BoundTensor b;
     b.tensor = t;
