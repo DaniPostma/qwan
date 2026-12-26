@@ -62,6 +62,13 @@ from .dispatch import (
     PaletteDispatcher,
     report_error,
 )
+from .fixtures import (
+    FIXTURE_NAMES,
+    PaletteFixture,
+    build_fixture,
+    fixture_state_matrix,
+    render_fixture,
+)
 from .fuzzy import (
     damerau_levenshtein,
     did_you_mean,
@@ -196,6 +203,7 @@ __all__ = [
     "E_NOT_FOUND",
     "E_VETO",
     "EMPTY_QUERY_RECENT",
+    "FIXTURE_NAMES",
     "EMPTY_QUERY_RECENTS",
     "EnablementContext",
     "ExecutionResult",
@@ -215,6 +223,7 @@ __all__ = [
     "PaletteEntry",
     "PaletteEvent",
     "PaletteGroup",
+    "PaletteFixture",
     "PaletteHelpEntry",
     "PaletteHook",
     "PaletteMatch",
@@ -240,6 +249,7 @@ __all__ = [
     "build_argument_prompt",
     "build_builtin_commands",
     "build_confirmation",
+    "build_fixture",
     "build_palette_widget",
     "build_preview",
     "build_preview_async",
@@ -259,6 +269,7 @@ __all__ = [
     "did_you_mean",
     "disabled_reason_for",
     "effective_keys",
+    "fixture_state_matrix",
     "fold",
     "format_discoverability_plain",
     "format_keycap",
@@ -292,6 +303,7 @@ __all__ = [
     "refresh_context",
     "register_callable_commands",
     "register_manifest_contributions",
+    "render_fixture",
     "render_palette",
     "report_error",
     "request_action",
