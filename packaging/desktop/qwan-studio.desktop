@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=QWAN Studio
+GenericName=Local Neural Retrieval Workbench
+Comment=Inspect models, browse settings, and train local QWAN models
+Exec=qwan-studio %F
+TryExec=qwan-studio
+Icon=qwan-studio
+Terminal=true
+Categories=Development;Science;Education;
+Keywords=qwan;studio;neural;retrieval;model;qbin;settings;train;
+StartupNotify=false

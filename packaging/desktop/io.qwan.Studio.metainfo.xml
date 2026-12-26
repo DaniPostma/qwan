@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.qwan.Studio</id>
+  <name>QWAN Studio</name>
+  <summary>Local-first neural retrieval workbench</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      QWAN Studio is the terminal workbench for QWAN projects. It opens local
+      qbin model banks, inspects graph and tensor metadata, runs adaptation and
+      training workflows, browses the schema-defined settings, and manages
+      project files.
+    </p>
+    <p>
+      Every operation runs on the local machine against local project files.
+      QWAN Studio does not require a hosted inference service and does not
+      send telemetry.
+    </p>
+  </description>
+  <launchable type="desktop-id">qwan-studio.desktop</launchable>
+  <provides>
+    <binary>qwan-studio</binary>
+    <binary>qwan</binary>
+  </provides>
+  <url type="homepage">https://github.com/DaniPostma/qwan</url>
+  <url type="bugtracker">https://github.com/DaniPostma/qwan/issues</url>
+  <url type="vcs-browser">https://github.com/DaniPostma/qwan</url>
+  <categories>
+    <category>Development</category>
+    <category>Science</category>
+    <category>Education</category>
+  </categories>
+  <keywords>
+    <keyword>qwan</keyword>
+    <keyword>qbin</keyword>
+    <keyword>neural</keyword>
+    <keyword>retrieval</keyword>
+    <keyword>model</keyword>
+    <keyword>studio</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+</component>
