@@ -1475,4 +1475,326 @@ preflight_install_targets() {
     fi
 }
 
-# __QWAN_APPEND_4__
+# ---------------------------------------------------------------------------
+# Shell completions (embedded fallback; archive copies take precedence)
+# ---------------------------------------------------------------------------
+
+write_embedded_completions() {
+    # write_embedded_completions STAGE_DIR
+    _wec_dir="$1"
+    mkdir -p "$_wec_dir" || die "failed to create completion staging directory"
+
+    cat > "$_wec_dir/qwan.bash" <<'QWAN_COMPLETION_BASH'
+# bash completion for qwan and qwan-studio
+# Generated/installed by the QWAN installer.
+
+_qwan_complete() {
+    local cur prev words cword
+    if declare -F _init_completion >/dev/null 2>&1; then
+        _init_completion || return
+    else
+        cur="${COMP_WORDS[COMP_CWORD]}"
+        prev="${COMP_WORDS[COMP_CWORD-1]}"
+        words=("${COMP_WORDS[@]}")
+        cword="${COMP_CWORD}"
+    fi
+
+    local global_opts="--help -h --version -V --no-color --json --plain --quiet --verbose"
+    local commands="init new compile train run chat inspect doctor install update serve bench config ls info rm models pack unpack studio help completions uninstall version plugins wizard project"
+
+    if [[ ${cword} -eq 1 ]]; then
+        COMPREPLY=( $(compgen -W "${commands} ${global_opts}" -- "${cur}") )
+        return 0
+    fi
+
+    case "${words[1]}" in
+        inspect)
+            if [[ ${cword} -eq 2 ]]; then
+                COMPREPLY=( $(compgen -W "tensors model --help" -- "${cur}") )
+            else
+                COMPREPLY=( $(compgen -W "--help --json --no-color" -- "${cur}") )
+            fi
+            ;;
+        studio)
+            COMPREPLY=( $(compgen -W "settings explorer train graph --help --no-color --bridge --port" -- "${cur}") )
+            ;;
+        train)
+            COMPREPLY=( $(compgen -W "--tui --resume --epochs --steps --seed --dataset --help --no-color" -- "${cur}") )
+            ;;
+        compile)
+            COMPREPLY=( $(compgen -W "--spec --out --validate --check --help --no-color" -- "${cur}") )
+            ;;
+        chat|run)
+            COMPREPLY=( $(compgen -W "--model --system --prompt --help --no-color" -- "${cur}") )
+            ;;
+        serve)
+            COMPREPLY=( $(compgen -W "--host --port --model --help --no-color" -- "${cur}") )
+            ;;
+        bench)
+            COMPREPLY=( $(compgen -W "--model --iterations --json --help --no-color" -- "${cur}") )
+            ;;
+        config)
+            COMPREPLY=( $(compgen -W "get set list unset edit --help" -- "${cur}") )
+            ;;
+        models)
+            COMPREPLY=( $(compgen -W "list info verify remove import index --help --json" -- "${cur}") )
+            ;;
+        pack)
+            COMPREPLY=( $(compgen -W "create list inspect verify extract --help --json" -- "${cur}") )
+            ;;
+        uninstall)
+            COMPREPLY=( $(compgen -W "--dry-run --yes --force --keep-config --purge-config --json --help" -- "${cur}") )
+            ;;
+        init|wizard|project)
+            COMPREPLY=( $(compgen -W "--template --preset --name --force --dry-run --check --json --plain --help" -- "${cur}") )
+            ;;
+        *)
+            COMPREPLY=( $(compgen -W "${global_opts}" -- "${cur}") )
+            ;;
+    esac
+}
+
+complete -F _qwan_complete qwan
+complete -F _qwan_complete qwan-studio
+QWAN_COMPLETION_BASH
+
+    cat > "$_wec_dir/qwan.zsh" <<'QWAN_COMPLETION_ZSH'
+#compdef qwan qwan-studio
+# zsh completion for qwan and qwan-studio
+# Installed as _qwan in a directory on $fpath.
+
+_qwan() {
+    local -a commands
+    commands=(
+        'init:Initialize a QWAN project'
+        'new:Alias for init'
+        'compile:Compile a model spec into a qbin bank'
+        'train:Train or fine-tune a local model'
+        'run:Run a local model'
+        'chat:Start an interactive chat session'
+        'inspect:Inspect tensors or model metadata'
+        'doctor:Check the local QWAN environment'
+        'install:Install a model or artifact into the local store'
+        'update:Update QWAN-managed artifacts'
+        'serve:Serve a local model endpoint'
+        'bench:Benchmark a model or operation'
+        'config:Read or modify QWAN configuration'
+        'ls:List local models'
+        'info:Show model details'
+        'rm:Remove an installed model'
+        'models:List and manage local models'
+        'pack:Package a model or project artifact'
+        'unpack:Extract a QWAN artifact'
+        'studio:Open the Studio workbench'
+        'help:Show help'
+        'completions:Print or install shell completions'
+        'uninstall:Remove QWAN-managed artifacts'
+        'version:Show version information'
+        'plugins:Manage local plugins'
+        'wizard:Open the project wizard'
+        'project:Alias for wizard'
+    )
+
+    _arguments -C \
+        '(-h --help)'{-h,--help}'[Show help]' \
+        '(-V --version)'{-V,--version}'[Show version]' \
+        '--no-color[Disable colored output]' \
+        '--json[Emit machine-readable JSON where supported]' \
+        '--plain[Use plain output]' \
+        '1:command:->command' \
+        '*::arg:->args'
+
+    case $state in
+        command)
+            _describe -t commands 'qwan command' commands
+            ;;
+        args)
+            case $words[1] in
+                inspect)
+                    local -a inspect_cmds
+                    inspect_cmds=(
+                        'tensors:Inspect tensor data'
+                        'model:Inspect model structure and metadata'
+                    )
+                    if (( CURRENT == 2 )); then
+                        _describe -t commands 'inspect subcommand' inspect_cmds
+                    else
+                        _arguments '--help[Show help]' '--json[Emit JSON]' '--no-color[Disable color]'
+                    fi
+                    ;;
+                studio)
+                    _arguments \
+                        '--bridge[Start local Studio bridge]' \
+                        '--port[Bridge port]:port:' \
+                        '--help[Show help]' \
+                        '--no-color[Disable color]' \
+                        '*:studio view:(settings explorer train graph)'
+                    ;;
+                train)
+                    _arguments \
+                        '--tui[Use the interactive training TUI]' \
+                        '--resume[Resume from a checkpoint]' \
+                        '--epochs[Number of epochs]:epochs:' \
+                        '--steps[Number of steps]:steps:' \
+                        '--seed[Random seed]:seed:' \
+                        '--dataset[Dataset path]:file:_files' \
+                        '--help[Show help]' \
+                        '--no-color[Disable color]'
+                    ;;
+                compile)
+                    _arguments \
+                        '--spec[Model spec path]:file:_files -g "*.qms"' \
+                        '--out[Output qbin path]:file:_files -g "*.qbin"' \
+                        '--validate[Validate without writing output]' \
+                        '--check[Alias for validate]' \
+                        '--help[Show help]' \
+                        '--no-color[Disable color]'
+                    ;;
+                chat|run)
+                    _arguments \
+                        '--model[Model path or name]:model:' \
+                        '--system[System prompt]:prompt:' \
+                        '--prompt[One-shot prompt]:prompt:' \
+                        '--help[Show help]' \
+                        '--no-color[Disable color]'
+                    ;;
+                serve)
+                    _arguments \
+                        '--host[Bind address]:host:' \
+                        '--port[Bind port]:port:' \
+                        '--model[Model path or name]:model:' \
+                        '--help[Show help]' \
+                        '--no-color[Disable color]'
+                    ;;
+                bench)
+                    _arguments \
+                        '--model[Model path or name]:model:' \
+                        '--iterations[Iteration count]:count:' \
+                        '--json[Emit JSON]' \
+                        '--help[Show help]' \
+                        '--no-color[Disable color]'
+                    ;;
+                config)
+                    local -a config_cmds
+                    config_cmds=(
+                        'get:Read a configuration value'
+                        'set:Set a configuration value'
+                        'list:List configuration values'
+                        'unset:Remove a configuration value'
+                        'edit:Edit the configuration file'
+                    )
+                    _describe -t commands 'config subcommand' config_cmds
+                    ;;
+                models)
+                    local -a model_cmds
+                    model_cmds=(
+                        'list:List installed models'
+                        'info:Show model details'
+                        'verify:Verify a model artifact'
+                        'remove:Remove an installed model'
+                    )
+                    _describe -t commands 'models subcommand' model_cmds
+                    ;;
+                *)
+                    _arguments '--help[Show help]' '--no-color[Disable color]' '--json[Emit JSON]' '--plain[Use plain output]'
+                    ;;
+            esac
+            ;;
+    esac
+}
+
+_qwan "$@"
+QWAN_COMPLETION_ZSH
+
+    cat > "$_wec_dir/qwan.fish" <<'QWAN_COMPLETION_FISH'
+# fish completion for qwan and qwan-studio
+# Installed as qwan.fish in a fish completions directory.
+
+complete -c qwan -f
+complete -c qwan-studio -w qwan
+
+complete -c qwan -n '__fish_use_subcommand' -s h -l help -d 'Show help'
+complete -c qwan -n '__fish_use_subcommand' -s V -l version -d 'Show version'
+complete -c qwan -n '__fish_use_subcommand' -l no-color -d 'Disable colored output'
+complete -c qwan -n '__fish_use_subcommand' -l json -d 'Emit machine-readable JSON where supported'
+complete -c qwan -n '__fish_use_subcommand' -l plain -d 'Use plain output'
+
+complete -c qwan -n '__fish_use_subcommand' -a init -d 'Initialize a QWAN project'
+complete -c qwan -n '__fish_use_subcommand' -a new -d 'Alias for init'
+complete -c qwan -n '__fish_use_subcommand' -a compile -d 'Compile a model spec into a qbin bank'
+complete -c qwan -n '__fish_use_subcommand' -a train -d 'Train or fine-tune a local model'
+complete -c qwan -n '__fish_use_subcommand' -a run -d 'Run a local model'
+complete -c qwan -n '__fish_use_subcommand' -a chat -d 'Start an interactive chat session'
+complete -c qwan -n '__fish_use_subcommand' -a inspect -d 'Inspect tensors or model metadata'
+complete -c qwan -n '__fish_use_subcommand' -a doctor -d 'Check the local QWAN environment'
+complete -c qwan -n '__fish_use_subcommand' -a install -d 'Install a model or artifact into the local store'
+complete -c qwan -n '__fish_use_subcommand' -a update -d 'Update QWAN-managed artifacts'
+complete -c qwan -n '__fish_use_subcommand' -a serve -d 'Serve a local model endpoint'
+complete -c qwan -n '__fish_use_subcommand' -a bench -d 'Benchmark a model or operation'
+complete -c qwan -n '__fish_use_subcommand' -a config -d 'Read or modify QWAN configuration'
+complete -c qwan -n '__fish_use_subcommand' -a ls -d 'List local models'
+complete -c qwan -n '__fish_use_subcommand' -a info -d 'Show model details'
+complete -c qwan -n '__fish_use_subcommand' -a rm -d 'Remove an installed model'
+complete -c qwan -n '__fish_use_subcommand' -a models -d 'List and manage local models'
+complete -c qwan -n '__fish_use_subcommand' -a pack -d 'Package a model or project artifact'
+complete -c qwan -n '__fish_use_subcommand' -a unpack -d 'Extract a QWAN artifact'
+complete -c qwan -n '__fish_use_subcommand' -a studio -d 'Open the Studio workbench'
+complete -c qwan -n '__fish_use_subcommand' -a help -d 'Show help'
+complete -c qwan -n '__fish_use_subcommand' -a completions -d 'Print or install shell completions'
+complete -c qwan -n '__fish_use_subcommand' -a uninstall -d 'Remove QWAN-managed artifacts'
+complete -c qwan -n '__fish_use_subcommand' -a version -d 'Show version information'
+complete -c qwan -n '__fish_use_subcommand' -a plugins -d 'Manage local plugins'
+complete -c qwan -n '__fish_use_subcommand' -a wizard -d 'Open the project wizard'
+complete -c qwan -n '__fish_use_subcommand' -a project -d 'Alias for wizard'
+
+complete -c qwan -n '__fish_seen_subcommand_from inspect; and not __fish_seen_subcommand_from tensors model' -a tensors -d 'Inspect tensor data'
+complete -c qwan -n '__fish_seen_subcommand_from inspect; and not __fish_seen_subcommand_from tensors model' -a model -d 'Inspect model structure and metadata'
+complete -c qwan -n '__fish_seen_subcommand_from studio; and not __fish_seen_subcommand_from settings explorer train graph' -a settings -d 'Studio settings view'
+complete -c qwan -n '__fish_seen_subcommand_from studio; and not __fish_seen_subcommand_from settings explorer train graph' -a explorer -d 'Studio model explorer'
+complete -c qwan -n '__fish_seen_subcommand_from studio; and not __fish_seen_subcommand_from settings explorer train graph' -a train -d 'Studio train view'
+complete -c qwan -n '__fish_seen_subcommand_from studio; and not __fish_seen_subcommand_from settings explorer train graph' -a graph -d 'Studio graph view'
+
+complete -c qwan -n '__fish_seen_subcommand_from train' -l tui -d 'Use the interactive training TUI'
+complete -c qwan -n '__fish_seen_subcommand_from train' -l resume -d 'Resume from a checkpoint'
+complete -c qwan -n '__fish_seen_subcommand_from train' -l epochs -r -d 'Number of epochs'
+complete -c qwan -n '__fish_seen_subcommand_from train' -l steps -r -d 'Number of steps'
+complete -c qwan -n '__fish_seen_subcommand_from train' -l seed -r -d 'Random seed'
+complete -c qwan -n '__fish_seen_subcommand_from train' -l dataset -r -F -d 'Dataset path'
+complete -c qwan -n '__fish_seen_subcommand_from compile' -l spec -r -F -d 'Model spec path'
+complete -c qwan -n '__fish_seen_subcommand_from compile' -l out -r -F -d 'Output qbin path'
+complete -c qwan -n '__fish_seen_subcommand_from compile' -l validate -d 'Validate without writing output'
+complete -c qwan -n '__fish_seen_subcommand_from compile' -l check -d 'Alias for validate'
+complete -c qwan -n '__fish_seen_subcommand_from chat run' -l model -r -d 'Model path or name'
+complete -c qwan -n '__fish_seen_subcommand_from chat' -l system -r -d 'System prompt'
+complete -c qwan -n '__fish_seen_subcommand_from chat run' -l prompt -r -d 'One-shot prompt'
+complete -c qwan -n '__fish_seen_subcommand_from serve' -l host -r -d 'Bind address'
+complete -c qwan -n '__fish_seen_subcommand_from serve' -l port -r -d 'Bind port'
+complete -c qwan -n '__fish_seen_subcommand_from serve' -l model -r -d 'Model path or name'
+complete -c qwan -n '__fish_seen_subcommand_from bench' -l model -r -d 'Model path or name'
+complete -c qwan -n '__fish_seen_subcommand_from bench' -l iterations -r -d 'Iteration count'
+complete -c qwan -n '__fish_seen_subcommand_from studio' -l bridge -d 'Start local Studio bridge'
+complete -c qwan -n '__fish_seen_subcommand_from studio' -l port -r -d 'Bridge port'
+complete -c qwan -n '__fish_seen_subcommand_from init compile train chat run inspect doctor install update serve bench config ls info rm models pack unpack studio uninstall wizard project' -s h -l help -d 'Show command help'
+complete -c qwan -n '__fish_seen_subcommand_from init compile train chat run inspect doctor install update serve bench config ls info rm models pack unpack studio uninstall wizard project' -l no-color -d 'Disable colored output'
+QWAN_COMPLETION_FISH
+}
+
+stage_completions() {
+    # stage_completions ARCHIVE_ROOT STAGE_DIR
+    _sc_root="$1"
+    _sc_dir="$2"
+    write_embedded_completions "$_sc_dir"
+    for _sc_pair in bash:qwan.bash zsh:qwan.zsh fish:qwan.fish; do
+        _sc_shell="${_sc_pair%%:*}"
+        _sc_name="${_sc_pair##*:}"
+        for _sc_candidate in "$_sc_root/completions/$_sc_name" "$_sc_root/share/completions/$_sc_name" "$_sc_root/completions/qwan.$_sc_shell"; do
+            if [ -f "$_sc_candidate" ]; then
+                cp "$_sc_candidate" "$_sc_dir/$_sc_name" || die "failed to stage completion $_sc_candidate"
+                verbose "using archive completion for $_sc_shell: $_sc_candidate"
+                break
+            fi
+        done
+    done
+}
+
+# __QWAN_APPEND_5__
