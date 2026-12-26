@@ -2176,6 +2176,288 @@ source; ASCII/mono/reduced-motion/screen-reader list fallback preserve all
 information and actions; and no fabricated/mock/zero-filled metric appears for
 unavailable data. Missing any of these fails the §13 gate.
 
+---
+
+## 10. Global commands, palette, installer, and onboarding expectations
+
+This section defines the Studio-facing experience of commands, installation,
+and first-run setup. `docs/spec/cli-commands.md`, `docs/spec/installer-spec.md`,
+`docs/spec/installer-platforms.md`, and `docs/spec/installer-artifacts.md`
+remain normative for non-UI contracts (artifact format, checksums, signatures,
+transactions, shell completions, exit codes). Where this section describes
+Studio surfaces, it binds Studio UI and extends the `qwan studio` route list
+for Run 4.
+
+### 10.1 Entry points and route contract
+
+- **Front doors**: `qwan-studio` is the installed Studio entry point
+  (`installer-spec.md` §3); `qwan studio [TARGET]` and bare `qwan` on a TTY
+  MUST reach the same Studio shell with the same screens, routes, and state;
+  `qwan-tui` is a compatibility alias. Studio MUST NOT present different
+  capabilities depending on which front door launched it.
+- **Non-TTY and plain mode**: Studio never emits alternate-screen escapes when
+  stdin/stdout are not TTYs or `--plain`/`--no-tui` is passed; it prints a
+  deterministic plain summary with hints (and exits 12 when interactive mode
+  is requested without a TTY per `cli-commands.md` §12.1 and
+  `installer-spec.md` §3.2). `--json` with interactive Studio is a usage
+  conflict (exit 2); JSON output is available on the dedicated read-only
+  commands (`doctor --json`, project snapshot, etc.).
+- **Run 4 `qwan studio` routes**: `--route` (alias `--screen` where the CLI
+  already accepts it) MUST accept:
+
+  | Route | Screen | Notes |
+  |---|---|---|
+  | `home` | Home / Workspace | Default; large retrieval network hero |
+  | `retrieval`, `query` | Retrieval / Query | Query screen; `--station` selects a station panel |
+  | `ingest`, `corpus` | Ingest / Corpus | Ingest queue and sources |
+  | `index` | Index | Index health/chunks |
+  | `compiler` | Compiler | Pipeline stages/diagnostics |
+  | `train` | Train | Training runs |
+  | `inspect`, `explorer` | Inspect / Explorer | Overview, Sections, Tensors, Graph, Tokenizer, Index |
+  | `run` | Run | Prompt/run playground |
+  | `chat` | Chat | Grounded chat with citations |
+  | `doctor` | Doctor | Local diagnostics (same engine as `qwan doctor`) |
+  | `settings` | Settings | Knob search + live preview |
+  | `plugins` | Plugins | Plugin trust/manager |
+  | `onboarding` | Onboarding | Explicit rerun of setup |
+
+  Legacy route spellings from `cli-commands.md` §12.1 remain valid and map as
+  before (`inspect` stays `inspect`; `plugins` stays `plugins`). Unknown routes
+  are a usage error (exit 2) listing valid routes; no silent fallback.
+- **Additional Studio flags** (all reflected in `qwan studio --help` and
+  `qwan-studio --help`, which must work without Textual):
+  `--station STATION` (deep-link to `source|ingest|chunk|index|query|
+  candidates|score|rag|explain`, implies `retrieval` if no route given;
+  unknown station exits 2), `--theme NAME`, `--density
+  comfortable|compact|dense|auto`, `--color auto|never|16|256|truecolor`,
+  `--ascii`, `--no-motion`/`--reduced-motion`, `--no-state` (do not read or
+  write shell state; equivalent to `--no-restore` for state reads),
+  `--screen-reader` (accessible linear mode + reduced motion), and
+  `--print-route` (non-interactive: print resolved route/screen metadata and
+  exit 0; no TTY required). Conflicting `--theme` flags or invalid values fail
+  with exit 2 and list accepted values.
+- **Startup rules**: opening Studio never auto-runs compile, train, ingest,
+  index build, query, or network calls. On a missing model/route target the
+  screen opens with an explicit empty/error state and next action; explicit
+  `--model`/`--spec` missing exits 4 per `cli-commands.md`.
+- **Shell integration**: installed shell completions MUST include Studio
+  routes/station names; completion text is generated from the same schema
+  constants as `--help` and the palette so they cannot drift and so completion
+  does not import Textual.
+
+### 10.2 Command palette contract
+
+The palette (`Ctrl-K` / `:`) is the single searchable index of every Studio
+action, including actions that also have keys, buttons, or menus.
+
+- **Entry schema** (shared with keymap/help fixtures):
+  `{id, title, group, description, keys:[...], keywords:[...], enabled:
+  bool, disabled_reason, route, destructive: bool, confirm: template|null,
+  execute}`. IDs are stable kebab ids (`retrieval.rebuild-index`,
+  `query.run`, `view.density`, `go.retrieval`) and never change for wording
+  edits; aliases may be added for old IDs during migration.
+- **Groups** (in order): `Recent`, `Go`, `Retrieval`, `Project`, `Compile`,
+  `Train`, `Inspect`, `Run`, `Chat`, `Plugins`, `Settings`, `View`, `Help`.
+  A command appears once per matching group; `Go` entries come from route
+  schema; `Recent` shows the last 5 successfully run commands.
+- **Search**: prefix-filter on title/aliases/keywords with fuzzy fallback;
+  case-insensitive; diacritic-insensitive; grouped results; match highlights
+  use `accent`/bold, not color alone. Empty query shows Recent + Go + Help.
+  Results with disabled commands are shown only when queried or when relevant,
+  with a visible reason and not executable.
+- **Keyboard**: type to filter, Up/Down (hover also selects), PageUp/PageDown,
+  Enter runs, Tab cycles scope chip if present, Esc closes and restores focus,
+  Ctrl-K toggles closed. `Ctrl-U` clears query. Shortcut hints appear in both
+  keycap and plain-ASCII forms.
+- **Execution safety**: destructive commands show their confirmation dialog
+  before executing; the palette itself never performs a destructive action
+  directly. Commands that need arguments open the relevant screen/input dialog
+  prefilled and focus the required field. Running a command closes the palette
+  and moves focus to the resulting screen/control; failures surface as a
+  sticky error toast with code, keep the app responsive, and log details.
+- **Truth**: disabled reasons (`disabled: no project open`, `disabled: query
+  running`), effective keys after remap, and current scope are shown; no
+  command exists only in a menu/hint/key without a palette entry. Palette
+  stays usable when a background job updates state; entries refresh
+  enablement without closing or moving selection.
+- Palette input is a text-entry field: printable keys and editing keys edit
+  the query; `Ctrl-K`, `F1`, `Ctrl-Q`, `Ctrl-C`, and `Esc` retain their
+  global meanings. Palette is not available behind another modal.
+
+### 10.3 `qwan` / `qwan-studio` command parity and help
+
+- Every CLI command that maps to a Studio operation (test query, build index,
+  ingest status, doctor, project info, plugins) names the equivalent Studio
+  route/palette command in its `--help` epilogue or plain output hints, and
+  every Studio action that writes files has a documented CLI equivalent when
+  one exists. Where a CLI flag has no Studio control yet, Studio's empty/help
+  copy states the exact `qwan …` command; it MUST NOT silently omit it.
+- All Studio error hints reference real commands and real flags validated
+  against `cli-commands.md`. Hints show `qwan-studio` for Studio entry and
+  `qwan` for CLI commands, using `QWAN_STUDIO_COMMAND` only as the installer
+  spec allows; no hard-coded external binary execution.
+- Local-only guarantee is stated consistently in `--help`, first-run
+  onboarding, Settings, and About: no network AI, no telemetry, no automatic
+  model downloads; optional local endpoints are explicit user configuration.
+
+### 10.4 Installer and update experience
+
+Studio does not ship its own installer; it inherits `installer-spec.md`.
+Studio-facing expectations:
+
+1. **Prebuilt, offline-capable, no build**: installation runs no compiler,
+   package manager, or dependency resolver and never downloads AI models;
+   `--release-url`/`--artifact-url` accept local paths/`file://` for offline
+   installs; checksum verification is never optional and network installs
+   verify signatures per spec. Integrity failure exits 8 with the previous
+   installation untouched.
+2. **Atomic, idempotent, reversible**: staging + single-pointer activation;
+   interruption preserves the previous working install; re-running the same
+   install is a no-op; uninstall/rollback never delete user projects, config,
+   models, indexes, or Studio state.
+3. **Post-install verification**: the installer verifies the launcher and
+   probes `qwan-studio --version` and `qwan-studio --help` inside the installed
+   payload, and confirms `qwan --version` resolves to the same version tree
+   (`installer-spec.md` §3.3). Studio's own first launch performs a lightweight
+   read-only self-check (state directory writable, theme/config parseable,
+   Textual available) and routes any failure to Doctor with a clear code, not a
+   crash. `qwan doctor` includes a **Studio** group (terminal color/ASCII
+   capability, Textual/Rich availability, state/config paths and permissions,
+   theme validation, retrieval backend/index status, local tool availability)
+   and supports `--plain`, `--json`, `--no-color`, `--no-network` (default),
+   `--no-tui`, and safe recheck.
+4. **No hidden mutation at launch**: `qwan studio` never installs plugins,
+   changes rc files, rewrites config, or runs updates. Update is an explicit
+   `qwan update`/`qwan-studio update` action with dry-run/plan output.
+5. **Installer messaging**: progress and errors follow §8 voice: state the
+   phase, verified hash/signature outcome, target prefix, and next action;
+   never print ANSI art or network marketing copy; secrets never echoed.
+6. **PATH/completion failures** are warnings with exact remediation and do not
+   discard a verified install; `--strict` may escalate per installer spec.
+7. **Uninstall** reports exactly what will be removed (installer-owned files,
+   launchers, completions, managed rc blocks) and what will be kept (user
+   config/state/projects/indexes/models), requires confirmation or `--yes`,
+   and is idempotent.
+
+### 10.5 Onboarding flow (first run and explicit rerun)
+
+Onboarding runs automatically on first interactive Studio launch when no
+project is open and the completion marker is absent, or when the user invokes
+`qwan studio --route onboarding` / palette `Help: Run setup again`. It is a
+full-screen step flow (not a chain of modals), keyboard-first, skippable where
+safe, and never traps focus.
+
+**Steps** (each has an eyebrow `Step N of 6`, title, one-paragraph plain
+explanation, controls, and `[Back] [Next]`; progress shown textually and as a
+step rail):
+
+1. **Welcome / truth** — what QWAN Studio is (local retrieval + model
+   workbench), what stays on the machine, what onboarding will and will not
+   change. Primary `Get started`; secondary `Open existing project`;
+   `Skip setup` available (keeps read-only/empty Home with a persistent
+   `Finish setup` affordance). Explains `Esc` exits without creating files.
+2. **Project** — detect existing project (`qwan.json`, git root, cwd) and let
+   the user choose it, initialize a new one (name + folder; preview of files
+   to create), or open a different folder. Validation inline; existing project
+   shown with path and status; no silent overwrite. Initializing calls the
+   same project creation service as `qwan init`, handles existing files via
+   explicit merge/repair choice, and reports the created paths.
+3. **Preset / use case** — choose a starting configuration with plain
+   descriptions and visible effects:
+   - **Retrieval-first (recommended)**: local index of chosen sources, hybrid
+     search, RAG off unless a local generator is configured; shows top-k 8,
+     hybrid weights, chunking preset, embedding model availability.
+   - **Model workbench**: compiler/train defaults, retrieval available but not
+     primary.
+   - **Custom / start minimal**: only project scaffolding; all knobs default.
+   Preset selection shows exactly which config keys will be written; no preset
+   downloads models or data. If no sources exist, the retrieval preset offers
+   `Add a folder later` or adds the chosen folder now.
+4. **Retrieval setup** (shown for retrieval preset, optional otherwise) —
+   pick source folder(s) (local path picker, skip allowed), review generated
+   retrieval settings (top-k, hybrid weights, reranker availability, RAG
+   generator `off` by default), choose whether to build the index now or later
+   (`Build after setup` default off until sources exist; if on, shows it runs
+   locally and can be cancelled). If embedding/index backend unavailable, show
+   `Index unavailable (reason)` with `Skip and open Studio` — never claim it
+   will work.
+5. **Theme & density** — choose theme (`qwan-dark` default, `qwan-light`,
+   `qwan-high-contrast`, `qwan-mono`, or trusted custom), density (`auto` or
+   explicit), motion (`on`/`reduced`), ASCII toggle, with live preview panel
+   (Settings §7.6 rules, no writes until finish). Defaults favor accessibility:
+   reduced motion if detected, color tier auto, ASCII auto when locale/TERM
+   does not support UTF-8. `Keep defaults` skips writing `ui.*` overrides.
+6. **Ready / trust summary** — plain summary of what will change and what
+   will not: project path + files, config keys/values to write, sources added,
+   index build queued (if chosen), theme/density persistence, and explicit
+   `It stays local: no network requests are made` when true. Actions:
+   `[Finish]` (`F`/Enter on primary), `[Back]`. On finish: write project config
+   atomically (and nothing beyond chosen scope), create onboarding completion
+   marker, apply theme/density in session, navigate to the chosen next screen
+   (Home for retrieval preset; Compiler/Train for workbench; Query if index
+   built), then show success toast with counts. If any write fails, stay on
+   Ready with inline error + retry; no partial silent success.
+
+**Presets — normative values** (written only to the selected project config;
+unset keys inherit user/default config):
+
+| Key | Retrieval-first | Model workbench | Custom/minimal |
+|---|---|---|---|
+| `project.template` | `retrieval` | `workbench` | `minimal` |
+| `retrieval.top_k` | `8` | `8` (default unused) | omit (default) |
+| `retrieval.mode` | `hybrid` | omit | omit |
+| `retrieval.rag` | `false` unless local generator configured | `false` | omit |
+| `retrieval.sources` | chosen folders (if any) | omit | omit |
+| `retrieval.index_dir` | `.qwan/index` (default, shown) | omit | omit |
+| `ui.theme` | omitted unless explicitly chosen | same | same |
+| `ui.density` | omitted unless explicitly chosen | same | same |
+
+All keys above shown in the onboarding summary/help must have a help string
+and stable schema entry; this table does not authorize inventing keys not in
+the config schema — if a named key is not yet in the active schema, the
+implementing agent maps it to the canonical existing key and records the
+mapping in its report.
+
+**State, resume, skip, rerun**:
+
+- Onboarding progress is stored at
+  `$XDG_STATE_HOME/qwan/studio/onboarding.json` (platform state dir via
+  lifecycle paths; respects `--state-dir`/`XDG_STATE_HOME`/`--no-state`) with
+  `{schema:1, completed, skipped, current_step, selected_project,
+  created_paths, pending_config, started_at, updated_at}`. Writes are atomic
+  (temp + rename) and contain no secrets.
+- First run is marked complete (`completed: true`) only after `Finish`
+  succeeds (or after the user explicitly chooses `Skip setup`; a `skipped`
+  flag distinguishes skipped from completed so Home shows `Finish setup`).
+  Abandoning with Esc saves progress; next interactive launch resumes at the
+  same step (with Back always allowed) unless `--no-restore`/`--no-state`. A
+  malformed marker is ignored with a diagnostic (re-run onboarding) and never
+  blocks Studio launch.
+- `Skip setup` is available on every step before writes except after a
+  project-creating action has already been committed (Back to fix is still
+  offered); skipping never deletes anything already created by the user.
+- Re-running setup (`--route onboarding` or palette) prefills current values,
+  clearly says `Existing project · review and update`, never removes files or
+  config keys the user didn't change, and updates the marker only on Finish.
+  Back after project creation is disabled (with reason), matching project
+  side effects.
+- Onboarding is fully keyboard-navigable (Tab/Shift-Tab, arrows, Enter,
+  Backspace, Esc with confirm only if writes are pending), works in ASCII/mono/
+  reduced motion, exposes accessible names/roles for each field and step
+  status (`Step 3 of 6: Preset`), honors terminal resize down to 48×16 (step
+  content scrolls; footer actions remain visible), and performs no network
+  access — onboarding is fully local and never uses network AI.
+
+### 10.6 About / version / help surfaces
+
+- Top bar/Help About shows `qwan-studio <version>`, bundle/version if known,
+  active theme/density/color tier/ASCII/motion state, state/config paths, and
+  a copyable `qwan doctor --plain` hint. Version strings come from the same
+  source as `--version`; palette `Help: About` is read-only.
+- Help `Commands` tab renders the palette schema (titles, effective keys,
+  descriptions, disabled reasons) so docs never drift; `qwan-studio --help`
+  and in-app shortcuts come from the same route/keymap definitions.
+
 
 
 
