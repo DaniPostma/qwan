@@ -1,208 +1,299 @@
-# A04 Report — Run 2 Design Layout Engine
+# A04 Report — Run 3 KV Cache Engine
 
-## Scope and files
+## Scope and verification
 
-Owned path: `cli/src/design/layout/` (plus this report). Python 3.10+,
-standard library only; Rich/Textual are optional and imported lazily. No
-compile, build, run, test, check, lint, or git command was executed per swarm
-rules; verification was by inspection.
+Owned path: `src/runtime/kvcache/` (plus this report). C++17 standard library
+only. No compile, build, run, test, check, lint, or git command was executed
+per swarm rules; correctness and byte counts below were verified by code
+inspection and analytical formulas.
 
 | File | Contents |
 |---|---|
-| `geometry.py` | `Axis`/`Direction`, `Alignment`, `Justify`, `LayoutError`, `Insets`, `Size`, `Rect`, `as_insets`, `aligned_rect`, deterministic `round_half_up`, `clamp`, `clamp_float`, largest-remainder `distribute`. |
-| `constraints.py` | `ConstraintMode`, frozen `Constraint` (`fixed`/`flex`/`fit` factories + `min_size`/`max_size`), `solve_constraints` single-axis solver, `AxisSolution`, `justify_spacing`. |
-| `style.py` | `LayoutStyle` (flex direction, gap, padding, border, align, justify) and `GridStyle` (row/column gaps, padding, border, item alignment), with border→padding→content box-model helpers. |
-| `box.py` | Shared frozen `LayoutBox(index, rect, constraint)` output. |
-| `flex.py` | `FlexItem`, `FlexResult`, `solve_flex` for horizontal/vertical single-line flex with gaps, insets, alignment, justification, aspect ratio, overflow reporting, clipping. |
-| `grid.py` | `GridTrack`, `GridItem`, `GridPlacement`, `GridResult`, `solve_grid`: fixed/flex/fit tracks, spans, row-major auto-placement around reserved cells, independent gaps, in-cell sizing/alignment, aspect ratio, overflow reporting. |
-| `responsive.py` | `Breakpoint`, `ResponsiveRule[T]`, `ResponsiveRules[T]`, `select_breakpoint`, `DEFAULT_WIDTH_BREAKPOINTS` (xs/sm/md/lg/xl), `DEFAULT_HEIGHT_BREAKPOINTS` (short/normal/tall), deterministic priority selection with fallback. |
-| `split.py` | `SplitConfig`, `SplitGeometry`, `hit_divider`, `drag`, `resize_first`, `with_ratio`, minimum scaling, snapping, and multi-pane `split_rects`. |
-| `viewport.py` | `ScrollViewport`, `Reveal`, `ScrollbarThumb`, `scroll_thumb`, `offset_for_thumb`: normalized offsets, scroll/page operations, `ensure_visible`, coordinate mapping, inverse scrollbar drag mapping. |
-| `resize.py` | `ResizePolicy`, `ResizeEvent`, `ResizeKind`, `LayoutDensity`, `ResizeAnchor`, `ResizeSemantics`: density tiers, resize classification, anchored viewport resize, split ratio preservation/reset. |
-| `adapters.py` | `to_rich_padding`, lazy `render_rich_panel`, duck-typed `textual_box_styles`, `apply_textual_box`, `textual_padding`. |
-| `__init__.py` | Public exports (`__all__`). |
-| `README.md` | Tests-free design/usage documentation, formulas, examples, fallback guarantees. |
+| `types.hpp` / `types.cpp` | `Status`, `StorageFormat` (F32/F16/Int8/Int4), `QuantGranularity` (PerHead/PerGroup), `EvictionPolicy` (LRU/LFU/AttentionAware), `CompressionConfig`, `KvCacheConfig`, `PrefixKey`, `Sequence`, `KvCacheStats`, and `validate_config`. |
+| `hash.hpp` / `hash.cpp` | Deterministic FNV-1a + avalanche prefix hashing: `hash_prefix_block(parent, depth, tokens, count, seed)` and `hash_prompt_chain`. |
+| `compression.hpp` / `compression.cpp` | `BlockLayout`, `BlockCodec`: f32/f16 (IEEE binary16 conversion), signed symmetric int8/int4 with per-head or per-group f32 scales, int4 nibble packing, and per-(layer, KV, head) truncated-SVD low-rank compression (Gram matrix + deterministic Jacobi eigen solver; basis rows and coefficients both use the configured format/scales). |
+| `eviction.hpp` / `eviction.cpp` | `EvictionCandidate`, `select_eviction_victim` for LRU/LFU/AttentionAware with deterministic tie-breaks, `update_attention_ema`. |
+| `paged_cache.hpp` / `paged_cache.cpp` | `PagedKvCache`: physical page pool + free list, allocator with eviction, per-sequence block tables, copy-on-write fork/truncate, prefix matching/registration, token append/read, attention hooks, reset, and stats/accounting. |
+| `serialization.hpp` / `serialization.cpp` | `KvQbinSection` / `KvQbinSections`, `serialize_qbin_v3`, `deserialize_qbin_v3` for qbin v3 sections 110–113 (record encoding, CRC32C validation, prefix-table restore). |
+| `kvcache.hpp` | Umbrella include for all components. |
+
+Namespace: `qwan::runtime::kvcache`. The Run 1 attention `KvCache` in
+`src/runtime/attention/` is untouched; this engine is the paged replacement
+for scheduler/multi-request use.
+
+---
 
 ## Public contracts
 
-### Geometry, rounding, apportionment
+### Paged cache (`PagedKvCache`)
 
-- Coordinates are integer terminal cells; `Rect.x`/`y` may be negative in
-  content space, widths/heights are always `>= 0`. `Rect.inset` never escapes
-  its source rectangle; `intersect`, `contains`, `contains_rect`, `overlaps`,
-  `translate`, `clamp_to` are supported.
-- `round_half_up` rounds exact halves away from zero (no banker's rounding).
-  Center alignment uses `slack // 2`; `distribute(total, weights)` uses floor
-  shares plus largest remainders with ties to the lower index and always sums
-  exactly to `total`.
-- `Insets` accepts int, `(vertical, horizontal)`, or `(top, right, bottom,
-  left)` through `as_insets`; `LayoutStyle`/`GridStyle` normalize padding and
-  border into `Insets`.
+- `initialize(cfg)`: validates config, builds `BlockCodec`, allocates a fixed
+  metadata pool of `cfg.max_blocks` physical pages (page storage is allocated
+  on demand), and initializes the free list. Returns `Status` (never throws
+  for allocation failure).
+- Sequence lifecycle (cache owns sequence records):
+  - `create_sequence(id, out)` (rejects duplicate id),
+  - `fork_sequence(parent, child, out)` (copies tokens/block table/hashes,
+    increments every shared page refcount; future writes copy-on-write),
+  - `release_sequence(id)` (decrements refs; unreferenced prefix-registered
+    pages remain cached and evictable; others return to the free list),
+  - `find_sequence`, `sequence_ids`.
+- `match_prefix(seq_id, prompt_tokens, matched_tokens)`: requires an empty
+  sequence; walks full prompt blocks chaining the 64-bit hash with block depth
+  and exact token ids; attaches matching cached pages by incrementing refs and
+  copying block hashes/tokens. Returns `matched_tokens` as a multiple of
+  `block_size`; records hit/miss counters and hit-token accounting.
+- `append_token(seq_id, token_id, keys, values)`: `keys`/`values` are
+  `[num_layers][num_kv_heads][head_dim]` float32 for one token. Allocates a new
+  page at block boundaries, copies shared/cached/partially-overwritten pages
+  copy-on-write, encodes directly for fixed quant/f16/f32 modes, or stages
+  raw tokens until a low-rank page is full and then compresses. A completed
+  block is hashed and registered in the prefix cache (bounded by
+  `prefix_cache_capacity` when nonzero).
+- `truncate_sequence(seq_id, new_length)`: rollback/speculative rejection;
+  decrefs dropped pages, trims tokens/hashes. Truncation inside a page leaves
+  the page logically shortened; the next append copies it rather than
+  mutating shared/cached data.
+- `read_token(seq_id, position, keys_out, values_out)`: decodes one token to
+  `[num_layers][num_kv_heads][head_dim]` float32 (from low-rank staging while
+  partial, otherwise from the encoded page).
+- Page introspection: `block_for_token`, `block_filled`, `block_ref_count`,
+  `block_is_cached`.
+- Attention hooks: `record_attention(block, score)` and
+  `record_attention(blocks, scores, count)` update the per-page EMA
+  (`attention_decay`, default 0.90) and invoke the optional
+  `set_attention_hook(function<void(BlockId,float)>)` callback. AttentionAware
+  eviction picks the lowest finite EMA score with LRU tie-break; non-finite
+  scores are treated as cold.
+- `stats()` returns pool/active/cached/shared/free block counts, logical used
+  tokens, sequence count, prefix entries/hits/misses/hit-tokens,
+  allocations/evictions, compressed/raw block sizes, pool and in-use bytes,
+  `memory_savings_ratio()`, `bandwidth_savings_ratio()`, and
+  `prefix_hit_rate()`.
+- `reset()` releases all sequences/prefix entries and restores the full free
+  list while preserving allocation.
 
-### Constraint model and solver
+### Eviction and allocator
 
-- `Constraint.fixed(n, min_size=0, max_size=...)`: rigid; `n` must lie within
-  bounds. `Constraint.flex(weight, min_size=..., max_size=...)`: starts at
-  `min_size`, grows by weight, freezes at `max_size`, re-apportions leftover.
-  `Constraint.fit(min_size=..., max_size=...)`: natural size is measured fit
-  size clamped to bounds; shrinks toward `min_size` when over-subscribed.
-- `solve_constraints(available, constraints, fit_sizes=None)` is shared by
-  flex and grid. Positive space grows only `FLEX`; deficit shrinks
-  `FIT`/`FLEX` in proportion to excess over min; `FIXED` never shrinks.
-  Stubborn overflow is returned in `AxisSolution.overflow` and callers clip
-  boxes to the content rect.
+- Allocation order: free list first; otherwise evict one unreferenced cached
+  page (`ref_count == 0 && cached`) under the configured policy, erase its
+  prefix entry, and reuse the page id. Pages referenced by any sequence are
+  never evicted. If no victim exists, allocation returns `OutOfMemory`.
+- Prefix-cache capacity overflow evicts one unreferenced cached page; if none
+  is evictable the new block is simply not cached (the live sequence still
+  owns it).
+- LRU uses monotonic access clock; LFU uses access frequency with LRU tie-break;
+  AttentionAware uses EMA score with LRU tie-break. All candidate comparisons
+  break final ties by ascending block id, so behavior is deterministic.
+- Refcount lifecycle: every sequence block link holds one reference; prefix
+  cache membership is a separate `cached` flag on the page (no extra active
+  ref count). Dropping to ref 0 frees the page unless it is cached, in which
+  case it stays reusable and evictable. A cached page evicted/freed erases its
+  `PrefixKey` mapping.
 
-### Flex
+### Compression codec
 
-- `solve_flex(container, items, style=None, *, fit_sizes=None,
-  cross_fit_sizes=None)` accepts `FlexItem` or bare main-axis `Constraint`.
-- Content is border-box minus border then padding. Effective main gap is
-  `min(gap, content_main // (n - 1))` for `n > 1`.
-- Main sizes come from `solve_constraints`; free space is distributed with
-  `START`, `CENTER`, `END`, `SPACE_BETWEEN`, `SPACE_AROUND`, `SPACE_EVENLY`
-  (`justify_spacing`).
-- Cross sizing: explicit `cross` constraint (fixed = fixed, fit = fit size,
-  flex = fill cross extent); otherwise `align=STRETCH` fills, non-stretch uses
-  `fit_cross`. `aspect_ratio` is width/height and overrides cross sizing
-  (clamped by cross bounds, never stretched): horizontal main derives
-  `round_half_up(width / ratio)`, vertical main derives
-  `round_half_up(height * ratio)`.
-- `FlexResult` exposes container, content rect, axis, boxes, pre-clip main
-  sizes, effective gap, free space, and main overflow.
+`BlockCodec` layout per physical page:
+- Non-low-rank: `[layer][kv=K/V][token][head]` entry = encoded vector
+  (`head_dim` values) followed by scale f32s. Per-head has one scale per
+  token/head vector; per-group has `ceil(head_dim / group_size)` scales.
+  Int8 is signed symmetric `[-127,127]`; Int4 is signed symmetric `[-7,7]`
+  packed two's-complement nibbles (low nibble at even element); scale is
+  `max_abs / qmax` (0 for all-zero vectors).
+- Low-rank (`low_rank = r > 0`, `1 <= r <= min(block_size, head_dim)`):
+  per `(layer, kv, head)` page stores `r` basis rows of `head_dim` elements
+  (encoded in the configured format/scale granularity) followed by
+  `block_size` coefficient rows of length `r` (encoded in the configured
+  format/scale granularity). Factorization gathers the page's
+  `[block_size, head_dim]` matrix per head, forms the `head_dim x head_dim`
+  Gram matrix, runs deterministic symmetric Jacobi eigendecomposition, keeps
+  the top `r` eigenvectors as basis rows, and projects coefficients.
+  Reconstruction is `key[token, d] = sum_j coeff[token, j] * basis[j, d]`.
+- Low-rank staging buffer exists only for partial pages (`staging` cleared on
+  full-page compression); reads from a partial page use staging directly.
+  Full/compressed pages have no staging storage.
 
-### Grid
+#### Analytical memory / KV bandwidth savings
 
-- `solve_grid(container, columns, rows, items, style=None)` accepts
-  `GridTrack`, bare `Constraint`, or int (fixed) tracks. `GridTrack.fixed`,
-  `.flex`, `.fit(size=...)` are provided.
-- Column and row gaps are independent and compressed only when the gaps alone
-  exceed the content extent. Tracks are solved via `solve_constraints`.
-- Explicit `(row, column)` placements are reserved first; missing coordinates
-  are auto-placed deterministically first-fit row-major around reserved cells.
-  Out-of-range starts/spans clamp to the template (responsive fallback);
-  explicit overlaps and no-slot auto placement raise `LayoutError`.
-- `GridItem` supports spans, width/height constraints, fit sizes, per-item
-  `justify`/`align` overrides, and `aspect_ratio` (width resolved first, height
-  derived then clamped by height bounds; `FLEX` item constraint fills its
-  cell).
-- `GridResult` exposes column/row sizes, `GridPlacement` cells, boxes, both
-  effective gaps, and per-axis overflow; cells/boxes are clipped to content.
+Shape used for the table: Model B KV geometry (`L=8`, `H_kv=2`, `D=64`,
+`B=16` tokens/page). Raw f32 page size = `L*2*B*H*D*4 = 131,072 B`
+(8,192 B/token across all layers). Savings are byte ratios vs f32; effective
+bits/element is compressed bytes per head-vector / (`B*D`) * 8. These are
+analytical sizes only (no benchmark claimed).
 
-### Responsive rules
+| Mode | Page bytes | Bytes/token | Eff. bits/elem | Memory/BW saving vs f32 |
+|---|---:|---:|---:|---:|
+| F32 | 131,072 | 8,192 | 32.0 | 0% |
+| F16 | 65,536 | 4,096 | 16.0 | 50.0% |
+| Int8 per-head | 34,816 | 2,176 | 8.5 | 73.4% |
+| Int8 per-group g=32 | 36,864 | 2,304 | 9.0 | 71.9% |
+| Int4 per-head | 18,432 | 1,152 | 4.5 | 85.9% |
+| Int4 per-group g=32 | 20,480 | 1,280 | 5.0 | 84.4% |
+| Int4 per-group g=16 | 24,576 | 1,536 | 6.0 | 81.3% |
+| Low-rank r=4, Int8 per-head | 12,800 | 800 | 3.125 | 90.2% |
+| Low-rank r=4, Int4 per-head | 7,680 | 480 | 1.875 | 94.1% |
+| Low-rank r=4, Int4 per-group g=32 | 8,192 | 512 | 2.0 | 93.75% |
+| Low-rank r=8, Int8 per-head | 23,552 | 1,472 | 5.75 | 82.0% |
 
-- `Breakpoint(name, min_width=0, min_height=0, max_width=None,
-  max_height=None, priority=0)` matches inclusive width/height ranges;
-  negative query dimensions clamp to zero.
-- Default width classes: xs 0–39, sm 40–79, md 80–119, lg 120–159, xl 160+.
-  Default height classes: short 0–11, normal 12–29, tall 30+.
-- `select_breakpoint` and `ResponsiveRules.resolve_with_rule` pick by
-  (rule priority, breakpoint priority, min width, min height, declaration
-  order). `ResponsiveRules` uses `fallback` when nothing matches (or raises
-  `LayoutError` when fallback is unset). Rules are generic over payload T.
+For larger pages (`B=64`, same model), low-rank r=4 Int4 per-head is 16,896 B
+per page (264 B/token across all layers, 1.03 bits/elem, 96.8% saving) while
+non-low-rank Int4 per-head is 73,728 B/page (85.9% saving) — the basis
+overhead amortizes with block size. With int8 KV instead of f16, bandwidth
+falls by another ~47% at the same context; at int4 by ~72%. Prefix sharing of
+a cached `k`-block prefix lets each additional concurrent request reuse those
+pages instead of allocating `k` pages, and forked sequences share all blocks
+until copy-on-write, reducing both capacity and KV read traffic for shared
+prefixes. Setup/scale metadata is included in all counts above.
 
-### Split panes and drag math
+---
 
-- `SplitConfig(orientation, ratio, divider_size=1, first_min=0, second_min=0,
-  snap_points=(), snap_threshold=0.02)` validates ratio/snap points in
-  `[0, 1]`. `HORIZONTAL` = left/right, `VERTICAL` = top/bottom.
-- Available extent = container extent − effective divider extent. Minimums
-  scale proportionally via `distribute` when they cannot both fit. First
-  extent = `clamp(round_half_up(ratio * available), first_min, available -
-  second_min)`; divider and second pane fill the rest.
-- `resize_first(container, first_extent)` clamps, applies nearest-feasible
-  snapping within `max(1, round_half_up(threshold * available))` cells (ties
-  lower ratio), and stores the resulting ratio; no space returns config
-  unchanged. `drag(container, delta)` adds delta to current first extent.
-  Positive delta grows the first pane. Resizing the container preserves the
-  config ratio via `geometry(new_container)`.
-- `split_rects` supports N panes/N−1 dividers, normalizes ratios, honors
-  scaled minimums, and keeps every pane/divider inside the container.
+## qbin v3 section serialization (IDs 110–113)
 
-### Scroll regions and viewports
+All sections use kind `15` (runtime caches), `payload_version = 1`,
+alignment `64`. Records are fixed-size little-endian, reserved fields zero,
+and all CRCs are CRC32C (`0x82F63B78`, init `0xFFFFFFFF`, final XOR).
+`KvQbinSections` exposes ready-to-write section descriptors: config id 110
+count 1, directory id 111 count `num_layers`, index id 112 count `page_count`,
+data id 113 blob flag (`flags=2`) count 0.
 
-- `ScrollViewport` validates non-negative dimensions and clamps offsets to
-  `[0, max(0, content - viewport)]` in `__post_init__`.
-- Exposes `viewport_rect`, `content_rect`, `visible_content_rect`,
-  `max_offset_x/y`, `can_scroll_x/y`, `at_home`, `at_end`.
-- `scroll_by`, `scroll_to`, `scroll_home`, `scroll_end`, and
-  `page_by(x_pages=..., y_pages=...)` return new frames.
-- `ensure_visible(rect, margin=0, reveal_x=AUTO, reveal_y=AUTO)` supports
-  AUTO/START/CENTER/END with capped effective margin; oversized targets align
-  their leading edge in AUTO.
-- `to_screen_rect`/`to_content_rect` translate and clip between spaces.
-- `scrollbar_x/y()` and `scroll_thumb` compute thumb start/size with min thumb
-  size; `offset_for_thumb` and `scroll_to_thumb_x/y` invert thumb dragging.
+### 110 `KVCacheConfig` — `KVCacheConfigRec` (64 B, count 1)
 
-### Resize semantics
+| off | size | field |
+|---:|---:|---|
+| 0 | 4 | `magic` = `0x3143564B` (`KVC1`) |
+| 4 | 2 | `record_version` = 1 |
+| 6 | 2 | `flags`: bit0 low-rank enabled, bit1 quantized format (Int8/Int4) |
+| 8 | 4 | `format` (`0=f32,1=f16,2=int8,3=int4`) |
+| 12 | 4 | `granularity` (`0=per_head,1=per_group`) |
+| 16 | 4 | `group_size` |
+| 20 | 4 | `low_rank` rank (`0` disabled) |
+| 24 | 4 | `num_layers` |
+| 28 | 4 | `num_kv_heads` |
+| 32 | 4 | `head_dim` |
+| 36 | 4 | `block_size` |
+| 40 | 4 | `page_count` (stored pages) |
+| 44 | 4 | `layer_count` (= `num_layers`) |
+| 48 | 8 | `block_bytes` |
+| 56 | 8 | `data_bytes` (section 113 payload size) |
 
-- `ResizePolicy` normalizes sizes to at least min dimensions, classifies
-  NORMAL/COMPACT/MINIMAL by width or height thresholds, and classifies
-  old→new transitions as `SAME`, `GROW`, `SHRINK`, or `MIXED`.
-- `ResizeEvent.between(previous, current, policy=None)` creates normalized
-  events.
-- `ResizeSemantics` holds policy, `scroll_anchor`
-  (TOP/BOTTOM × LEFT/RIGHT), `preserve_split_ratio`, `reset_split_ratio`.
-  `resize_viewport(viewport, new_size, content=None)` preserves content size
-  by default, clamps offsets, and keeps right/bottom distances from scroll
-  limits for right/bottom anchors. `resize_split(split, container)` returns
-  the same config when preserving ratios, otherwise resets the ratio.
-  Reflow is caller-driven by re-running solvers/geometry on the new rect.
+### 111 `KVCacheDirectory` — `KVLayerRec[L]` (96 B each)
 
-### Optional adapters
+| off | size | field |
+|---:|---:|---|
+| 0 | 4 | `layer_id` |
+| 4 | 4 | `flags` = 0 |
+| 8 | 8 | `layer_offset` (offset of this layer inside each page block) |
+| 16 | 8 | `layer_bytes` (per page) |
+| 24 | 4 | `num_kv_heads` |
+| 28 | 4 | `head_dim` |
+| 32 | 4 | `block_size` |
+| 36 | 4 | `format` |
+| 40 | 4 | `crc32c` over concatenated layer slices of pages in index order |
+| 44 | 4 | reserved0 = 0 |
+| 48 | 48 | reserved1..6 = 0 |
 
-- `to_rich_padding` accepts insets/style and returns Rich order
-  `(top, right, bottom, left)`.
-- `render_rich_panel` lazily imports `rich.panel.Panel`; absent Rich raises
-  `RuntimeError`. It forwards width/height from a box when positive and
-  passes optional title/border_style/box_style only when supplied (no
-  hardcoded colors/glyphs).
-- `textual_box_styles` returns width/height/offset (optionally relative to a
-  parent rect); `apply_textual_box` assigns them to a duck-typed
-  `widget.styles`; `textual_padding` returns a four-tuple. No Textual import
-  is needed.
+### 112 `KVCacheIndex` — `KVPageRec[page_count]` (24 B each)
 
-## Tiny-terminal fallback guarantees
+| off | size | field |
+|---:|---:|---|
+| 0 | 4 | `page_id` (sequential 0..page_count-1) |
+| 4 | 4 | `filled_tokens` |
+| 8 | 8 | `data_offset` (relative to section 113 payload, 64-byte aligned) |
+| 16 | 4 | `crc32c` over the stored block bytes |
+| 20 | 4 | low 32 bits of the page's prefix hash (0 if uncached) |
 
-- No negative width/height in Rect, Size, content rects, split geometry, or
-  layout boxes.
-- Insets larger than the container are absorbed leading-side first and stay
-  inside the source rect; gaps compress when gaps alone exceed the extent.
-- Flex/grid boxes are clipped to the content rectangle with overflow counts;
-  grid spans/starts clamp to the template.
-- Split minimums scale proportionally; divider extent is capped; all panes
-  and dividers stay inside the container (including `split_rects`).
-- Viewport offsets always clamp; reveal margin caps itself; scrollbar thumb
-  clamps to track travel.
-- Responsive rules have explicit fallback; resize density exposes
-  COMPACT/MINIMAL so shell/widget callers can swap templates.
+### 113 `KVCacheData` — blob
+
+Starts with a 64-byte `KVCacheDataHeader`:
+
+| off | size | field |
+|---:|---:|---|
+| 0 | 4 | `magic` = `0x3144564B` (`KVD1`) |
+| 4 | 2 | `version` = 1 |
+| 6 | 2 | `flags` = 0 |
+| 8 | 8 | `total_bytes` |
+| 16 | 8 | `prefix_table_offset` (64-byte aligned) |
+| 24 | 8 | `prefix_table_bytes` (= `prefix_count * 16`) |
+| 32 | 4 | `original_max_blocks` (restored pool capacity) |
+| 36 | 4 | `prefix_count` (= page_count) |
+| 40 | 8 | `hash_seed` |
+| 48 | 4 | `eviction_policy` (`0=LRU,1=LFU,2=AttentionAware`) |
+| 52 | 4 | reserved0 = 0 |
+| 56 | 8 | `aux`: low32 `prefix_cache_capacity`, high32 f32 bits of `attention_decay` |
+
+After the header: page blocks in sequential page order, each starting at a
+64-byte-aligned offset and separated by zero padding to 64 bytes; then the
+prefix table at `prefix_table_offset` with `prefix_count` 16-byte entries
+sorted by `(depth, hash, page_id)`:
+
+| off | size | field |
+|---:|---:|---|
+| 0 | 8 | `hash` |
+| 8 | 4 | `page_id` |
+| 12 | 4 | `depth` (logical block index) |
+
+Payload ends at `align64(prefix_table_offset + prefix_table_bytes)`; all gaps
+and trailing padding are zero.
+
+`serialize_qbin_v3` persists reusable prefix-registered physical pages and
+their prefix keys (live `Sequence` block tables are not persisted). Pages with
+low-rank staging are compressed into temporary page bytes for the snapshot.
+`deserialize_qbin_v3` validates section IDs/kinds/payload versions and exact
+payload sizes, config flags/format, header bounds/alignment, page offsets and
+CRCs, layer CRC chains, and sorted unique prefix entries; it rebuilds the
+cache with all pages restored as unreferenced cached prefix entries, restores
+`hash_seed`/eviction/prefix capacity/attention decay, and leaves remaining
+pool capacity on the free list. Errors return `CorruptData` / `Unsupported`
+without partially mutating the output cache.
+
+---
 
 ## Integration notes
 
-- **A02 tokens / A07 themes / A08 glyphs:** layout never encodes color or
-  glyph choices. Shell widgets pass token-derived styles to Rich/Textual
-  adapters or theme widgets separately.
-- **A03 widgets / A09–A14 shell:** use `solve_flex`/`solve_grid` to obtain
-  `LayoutBox.rect` inside the terminal content rect; use `LayoutStyle`/
-  `GridStyle` for border/padding/gap; call `ScrollViewport.ensure_visible` for
-  selection/keyboard reveal and `scrollbar_y`/`scroll_to_thumb_y` for
-  draggable scrollbars.
-- **A18 train TUI / A30–A34 studio views:** use `SplitConfig` for resizable
-  panes (`drag` on pointer motion, `geometry` on resize), and
-  `ResizeSemantics` + `ResponsiveRules` on `Resize` events to choose
-  COMPACT/MINIMAL templates. Split ratios persist because configs are
-  immutable values.
-- **A15/A18 progress and logs:** `ResizeSemantics(scroll_anchor=BOTTOM_LEFT)`
-  keeps a log tail pinned when height shrinks; grid/stretch layouts reflow
-  automatically on the new rect.
+- **Runtime loader / scheduler (A14/A23 scheduler paths):** create one
+  `Sequence` per request; run `match_prefix` on the prompt before prefill and
+  skip KV computation for matched full blocks; call `append_token` per
+  generated/prefill token with projected K/V slices; call `fork_sequence` for
+  beam/speculative branches; call `truncate_sequence` to roll back rejected
+  tokens; call `release_sequence` when a request finishes. `match_prefix`
+  and `append_token` rely on the caller passing exact token ids that produced
+  the KV values.
+- **Attention kernels (A13 / future paged attention):** use `block_for_token`
+  and per-page metadata to gather physical pages; `read_token` provides a
+  correctness/debug path and quantized dequantization reference. During decode,
+  after softmax, feed per-page attention mass/score to `record_attention` (optional
+  hook callback via `set_attention_hook`) to drive AttentionAware eviction.
+- **Quantization config:** choose `CompressionConfig{format, granularity,
+  group_size, low_rank}` before `initialize`; `Int4` per-head gives 4.5
+  bits/element incl. scales at `head_dim=64`, per-group g=32 gives 5.0 bits,
+  and low-rank r=4 Int4 gives 1.875 bits/element at `B=16` / 1.03 bits at
+  `B=64` (analytical, accuracy/quality gate still required by
+  `docs/spec/perf-budget.md` §5/G0). Low-rank costs a one-time per-page
+  Jacobi factorization when a page fills and `O(r * head_dim)` reconstruction
+  per read; non-low-rank encode/decode is per-token linear.
+- **Serialization:** feed the four `KvQbinSections` payloads into the qbin v3
+  writer with the carried `id/kind/flags/alignment/payload_version/count`
+  fields; verify section CRCs through the v3 container layer. Snapshot after
+  releasing or alongside active requests; only prefix-registered pages are
+  persisted, and restored pages are immediately shareable via `match_prefix`.
+- **Performance worksheet:** `stats()` supplies compressed/raw bytes and
+  savings ratios for `perf-budget.md` §3/§4 KV terms; prefix hit rate and
+  shared block counts document prefix-cache/COW benefits. No synthetic
+  throughput numbers are asserted in this report.
+- **Build discovery:** files live under `src/runtime/kvcache/*.cpp`; existing
+  root build globs that discover `src/runtime/**` will pick them up. No build
+  files were modified.
 
 ## Open items / assumptions
 
-- `docs/spec/cli-stack.md` and `cli-stack`-specific API conventions were not
-  present in the workspace at authoring time; module layout follows the Run 2
-  claim (`cli/src/design/layout/`) and stdlib-only pure Python, with optional
-  adapters isolated in `adapters.py`.
-- Flex wrapping and CSS-style `flex-basis`/`order` are intentionally out of
-  scope for this single-line solver; nested flex containers cover wrapping
-  needs by composing rows.
-- No test files were authored/run per swarm rules; integration/CI is the
-  first execution pass.
+- `docs/spec/qbin-v3.md` fixes section IDs/kinds/record sizes (110:64,
+  111:96, 112:24, 113 blob) but does not prescribe field layouts; the offsets
+  above are the A04 contract recorded here for downstream v3 container
+  writers/readers.
+- Live sequence tables and partial non-prefix pages are intentionally not
+  part of the qbin snapshot; persistent reuse targets the prefix cache.
+- Low-rank compression is the deterministic truncated SVD approximation;
+  reconstruction error depends on rank and quantization and must pass the
+  neural IR tolerance/quality gates before production claims.
+- No test harness or build was executed per swarm rules; integration CI is
+  the first compile/run pass.
