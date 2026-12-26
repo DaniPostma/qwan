@@ -1,0 +1,341 @@
+# QWAN Installer Specification
+
+Status: **normative, Run 4**. Owner: A01 (Installer Architect / Spec).
+Authority: this document is the top-level contract for installing, upgrading,
+verifying, and removing the QWAN workbench. The companion documents
+[`installer-platforms.md`](installer-platforms.md),
+[`installer-artifacts.md`](installer-artifacts.md), and
+[`installer-testing.md`](installer-testing.md) elaborate this contract and
+must not contradict it. Where an existing implementation, packaging recipe, or
+product document differs, this specification is the migration target and the
+difference is tracked in the A01 Run 4 report.
+
+The keywords MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT,
+MAY, and OPTIONAL are interpreted as described in RFC 2119 / RFC 8174.
+
+---
+
+## 1. Scope, users, and non-goals
+
+### 1.1 What the installer delivers
+
+The installer delivers one user-facing command, `qwan-studio`, plus its
+compatibility command `qwan` and the assets needed for an offline-capable,
+full-screen terminal workbench:
+
+- `qwan-studio` with **no arguments** opens the full-screen Studio TUI on an
+  interactive terminal.
+- `qwan-studio --help` prints the stable command identity, usage, subcommands,
+  environment variables, and exit codes.
+- `qwan-studio doctor` runs the local environment diagnostics.
+- `qwan-studio update` checks for, verifies, activates, or rolls back a
+  prebuilt QWAN release.
+- `qwan-studio project` opens or manages the current project through the
+  project front door.
+- The `qwan` compatibility command remains available for scripted commands.
+- Shell completions for `qwan-studio` and `qwan`, a manual page, and the
+  license/notice files present in the artifact.
+
+`qwan-studio` is the product's global entry point. It MUST be placed on
+`PATH` by every supported install method unless the user explicitly disables
+path or shell integration. It MUST resolve its implementation relative to its
+own installed location, never from an unrelated current-working-directory
+package tree, `PYTHONPATH`, or a globally installed Python module.
+
+### 1.2 Who invokes the installer
+
+The installer is used by:
+
+1. End users running the one-line bootstrap (`curl … | sh`) or a downloaded
+   `install.sh`.
+2. Users pinning or staging a release with explicit `--version`, artifact URL,
+   checksum, and trust-key options.
+3. Automation and containers with non-interactive flags.
+4. Release CI staging a local artifact for smoke validation.
+
+OS package managers (Homebrew, AUR, Docker, Nix, Debian, RPM) do not invoke
+the shell installer; they MUST deliver the same command contract and asset
+layout parity defined in [`installer-platforms.md`](installer-platforms.md).
+
+### 1.3 Non-goals and hard exclusions
+
+The installer and updater MUST NOT:
+
+- **Compile, build, or generate code or bytecode-derived native assets.**
+  They MUST NOT run a C/C++ compiler, linker, `make`, `cmake`, `cargo`, `go
+  build`, `node` bundler, `pip install`, `python -m build`, `npm`, `nix
+  build`, or any equivalent build step. Building is exclusively a release
+  pipeline activity performed before publication on trusted build hosts.
+- **Fetch source code or install dependencies from a language package index.**
+  No PyPI, npm, GitHub source archive, or package manager invocation happens
+  at install time. The release artifact already contains the complete
+  prebuilt application and its bundled runtime dependencies.
+- **Ensure native engine binaries.** `qwan-compile`, `qwan-run`, and
+  `qwan-train` are optional separately built components discovered at runtime
+  by `qwan-studio doctor`. The installer does not build them. A release MAY
+  carry prebuilt native components in the same signed artifact, and if
+  present they are installed and verified like any other payload file.
+- **Download models, weights, datasets, plugins, or hosted AI services.** QWAN
+  remains local-first: no external AI/model/inference SDK, hosted endpoint,
+  telemetry, or automatic model download is permitted.
+- **Require root, sudo, or system-wide modification for a normal user
+  install.** Privilege escalation is never automatic.
+- **Mutate user projects, model registries, or user-authored config** during
+  install, upgrade, or uninstall unless the user invokes a separate product
+  command that explicitly owns that operation.
+- **Support partial or best-effort verification.** An artifact whose checksum
+  or required signature fails MUST NOT be extracted into the installation
+  tree or executed.
+
+---
+
+## 2. Invariants
+
+These invariants bind every script, binary, package recipe, and test derived
+from this specification.
+
+| ID | Invariant |
+|---|---|
+| INV-1 | **Prebuilt only.** Install and update copy or activate prebuilt files. No compiler, build tool, package manager, or dependency resolver runs. |
+| INV-2 | **Verify before trust.** The artifact digest is verified before extraction; the payload manifest is verified before activation; the installed entry point is probed before commit. |
+| INV-3 | **Signature policy is explicit.** Network installs verify a signature against a pinned trust key by default. Checksum verification can never be disabled. |
+| INV-4 | **Transactional activation.** Activation changes one atomic pointer (`current`) and stable launchers; any failure before commit restores the prior state. |
+| INV-5 | **Idempotent convergence.** Re-running the same install with the same options and artifact produces no duplicate files, PATH blocks, manifests, or versions. |
+| INV-6 | **Reversible by default.** Users can roll back to the previous version while it is retained and can uninstall without deleting user config, models, projects, or unrelated files. |
+| INV-7 | **Own only what you record.** Every created or modified path is recorded with its ownership kind and checksum; removal refuses unrecorded paths, traversal, and unmanaged symlinks. |
+| INV-8 | **Local and deterministic.** No hidden network calls, telemetry, host-specific timestamps in payload decisions, locale-dependent sorting, or nondeterministic artifact contents. |
+| INV-9 | **Honest failures.** Missing platform artifacts, unsupported libc/terminal, failed signatures, and non-interactive confirmation gaps fail with a stable code and remediation, never a silent fallback to source builds. |
+| INV-10 | **Least privilege.** User installs never require root; root/system installs require explicit intent; files are created with safe modes and a restrictive temporary umask. |
+
+---
+
+## 3. `qwan-studio` command contract
+
+The installer's job is to make the following command contract available on
+`PATH`. The command is the Studio front door; it MUST NOT require the user to
+type `qwan studio`.
+
+### 3.1 Invocation summary
+
+```text
+qwan-studio [OPTIONS] [PATH]
+qwan-studio --help | -h
+qwan-studio --version
+qwan-studio doctor [DOCTOR_OPTIONS]
+qwan-studio update [UPDATE_OPTIONS]
+qwan-studio project [PROJECT_OPTIONS]
+```
+
+Required behavior:
+
+| Invocation | Behavior |
+|---|---|
+| `qwan-studio` (no arguments) | On an interactive TTY (stdin and stdout are TTYs) with Textual available, clears to the alternate screen and opens the full-screen Studio TUI. Normal quit returns `0` and restores the terminal. No network access occurs on launch. |
+| `qwan-studio PATH` | Optional positional path is treated as a project or workspace path for the Studio session; invalid path fails with exit `4` (`NOT_FOUND`) before entering the alternate screen. |
+| `qwan-studio --help`, `-h` | Prints usage, subcommands, options, relevant environment variables, and exit-code summary to stdout; exits `0`. Must work without a TTY, without Textual, and without a project. |
+| `qwan-studio --version` | Prints `qwan-studio <semver>` plus the installed artifact version/commit line when available; exits `0`. Must not import Textual or open a TUI. |
+| `qwan-studio doctor …` | Delegates to the `qwan doctor` diagnostics with argv preserved and exit status translated per the CLI exit table. Must support `--plain`, `--json`, `--no-color`, `--no-network` (default), `--no-tui`, and check selection. Never edits files unless `doctor --apply` is explicitly used. |
+| `qwan-studio update …` | Delegates to the verified app-update flow: `--check`, `--dry-run`, `--version VER`, `--channel stable|beta`, `--rollback`, `--offline`, `--force`, `--allow-downgrade`, `--require-signature`, `--trusted-keys FILE`, `--json`, `--plain`. Update is prebuilt-only and uses the same transaction/verification rules as this spec. |
+| `qwan-studio project …` | Opens the project front door for the current or given directory. With no subcommand it opens the Studio project view on a TTY; non-interactive or `--plain`/`--json` mode prints the project snapshot/creation summary. Existing project lifecycle flags from the project front door (`--init`, `--template`, `--check`, `--repair-layout`, `--migrate`, `--dry-run`, `--json`, `--plain`) are accepted and documented by `qwan-studio project --help`. |
+| `qwan-studio <unknown>` | Usage error on stderr, exit `2`, with `qwan-studio --help` hint. |
+
+The `--help`, `doctor`, `update`, and `project` subcommands MUST NOT require
+Textual. They MUST work from a minimal terminal, CI, SSH, and read-only home
+where applicable. They MUST NOT trigger a shell-out to a separate `qwan`
+binary that could resolve to an unrelated installation; delegation happens
+inside the same bundled application entry point.
+
+### 3.2 Terminal and headless rules for the default action
+
+- Full-screen TUI entry requires both stdin and stdout to be TTYs and
+  `TERM` not equal to `dumb` unless `--tui` is explicitly forced.
+- If stdin or stdout is not a TTY, the default action MUST NOT hang or emit
+  raw alternate-screen escape codes. It exits `12` (`TUI_UNAVAILABLE`) with a
+  one-line diagnostic on stderr and hints:
+  `run 'qwan-studio --help'`, `run 'qwan-studio project --plain'`, or
+  `run 'qwan-studio doctor --plain'`.
+- If Textual or Rich is missing or fails to import, the default interactive
+  action exits `12` with a diagnosis naming the missing dependency and the
+  same plain-mode hints. The installer MUST ship these dependencies in the
+  prebuilt artifact, so this is a damaged-installation state, not an expected
+  install-time choice.
+- On normal exit the terminal is restored. `SIGINT` while idle exits `130`
+  after restoring the terminal; a graceful in-app cancel may exit `9` per the
+  CLI contract. `SIGTERM` performs best-effort terminal restoration.
+- `NO_COLOR` and `TERM=dumb` reduce styling for non-full-screen output; the
+  full-screen TUI explicitly handles reduced-color/ASCII tiers per
+  `docs/spec/cli-stack.md`.
+- `QWAN_STUDIO_NO_SPLASH=1` or `QWAN_NO_SPLASH=1` suppresses the splash.
+- `QWAN_STUDIO_COMMAND` MAY override the executable name used in internal
+  hints, but MUST NOT cause execution of an external binary.
+
+### 3.3 Compatibility commands
+
+- `qwan` MUST remain installed and provide the existing CLI command surface
+  (`qwan studio`, `qwan doctor`, `qwan update`, `qwan uninstall`,
+  `qwan completions`, project/init commands, and the rest of the CLI).
+- `qwan-tui` SHOULD remain installed as a compatibility alias equivalent to
+  `qwan-studio` on TTY and `qwan studio` otherwise. New documentation MUST use
+  `qwan-studio`.
+- The installer's verification step MUST check `qwan-studio --version` and
+  `qwan-studio --help`; it MUST also check that `qwan --version` resolves
+  inside the same installed payload version.
+- `qwan-studio` MUST NOT be a shell script that locates `qwan` via `PATH`.
+  Its launcher resolves the bundled entry point from its own real path.
+
+### 3.4 Exit codes
+
+The installer scripts and `qwan-studio` use the CLI exit-code table from
+`docs/spec/cli-commands.md`:
+
+| Code | Meaning in installer/update context |
+|---:|---|
+| 0 | Success, up to date (`--check`), or dry-run plan produced. |
+| 1 | Operation failed after starting (unexpected I/O error, verification probe failure, partial post-commit warning escalated by strict mode). |
+| 2 | Usage error, unsupported flag combination, or confirmation required in non-interactive mode. |
+| 3 | Missing or invalid QWAN configuration where configuration is required. |
+| 4 | Requested artifact, version, release, rollback target, or path not found. |
+| 5 | Conflict: busy lock, existing incompatible install, version older than current without `--allow-downgrade`, or a path that is not installer-managed. |
+| 6 | Permission denied or read-only location. |
+| 7 | Bundled runtime/backend unavailable or incompatible after install; optional native tool missing when explicitly required. |
+| 8 | Integrity failure: checksum, signature, manifest, archive traversal, or payload mismatch. |
+| 9 | Operation cancelled by the user before commit. |
+| 10 | Transport failure: download, TLS, DNS, timeout, or offline cache miss. |
+| 11 | Partial multi-item result (used only where a documented batch operation reports per-item status). |
+| 12 | TUI unavailable: no TTY, Textual/Rich missing, or terminal unsupported. |
+| 14 | Unsupported platform, architecture, libc, or filesystem semantics. |
+| 130 / 128+N | Interrupted by signal after cleanup. |
+
+Integrity failures MUST always be `8` and MUST leave the prior installation
+untouched. A missing release asset is `4`; a forbidden unauthenticated
+transport is `2` when caused by a forbidden flag and `10` when the transport
+itself fails. Warnings do not change a successful exit code unless `--strict`
+is specified.
+
+---
+
+## 4. Filesystem layout
+
+### 4.1 Directory model
+
+The installer separates immutable application payloads from user data and
+configuration. This keeps uninstall and upgrade safe and lets user models and
+projects survive every installer operation.
+
+| Role | Default path | Override | Contents |
+|---|---|---|---|
+| Prefix | `$HOME/.local` | `--prefix DIR`, `QWAN_PREFIX` | Base for managed binaries, libraries, and shared assets. |
+| Bin dir | `$PREFIX/bin` | `--bin-dir DIR`, `QWAN_BIN_DIR` | `qwan-studio`, `qwan`, `qwan-tui` launchers (usually relative symlinks into `current`). |
+| Library root | `$PREFIX/lib/qwan` | derived from prefix; `QWAN_LIB_DIR` for staging/tests | Versioned immutable payloads, `current` pointer, transaction staging, installer manifest/state, lock. |
+| Shared assets | `$PREFIX/share/qwan` | derived from prefix | Static completions, man pages, notices/readme shipped with the app. |
+| User config | `${XDG_CONFIG_HOME:-$HOME/.config}/qwan` | `--config-dir`, `QWAN_CONFIG_DIR` | User `qwan.json`, settings, non-secret preferences. |
+| User data | `${XDG_DATA_HOME:-$HOME/.local/share}/qwan` | `--data-dir`, `QWAN_DATA_DIR` | Model registry, installed toolchains, user-managed artifacts, completion loaders. |
+| User state | `${XDG_STATE_HOME:-$HOME/.local/state}/qwan` | `--state-dir`, `QWAN_STATE_DIR` | Session UI state, logs, update state/history pointers. |
+| User cache | `${XDG_CACHE_HOME:-$HOME/.cache}/qwan` | `--cache-dir`, `QWAN_CACHE_DIR` | Downloaded release cache, update manifests, transient extraction cache. |
+
+Notes:
+
+- `$HOME/.local/share/qwan` is both the default user-data dir and the legacy
+  v1 installer data dir. Version 2 keeps that path for user data and moves
+  immutable payloads to `$PREFIX/lib/qwan` so data and installation can be
+  independently preserved or removed.
+- For a system prefix such as `/usr/local` or `/usr`, `LIB_DIR` and
+  `SHARE_DIR` follow the prefix. Package managers use their native
+  `/usr/lib/qwan` or store paths and MUST expose the same command names and
+  read the same XDG config/data/state/cache locations at runtime.
+- The installer MUST refuse `PREFIX=/` and any prefix that resolves to `$HOME`
+  itself for managed removal safety. A system prefix requires explicit
+  `--prefix` and appropriate write permission.
+- Paths MUST be canonicalized to absolute paths without trailing slash for
+  manifest storage. User-provided `~` is expanded once. Relative paths are
+  resolved against the caller's current directory only for explicit path
+  options; default paths under `$HOME` are absolute.
+- Environment overrides used by the installer are listed in
+  [`installer-platforms.md`](installer-platforms.md). Runtime product
+  environment overrides (`QWAN_CONFIG`, `QWAN_DATA_DIR`, etc.) remain owned by
+  the CLI/platform specs; the installer MUST record the effective dirs in its
+  manifest so uninstall removes only what it installed.
+
+### 4.2 Installed tree
+
+```text
+$PREFIX/
+  bin/
+    qwan-studio -> ../lib/qwan/current/bin/qwan-studio
+    qwan        -> ../lib/qwan/current/bin/qwan
+    qwan-tui    -> ../lib/qwan/current/bin/qwan-tui
+  lib/qwan/
+    current -> versions/2.0.0                 # atomic activation pointer
+    versions/
+      2.0.0/
+        bin/qwan-studio                       # executable launcher
+        bin/qwan
+        bin/qwan-tui
+        libexec/qwan/                         # bundled runtime and app files
+        share/qwan/completions/               # canonical completion sources
+        share/qwan/man/man1/qwan-studio.1
+        share/qwan/man/man1/qwan.1
+        share/qwan/notices/                   # shipped licenses/notices
+        manifest.json                         # artifact content manifest
+    staging/<txid>/                           # private, same filesystem
+    backups/<txid>/                           # rollback backups during transaction
+    install-manifest.json                     # what the installer owns/records
+    state.json                                # current/previous version, digests, channel, install options
+    .lock/                                    # directory lock with owner metadata
+  share/qwan/
+    completions/                              # optional copy of canonical completion assets
+    man/man1/
+    doc/qwan/
+```
+
+`current` MUST be a relative symlink so the prefix can be relocated or
+mounted at a different absolute path without dangling inside the tree.
+Per-file symlinks inside a payload are not permitted; payload files are
+regular files with normalized modes.
+
+If symlink creation is unsupported on a filesystem, the installer MUST fail
+with exit `14` and a clear message rather than silently switching to a
+copy-based launcher that breaks atomic upgrade. Package managers that own
+`/usr/bin` may install regular wrapper scripts that locate the package store
+installed path, but the shell installer contract requires the relative
+symlink layout above.
+
+### 4.3 Launcher requirements
+
+`versions/<ver>/bin/qwan-studio` is a prebuilt executable or small POSIX
+launcher shipped in the artifact. It MUST:
+
+- Resolve its payload root from its own path with symlinks resolved
+  (`readlink`/`realpath` semantics), never from the caller's `cwd`.
+- Locate the bundled runtime under `../libexec/qwan` (relative to the
+  version directory) and execute it with the bundled app.
+- Not mutate `PYTHONPATH` globally or require the user to activate a virtual
+  environment. It may set a private, process-local environment restricted to
+  its payload root and user-writable cache directories.
+- Work when invoked through `$PREFIX/bin/qwan-studio`, through `current`, or
+  by absolute path to the versioned launcher.
+- Propagate the child's exit code and signals; handle `exec` without leaving
+  an extra shell process when possible.
+- Not source user rc files, not write to the install tree at runtime, and not
+  check for updates automatically on startup.
+
+### 4.4 Ownership record
+
+The installer's ownership record (`$LIB_DIR/install-manifest.json`, schema in
+[`installer-artifacts.md`](installer-artifacts.md)) is the sole authority for
+what may be replaced, rolled back, or removed. It records:
+
+- schema and installer versions, artifact version, platform/arch, artifact
+  filename, size, SHA-256, signature key id/fingerprint, and source URL with
+  credentials stripped;
+- effective prefix, bin, lib, share, config, data, state, and cache dirs;
+- installed version directory, digest, payload file list (path, bytes,
+  SHA-256, mode), launcher symlinks and their targets;
+- every shell rc file modified, whether it was created by the installer, and
+  the exact managed block identifier;
+- completion asset paths installed and, if applicable, shell rc blocks;
+- transaction id and commit timestamp (UTC, informational only).
+
+The manifest MUST NOT contain secrets, bearer tokens, embedded URL
+credentials, or private keys. URL query strings are redacted to scheme, host,
+and path in the recorded source label.
