@@ -56,6 +56,10 @@ struct Node {
   std::vector<TensorType> outputs;
   std::vector<NamedAttribute> attributes;
   uint32_t flags = 0;
+  // Optional qbin-v3 cross-section references (UINT32_MAX = none).
+  uint32_t tensor_ref = 0xFFFFFFFFu;
+  uint32_t subgraph_id = 0xFFFFFFFFu;
+  uint32_t kernel_hint_index = 0xFFFFFFFFu;
 };
 
 struct Edge {
