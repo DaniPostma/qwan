@@ -169,8 +169,9 @@ def wire_engine_handler(engine: Any, controller: PaletteController) -> None:
 def _engine_method_for(engine: Any, action_id: str) -> Optional[Callable[..., Any]]:
     candidates = [
         action_id,
-        action_id.replace(".", "_").replace("-", "_"),
-        action_id.split(".")[-1].replace("-", "_"),
+        action_id.replace(".", "_").replace("-", "_").replace(":", "_"),
+        action_id.split(".")[-1].replace("-", "_").replace(":", "_"),
+        action_id.split(":")[-1].replace("-", "_"),
     ]
     for name in candidates:
         method = getattr(engine, name, None)
