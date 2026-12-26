@@ -1,118 +1,213 @@
-# A10 Report — Shell Toast / Notification System (Run 2)
+# A10 Report — Fast Weights / Test-Time Training (Run 3)
 
-Status: implementation complete (code only; per swarm rules no compile,
-build, run, test, lint, or git command was executed). All files are under
-`cli/src/shell/toasts/` plus this report. This Run 2 report supersedes the
-Run 1 A10 compiler-backend report at the same path.
+Status: implementation complete (infrastructure + documented research
+hypothesis). Per swarm rules no compile, build, run, test, check, lint, or git
+command was executed; verification was by inspection only. All code lives
+under `src/train/fastweights/` plus this report. No TODO stubs, no external AI
+or hosted dependencies, C++17 standard library only.
 
-## Files delivered
+This Run 3 file supersedes the Run 2 shell-toast A10 report at the same path.
+
+## Delivered files
 
 | File | Purpose |
 |---|---|
-| `__init__.py` | Public exports and package docstring/version (`1.0.0`) |
-| `severity.py` | `Severity` enum (`debug`, `info`, `success`, `warn`, `error`), alias coercion, priority ordering, display labels |
-| `models.py` | `Toast`, `ToastAction`, `ToastProgress`, `ToastState`, `ToastPhase`, dedup-key derivation, action coercion, validation |
-| `config.py` | `ToastConfig`, `OverflowPolicy`, `DedupPolicy`, per-severity default timeouts, immutable-style `replace()` |
-| `queue.py` | `ToastQueue`: visible stack + pending queue, per-severity and total stacking limits, priority promotion, overflow eviction candidates |
-| `animation.py` | `MotionSpec`, `AnimationTrack`, `MotionController` (enter/exit easing, slide/fade geometry), `detect_reduced_motion` |
-| `theme.py` | `ToastTokenResolver`, `SeverityStyle`, colour/glyph fallback tables, optional design-module token lookup, ASCII glyph mode |
-| `history.py` | `HistoryRecord`, `HistoryStore` with atomic JSON persistence, lifecycle tracking, filtering, caps, persistent-notification replay, corrupt-file quarantine |
-| `manager.py` | `ToastManager` + `ToastEvent`: notify/dedupe/queue/show/dismiss, timers, pause/resume hover & action pausing, action callbacks (sync + async), progress toasts, history wiring, restore, animations, listeners, optional background ticker |
-| `render.py` | `RichToastRenderer` (Rich panels/stacks/history table, progress bars), `PlainToastRenderer`, shared formatting helpers, `render_notification` one-shot helper |
-| `widget.py` | `ToastHost` Textual container + `ToastWidget` card + action `Button`s, hover/action pause wiring, tick-driven timer/animation refresh, signature-based widget reconciliation; clear `ImportError` placeholders when Textual is absent |
+| `fastweight_types.hpp/.cpp` | Enums (kind/rule/write-head/read-head/reset-policy/mode/binding flags), `FastWeightConfig`, `FastWeightEntryConfig` (+ `inherit_defaults` resolution), validation (`bad_fast_weight*` codes), deterministic SplitMix64, CRC32C/CRC32, name hash, memory/compute/stats/result structs |
+| `fastweight_memory.hpp/.cpp` | `FastWeightEntry`: flat deterministic parameter layout for linear associative memory, low-rank adapter delta, and 2-layer tanh MLP; read heads (linear/gated/normalized), write heads (linear/gated/normalized), delta/SGD-with-momentum/MLP backprop inference-time step, decay, L2 grad/param norm bound, deterministic reset, per-entry accounting and FLOP estimates, `FastWeightBundle` snapshot |
+| `fastweight_store.hpp/.cpp` | `FastWeightStore`: entry lifecycle, session/turn/KV/latent reset policies, ephemeral vs persisted lifetime, per-entry/per-store memory limits, per-step compute budget, hooks, stats/accounting, `snapshot`/`restore`/`validate_bundle`/`prune_ephemeral` |
+| `fastweight_hooks.hpp/.cpp` | `FastWeightKvBridge` (layer→entry bindings, KV append→write, query→read, KV reset forwarding) and `FastWeightLatentAdapter` (latent modulation read, transition write, hidden modulation, latent reset) |
+| `fastweight_qbin_v3.hpp/.cpp` | qbin v3 codec for sections 144/145/146 (config 64 B, directory 160 B/entry, aligned data blob), CRC/determinism/bounds/overlap/reserved-field validation |
+| `fastweight.hpp` | Umbrella include |
 
-## Requirements mapping
+## Infrastructure vs research hypothesis
 
-- **Severity levels**: `Severity.DEBUG/INFO/SUCCESS/WARN/ERROR` with string
-  coercion (`warning`, `err`, `ok`, `trace`, …), priority and labels.
-- **Queue with stacking limits**: `ToastConfig.max_visible`,
-  `max_visible_per_severity`, `max_pending`; overflow policies `QUEUE`
-  (default), `DROP_OLDEST`, `DROP_NEWEST`, `DROP_LOWEST_PRIORITY`; pending is
-  promoted by severity priority then sequence, skipping severity-blocked items.
-- **Auto-dismiss timers with pause-on-hover/action**: deadlines tracked as
-  `Toast.remaining`, decremented in `ToastManager.tick()`; pause reasons are a
-  set (`hover`, `action_hover`, `action`) so overlapping pauses are safe and
-  resuming one does not lose another. Pausing advances timers to the exact
-  pause instant so paused wall time is not counted. Configurable
-  `pause_on_hover` / `pause_on_action`.
-- **Action buttons/callbacks**: `ToastAction(id, label, callback, closes,
-  primary, disabled, shortcut)`; `ToastManager.trigger_action()` supports
-  callbacks accepting `()`, `(toast)`, or `(toast, action)`, awaits async
-  callbacks when an event loop is running, pauses the toast during execution,
-  records errors in `last_action_error`, and dismisses after completion when
-  `closes=True`. `bind_action` / `rebind_action` attach callbacks to restored
-  actions.
-- **History store with persistent notifications**: every notification is
-  recorded in `HistoryStore` with lifecycle `active`/`dismissed`/`expired`/
-  `replaced` and dismiss reason; atomic JSON writes (tmp + `os.replace`),
-  configurable caps (`max_history`, separate `max_persistent_history`), query
-  filters (severity, text, source, lifecycle, time range, limit), and default
-  path `$QWAN_TOAST_HISTORY` → `$QWAN_STATE_DIR/toasts/history.json` →
-  `$XDG_STATE_HOME/qwan/toasts/history.json` → `~/.qwan/toasts/history.json`.
-  Persistent toasts (`persistent=True` or `persistent_severities`) never
-  auto-dismiss, are marked active until dismissed, survive restarts and replay
-  via `restore_persistent()` or `ToastConfig.auto_restore_persistent`.
-- **Deduplication**: content-derived key when `dedup_key` is omitted; active
-  duplicate detection within `dedup_window`; policies `REFRESH` (default:
-  bump count, refresh timer, merge new actions/metadata/progress), `IGNORE`
-  (return existing untouched), `REPLACE` (dismiss old as replaced, show new).
-- **Progress toast**: `ToastManager.progress(...)` creates a sticky toast with
-  `0..1` or indeterminate state; `update_progress(...)` updates value, label,
-  message, severity and auto-completes at `1.0`; `complete_progress(...)`
-  marks success/failure, updates severity, starts the completion timer;
-  `cancel_progress(...)` dismisses as cancelled or clears progress.
-- **Animations / reduced motion**: `MotionController` provides eased
-  enter/exit tracks with opacity and slide offsets; reduced motion is detected
-  from config override, `QWAN_REDUCED_MOTION` / `REDUCED_MOTION` / `NO_MOTION`,
-  `TERM=dumb`, or optional `design.motion` helpers, and collapses motion to
-  instant visibility. `set_reduced_motion()` supports runtime changes.
-- **Textual widget container**: `ToastHost(manager)` mounts `ToastWidget`
-  cards for visible toasts, updates/reconciles on manager events, ticks timers
-  and animations via `set_interval`, exposes real `Button`s for actions, pauses
-  on hover/action hover, and unsubscribes/stops cleanly on unmount. Supports
-  `renderer=` injection.
-- **Rich fallback renderer**: `RichToastRenderer` renders panels, stacks and a
-  history table with progress bars and action hints; degrades to plain text if
-  Rich is unavailable. `PlainToastRenderer` provides width-aware text output
-  and history lines. `render_notification()` is a one-shot helper for simple
-  CLI commands.
+**Implemented infrastructure (deterministic, testable contract):**
 
-## Public contracts / integration notes
+- Explicit storage/update kinds: `LinearAssociative` outer-product memory
+  (`M[key,value] + bias`), `AdapterDelta` low-rank `A[key,rank] * B[rank,value]`,
+  and `MlpAssociative` small 2-layer `key -> hidden -> value` network.
+- Inference-time gradient step with zero third-party math:
+  - `UpdateRule::Delta`: residual `target - prediction`, closed-form outer
+    product (linear) or low-rank gradient step (adapter), optional leak/decay.
+  - `UpdateRule::Sgd`: same gradients with configurable momentum and
+    optional `norm_bound` projection.
+  - `UpdateRule::Mlp`: forward cache + backpropagation through the tanh MLP
+    (`W1/b1/W2/b2`), optional momentum/decay.
+- Read heads (linear, query-gated scalar sigmoid learned by SGD, L2-normalized
+  query), write heads (linear, key-gated scalar sigmoid learned by SGD,
+  L2-normalized key), temperature, weight scale, per-entry LR/decay/momentum.
+- Ephemeral vs persisted modes: `Ephemeral` blocks are reset at session end
+  and excluded from qbin serialization unless explicitly included; `Persisted`
+  blocks survive sessions and serialize by default.
+- Per-session reset policies: `Manual`, `OnSessionStart`, `OnSessionEnd`,
+  `OnTurnEnd`, `OnKvReset` (per-layer or all), `OnLatentReset`,
+  `OnWriteLimit` (reset when `write_count >= reset_after_writes`).
+- Write/read heads, hooks (`on_before/after_read`, `on_before/after_write`,
+  `on_reset`, session begin/end), KV and latent-reasoning bridges.
+- Memory/compute accounting: per-entry and store totals split into parameter /
+  momentum / metadata / persisted / ephemeral bytes, peak bytes, read/write/
+  reset call and FLOP counters, per-inference-step FLOP budget enforcement.
+- qbin v3 section encoding/decoding with stable deterministic layout.
 
-- Import path: `shell.toasts` (source root `cli/src/`). Textual and Rich are
-  imported defensively so `shell.toasts` stays importable in non-TUI or
-  dependency-light environments; instantiating `ToastHost`/`ToastWidget`
-  without Textual raises a clear `ImportError`.
-- Design tokens/glyphs are never hardcoded in renderers: both renderers go
-  through `ToastTokenResolver` (`shell.toasts.theme`). It supports constructor
-  `overrides` (dotted keys like `toast.info.color`), a custom
-  `token_lookup(kind, severity)` hook, and best-effort lookups against
-  `design.tokens` / `design.theme` / `design.glyphs` using common callables
-  (`get_token`, `resolve`, …) or mapping tables. `set_token_resolver()` can
-  install an integrator resolver process-wide; `ascii_mode_enabled()` honours
-  `QWAN_ASCII_GLYPHS` and `TERM=dumb`. Defaults are neutral fallbacks only.
-- Clocks are injectable (`monotonic=`, `wall_clock=`) for deterministic
-  embedding/testing. `ToastManager.subscribe(callback)` emits `ToastEvent`s
-  (`notified`, `shown`, `queued`, `deduplicated`, `restored`, `updated`,
-  `progress`, `action`, `dismissed`, `dropped`, `animation`,
-  `history_cleared`).
-- Lifecycle: `manager.tick()` must be called by a UI loop or
-  `start_auto_tick()` (daemon thread) for auto-dismiss/animation progress.
-  `ToastHost` runs its own `set_interval` tick and does not require the
-  background thread.
-- Default timeouts: debug 3s, info 5s, success 4s, warn 8s, error sticky
-  (`None`); persistent notifications override any timeout to sticky. Errors
-  are sticky by default but are only persisted across restarts when
-  `persistent=True` or listed in `persistent_severities`.
-- Progress completion default: success auto-dismisses after
-  `progress_complete_timeout` (3s default); failure follows the severity
-  timeout (sticky by default).
+**Research hypotheses (deliberately not claimed as proven):**
 
-## Open items / handoff
+- That online delta-rule / adapter-delta / small-MLP updates improve latent
+  reasoning accuracy, long-context recall, or KV compression quality on QWAN
+  models. The code provides the mechanism and knobs, not an empirical result.
+- That per-layer KV→fast-weight write-through and latent-transition writes are
+  the best association geometry. Defaults are neutral; the integration points
+  (`FastWeightKvBridge`, `FastWeightLatentAdapter`, hooks) allow alternative
+  write heads, decay schedules, and candidate selection without changing the
+  core.
+- That gated heads and the chosen gate auxiliary LR (0.1×LR) are stable across
+  scales; `norm_bound`, decay, and low LR exist as guard rails, but tuning
+  belongs to the runtime/research driver.
 
-- Design modules (`design.tokens`, `design.glyphs`, `design.motion`) were not
-  present in the checkout when this package was authored; the resolver hooks
-  above let the integrator wire exact token names/API without edits to the
-  toast renderers.
-- No pyproject/packaging files were touched (reserved to A44/A36); the package
-  expects `cli/src` on `sys.path` as `shell.toasts`.
+## Configuration knobs (`FastWeightConfig`)
+
+`enabled`, defaults: `default_mode`, `default_reset_policy`, `default_rule`,
+`default_write_head`, `default_read_head`, `default_lr`, `default_decay`,
+`default_momentum`, `default_temperature`, `default_gate_bias`,
+`default_norm_bound`, `default_hidden_dim`, `default_rank`,
+`default_layer_index`, `default_reset_after_writes`; limits:
+`max_entries`, `max_key_dim`, `max_value_dim`, `max_hidden_dim`, `max_rank`,
+`max_lr`, `min_temperature`, `max_decay`, `max_memory_bytes`,
+`max_compute_ops_per_step`; behavior: `serialize_ephemeral`,
+`strict_validation`, `reset_ephemeral_on_session_end`,
+`require_valid_entries_on_restore`.
+
+`FastWeightEntryConfig` carries name, kind, rule, heads, reset policy, dims
+(`key_dim`, `value_dim`, `hidden_dim`, `rank`), layer index, binding flags,
+reset-after-writes, mode, frozen, per-entry memory cap, lr/decay/momentum/
+temperature/gate_bias/norm_bound/weight_scale, and `inherit_defaults`.
+With `inherit_defaults=true`, scalar defaults above come from the global config
+(MLP kind forces `UpdateRule::Mlp`; non-MLP coerces inherited MLP to Delta).
+Non-inheriting callers use the entry values directly; zero `lr`/`decay` fields
+are treated as inherit-sentinels and filled from global defaults.
+
+## Public API summary
+
+```cpp
+using namespace qwan::train::fastweights;
+FastWeightStore store(cfg);
+store.set_hooks(hooks);
+uint32_t id = 0;
+store.add_entry(ecfg, &id, &err);
+
+store.begin_session(session_id);
+store.begin_turn();
+store.begin_inference_step();
+auto r = store.read(id, key.data(), key.size(), out.data(), out.size());
+auto w = store.write(id, key.data(), key.size(), target.data(), target.size());
+store.end_turn();
+store.end_session();
+
+FastWeightKvBridge kv(&store);
+kv.bind_layer(layer, id);
+kv.on_kv_append(layer, k.data(), k.size(), v.data(), v.size());
+kv.on_kv_reset(layer);
+
+FastWeightLatentAdapter latent(&store);
+latent.bind_entry(id);
+latent.modulate_hidden(latent_state.data(), latent_state.size(),
+                       hidden.data(), hidden.size(), 0.25f);
+latent.write_transition(pre.data(), pre.size(), post.data(), post.size());
+
+FastWeightSectionSet sections;
+encode_store(store, sections, {}, &err);
+decode_into_store(sections, target_store, {}, &err);
+
+MemoryAccounting mem = store.memory_accounting();
+ComputeAccounting cmp = store.compute_accounting();
+```
+
+## qbin v3 fast-weight sections (IDs 144/145/146)
+
+Section constants: ID 144 config, 145 directory, 146 data; kind 14; payload
+version 1; alignment 64 (decoder also accepts any power-of-two alignment in
+`[64, 2^20]`); directory count = entry count; data count = 0 with BLOB flag.
+The codec returns complete section payloads plus directory metadata/CRCs; the
+outer qbin container is owned by the qbin writer/loader integrators.
+
+**144 `FastWeightConfigRec` (64 B, little-endian):**
+`0 version=1`, `4 flags` (default persisted, serialize ephemeral, strict,
+reset ephemeral on session end), `8 entry_count`, `12 max_entries`,
+`16 default_rule`, `20 default_write_head`, `24 default_read_head`,
+`28 default_reset_policy`, `32 lr`, `36 decay`, `40 momentum`,
+`44 temperature`, `48 gate_bias`, `52 norm_bound`, `56 default_hidden_dim`,
+`60 default_rank` (all enums/dims u32, floats f32). Runtime-only limits use
+`FastWeightDecodeOptions::base_config` (or the destination store's config via
+`decode_into_store`).
+
+**145 `FastWeightRec` (160 B per entry):**
+`0 name_hash`, `4 kind`, `8 rule`, `12 write_head`, `16 read_head`,
+`20 reset_policy`, `24 key_dim`, `28 value_dim`, `32 layer_index`,
+`36 reset_after_writes`, `40 binding_flags`, `44 flags` (persisted/frozen/
+name-in-blob), `48 hidden_dim`, `52 rank`, `56 data_offset` (u64, section
+relative, 64-aligned), `64 data_bytes` (u64), `72 max_memory_bytes` (u64),
+`80 step_count`, `88 write_count`, `96 read_count`, `104 generation`,
+`112 lr`, `116 decay`, `120 momentum`, `124 temperature`, `128 gate_bias`,
+`132 norm_bound`, `136 weight_scale`, `140 reserved0=0`,
+`144 data_crc32c` (u64, CRC32C of entry blob, high 32 bits zero),
+`152 reserved1=0`.
+
+**146 `FastWeightData`:** each entry region is 64-byte aligned and starts with
+a 16-byte blob header: `magic "FWD1"`, `version=1`, `flags` (velocity present,
+name present), `name_len`; padded UTF-8 name bytes (8-byte pad); then
+`parameter_count` f32 values in layout order
+`[main][aux][bias][hidden_bias][gate][read_gate]`, then velocity f32 values if
+momentum is enabled. Decoder enforces exact sizes, finite floats, per-entry and
+section CRCs, name hash, non-overlap, in-bounds offsets, aligned starts, enum
+ranges, reserved-zero fields, and validates the resulting bundle against
+limits. Encoding is deterministic (no timestamps/pointers).
+
+## Memory and compute accounting
+
+- `FastWeightStore::memory_accounting()` aggregates per-entry parameter bytes,
+  momentum bytes (velocity allocated only when momentum > 0), metadata
+  estimate, persisted vs ephemeral parameter bytes, and peak total bytes;
+  `add_entry` enforces per-entry and global `max_memory_bytes`.
+- FLOP estimates per read/write are derived from kind/heads/dims (e.g. linear
+  read ≈ `2*k*v + v`; adapter ≈ `2*k*r + 2*r*v + v`; MLP includes hidden
+  forward costs; writes add gradient-update costs). `max_compute_ops_per_step`
+  is enforced against `step_flops_`, reset by `begin_inference_step()`,
+  `begin_session()`, and `begin_turn()`. Budget rejections increment
+  `stats().budget_rejections` and `compute_accounting().rejected_calls`.
+- `stats()` exposes read/write/reset counts, session/turn counters, FLOP
+  totals, last op sizes, last error norm, last entry ids, session state.
+
+## Integration notes
+
+- **Build wiring:** all sources are header+`.cpp` under
+  `src/train/fastweights/`. The Makefile already includes `src/train/*/*.cpp`;
+  CMake uses `GLOB_RECURSE` under `src/train/*.cpp` and should pick these up
+  on reconfigure (`CONFIGURE_DEPENDS`). If the integrator's build omits nested
+  train dirs, add `src/train/fastweights/*.cpp` to the library source list
+  (no build files were edited by A10).
+- **Latent reasoning:** bind an ephemeral or persisted block via
+  `FastWeightLatentAdapter`; call `modulate_hidden` to add a read modulation
+  to the reasoning hidden state, `write_transition(pre, post)` to store a
+  test-time association, and `reset()`/`store.notify_latent_reset()` at
+  reasoning-segment boundaries. `ResetPolicy::OnLatentReset` blocks clear on
+  that boundary. Use `BindingFlag::BindLatent` as metadata for the runtime.
+- **KV cache:** bind a block per layer via `FastWeightKvBridge::bind_layer`;
+  route KV append/query through `on_kv_append`/`read_layer`; forward cache
+  resets through `on_kv_reset(layer)` so `OnKvReset` blocks clear with the KV
+  cache (per-layer matching uses the entry's `layer_index`, with `kNoLayer`
+  matching all layers). The bridge stores no KV layout assumptions, so the
+  runtime can pass key/value views of any head projection that matches the
+  block dims.
+- **Session lifecycle:** driver calls `begin_session`/`end_session` around a
+  conversation/request lifetime and `begin_turn`/`end_turn` per decode step or
+  turn. Ephemeral blocks clear at session end (controlled by
+  `reset_ephemeral_on_session_end`); persisted blocks remain and can be
+  snapshotted with `encode_store`.
+- **Serialization:** qbin writer emits sections 144/145/146 from
+  `FastWeightSectionSet`; loader validates with `decode_fastweight_sections`
+  and installs via `decode_into_store`. Pass a `FastWeightDecodeOptions` with
+  the runtime's limits (`base_config`) if destination limits differ from the
+  64-byte record's stored fields.
+- **Frozen/budgeted blocks:** `ecfg.frozen` rejects writes with
+  `fast_weight_frozen`; disabled stores reject reads/writes with
+  `fast_weight_disabled`; budget exhaustion returns `fast_weight_budget`;
+  dimension errors return `bad_fast_weight_dim`.
