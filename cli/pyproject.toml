@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qwan-cli"
+version = "2.0.0"
+description = "Local-first QWAN model workbench CLI, Textual studio, and shell tooling"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "textual>=1.0,<4.0",
+  "rich>=13.7,<15.0",
+]
+
+[project.scripts]
+qwan = "qwan_cli.main:main"
+qwan-tui = "qwan_cli.main:tui_main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true
+include = [
+  "qwan_cli*",
+  "design*",
+  "shell*",
+  "commands*",
+  "studio*",
+  "platform*",
+  "project*",
+]
+exclude = ["tests*", "*.tests*"]
