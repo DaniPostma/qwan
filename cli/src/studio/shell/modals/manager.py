@@ -194,8 +194,11 @@ class ModalManager:
         """Open a prebuilt :class:`ModalState` (used by dialog controllers)."""
 
         saved = self._saved_for_open()
-        if state.saved_focus or state.saved_fallback:
-            saved = FocusRestore(state.saved_focus or saved.original, state.saved_fallback or saved.fallbacks)
+        explicit_fallbacks = state.saved_fallback != ("main",)
+        if state.saved_focus or explicit_fallbacks:
+            original = state.saved_focus or saved.original
+            fallbacks = state.saved_fallback if explicit_fallbacks else saved.fallbacks
+            saved = FocusRestore(original, fallbacks)
         frame = self._open_frame(state, saved=saved, controller=controller, entry_id=entry_id)
         if nested and self.stack.depth == 1:
             return frame.state
