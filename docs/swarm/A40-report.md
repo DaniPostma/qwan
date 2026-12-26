@@ -1,153 +1,158 @@
-# A40 Report — Examples, demo workspace, and terminal casts (Run 2)
+# A40 Report — Studio Onboarding / First-Run Flow (Run 3)
 
-Owner: A40. Wrote only under `examples/` and `docs/swarm/A40-report.md`. No
-compile, build, run, test, check, lint, or git command was executed; all
-verification was by reading source, docs, and the authored files.
+Owner: A40. Wrote only under `cli/src/studio/onboarding/` and this report.
+No compile, build, run, test, check, lint, or git command was executed;
+verification was limited to reading repo sources/docs and manually re-reading
+every authored file. No third-party AI was used and there are no TODO stubs.
 
 ## What shipped
 
-### Runnable example scripts
+A complete first-run onboarding package for QWAN Studio:
 
-- `examples/01-quickstart.sh` — version, `doctor --plain`, copy the demo
-  workspace, compile `model.qms`, run one prompt with `qwan run`.
-- `examples/02-compile-model.sh` — compile `tiny-mlp`, `tiny-classifier`, and
-  `tiny-embedder`; inspect model summaries and tensor tables; optional output
-  directory as `$1`.
-- `examples/03-train-demo.sh` — compile the demo model, doctor, two-epoch
-  `qwan train --no-tui`, inspect the bank and any checkpoint banks.
-- `examples/04-chat-session.sh` — scripted `qwan chat` session (here-doc with
-  `/help`, prompts, `/stats`, `/clear`, `/quit`) using `--backend echo
-  --plain --no-save --store`, then one-shot `qwan run`.
-- `examples/06-doctor-and-serve.sh` — doctor, compile, background
-  `qwan serve` on loopback, readiness loop, `curl` checks for `/v1/health`,
-  `/v1/models`, `/v1/chat/completions`, and cleanup trap.
-- `examples/07-config-and-models.sh` — isolated project/XDG/model-registry
-  state via `XDG_CONFIG_HOME`, `QWAN_HOME`, `QWAN_MODELS_DIR`; exercises
-  `config path/list/get/set/validate` and `models ls/import/info/tag/export`.
+`splash → project wizard → preset pick → knob diff review → ready-to-go`
 
-All scripts stay inside `examples/.demo-run/` or `examples/.demo-out/` at
-runtime and reset their own subdirectory on each run.
+It ships as a standalone TUI/CLI, a headless controller usable without
+Textual, reusable screens reachable through `qwan studio`'s optional view
+loader contract, and plain/Rich fallbacks for non-TTY, `--plain`/`--json`, or
+hosts without Textual.
 
-### Sample models
+| File | Purpose |
+|---|---|
+| `models.py` | Pure-stdlib value models and validation: `KnobSpec`, `KnobChange`/`diff_knobs`, `Preset`, `ProjectDraft`, `OnboardingProfile`, `OnboardingState`, `CreationOutcome`, `QuickAction`, `OnboardingResult`, `DocLink`, `HelpSection`; step metadata; project/model-name/directory/relative-path validation; `slugify`, `derive_model_name`, `normalize_template`, knob coercion/validation helpers. |
+| `catalog.py` | Curated onboarding knob catalog, schema-leaf inspection of `schema/qwan.schema.json`, presets (`local-assistant`, `tiny-lab`, `retrieval-notes`, `classifier`, `edge-embedder`, `blank`), grouped knob paths, enum detection, `why_1000_knobs()` help sections, docs links, `qwan_json_example()`, and `catalog_stats()`. |
+| `state.py` | `OnboardingPaths`, atomic `OnboardingStore` persistence, completion marker writing compatible with `shell.splash.context`, `reopen()`/`reset()`, `nest_knobs()`, and atomic `write_qwan_json()` with existing-file deep merge. |
+| `adapters.py` | Defensive `InitAdapter` handoff to the landed project-wizard package `commands.init` (maps drafts to init options/scaffold calls, normalizes results), plus a complete local fallback scaffold when the package cannot be imported. |
+| `workflow.py` | UI-agnostic `OnboardingFlow` controller: step navigation/validation, draft editing, preset selection, knob set/toggle/cycle/reset, knob-review skip, project creation, `qwan.json` write, profile persistence, quick actions, skip/cancel/reopen/reset, snapshots. |
+| `theme.py` | Semantic palettes (`DARK`, `LIGHT`, `MONO`, `ANSI`) and `resolve_palette()` matching the CLI dark "lab" tokens. |
+| `render.py` | Plain-text and optional Rich renderers for every screen, help modal content, examples, presets, status, and ready summary; `print_screen()`; `RICH_AVAILABLE`. |
+| `ui.py` | Optional Textual UI (import-guarded): reusable `SplashStep`, `ProjectStep`, `PresetStep`, `KnobsStep`, `ReadyStep`, `WhyKnobsScreen` modal, embeddable `OnboardingWorkspace`/`OnboardingView`, full-screen `OnboardingScreen`/`OnboardingApp`, `ONBOARDING_CSS`, keyboard handling, clipboard/status helpers, and studio-loader factories (`mount`, `create_view`, `build_view`, `make_view`, `create_studio_view`, `StudioView`/`studio_view`). |
+| `app.py` | Standalone argparse CLI: TUI launch with plain/Rich fallback, flags for project/template/dataset/checkpoint/train/git/force/dry-run, `--preset`, repeatable `--set PATH=VALUE`, `--skip-knobs`, `--yes`, `--skip`, `--reset`, `--rerun`, `--status`, `--why-knobs`, `--examples`, `--list-presets`, `--theme`, `--width`, `--plain`, `--json`, `--tui`, `--version`; exit codes 0/1/2/130. |
+| `__init__.py` | Public core exports and lazy Textual exports through `__getattr__`, so importing `studio.onboarding` works without Textual/Rich. |
+| `__main__.py` | `python -m studio.onboarding` entry point. |
+| `README.md` | Usage, state/marker paths, overrides, and embedding notes. |
 
-- `examples/models/tiny-mlp.qms` — inline-weight biased linear layer.
-- `examples/models/tiny-classifier.qms` — linear, gelu, linear with
-  cross-entropy loss.
-- `examples/models/tiny-embedder.qms` — byte-level tokenizer, embedding,
-  RMSNorm, projection.
-- `examples/demo-workspace/model.qms` — `TinyStoryLM` with residual block and
-  a complete `train` block.
+## Screen flow and feature coverage
 
-All specs use byte-level tokenizers (`vocab_size = 268`, `merge_count = 0`)
-and `zeros()`/`ones()`/inline initializers, so they need no external weight
-files.
+1. **Splash** — welcome, cost/benefit explanation of the broad `qwan.json`
+   schema, "Why 1000 knobs?" help (`?`/F1 or `--why-knobs`), docs links,
+   example document, `Skip setup` (`s`/button/`--skip`), and keyboard-first
+   start/continue.
+2. **Project wizard** — name, target directory, template
+   (`language-model`, `classifier`, `embedding`, `blank` with aliases),
+   `.qms` model identifier, description, dataset/checkpoint hints, include-train,
+   git-init, overwrite, and dry-run options. Validation mirrors init rules and
+   reports field errors inline/plain.
+3. **Preset pick** — six curated starting points with badges, descriptions,
+   and highlights; selecting one fills the template and knob draft while
+   preserving project identity fields. `Skip knob review` keeps preset values.
+4. **Knob diff review** — shows the curated ~35 high-signal knobs grouped by
+   project/model/quantization/inference/training/tools/personality, diffed
+   against schema defaults. Every reviewed value is shown and written
+   explicitly to `qwan.json`; edits, boolean toggles, enum cycling, reset to
+   preset/default, and skip are supported. Copy explains that other schema
+   knobs retain defaults rather than claiming the file only lists diffs.
+5. **Ready-to-go** — project directory, template, preset, changed-knob count,
+   `qwan.json` path, creating adapter, git status, warnings, and quick actions
+   (compile, train where applicable, open studio, doctor, docs), with copy,
+   re-run/reset, finish/quit, and dry-run outcome wording.
 
-### Sample config and demo workspace
+Shared behavior: back navigation (disabled once a project is created),
+visited-step rail, progress text, status/error bar, plain/Rich mirrors of all
+copy, `--json` snapshots, and keyboard shortcuts (Enter/Next, Esc/Back, `?`/F1
+help, `s` skip, `q` quit, ready `c` copy, `r` re-run/reset).
 
-- `examples/qwan.toml` — schema-compatible standalone user config covering
-  all sections in `cli/src/commands/config/schema.py`.
-- `examples/demo-workspace/qwan.toml` — project config following the
-  `qwan init` generated shape (including `schema = 1`, `[project]`, `[model]`,
-  `[dataset]`) plus schema-compatible `[general]` and `[compile]` sections.
-- `examples/demo-workspace/data/train.txt` — short story corpus.
-- `examples/demo-workspace/data/prompts.jsonl` — sample prompts.
-- `examples/demo-workspace/README.md` and `.gitignore`.
+## Persistence and `qwan.json`
 
-### TUI walkthrough and casts
+- State file: `${XDG_CONFIG_HOME:-~/.config}/qwan/studio/onboarding.json`,
+  written atomically (temp file + fsync + replace, mode 0600).
+- Marker file: mirrors `shell/splash/context.py`: `$QWAN_HOME/onboarding-complete`;
+  if `QWAN_CONFIG_DIR` is set explicitly, `<that>/onboarding-complete`; otherwise
+  `${XDG_STATE_HOME:-${XDG_CONFIG_HOME:-~/.config}}/qwan/onboarding-complete`.
+  This lets the splash and studio agree that first-run setup was completed or
+  skipped. A marker-only install is treated as completed on load.
+- Overrides: `QWAN_ONBOARDING_STATE`, `QWAN_ONBOARDING_MARKER`,
+  `QWAN_CONFIG_DIR`, `QWAN_ONBOARDING_THEME` (also accepts `QWAN_THEME`).
+- Completion persists profile defaults (preset, project name/directory,
+  template, all reviewed knobs, skip-review flag, `qwan.json` path), completion
+  timestamps, run count, and whether the "why knobs" help was seen.
+- Re-run: `--rerun` removes the completion marker and clears completion/skip
+  flags while retaining the saved profile as editable defaults for a fresh
+  pass (`OnboardingStore.reopen()` / `OnboardingFlow.rerun_onboarding()`).
+- Reset: `--reset` (and the TUI reset action) removes state file and marker
+  and starts from a clean default draft.
+- Project creation goes through `InitAdapter`, then `write_qwan_json()` writes
+  schema-shaped nested `qwan.json` into the created project directory with all
+  reviewed/draft knobs (merged over any existing JSON object). Onboarding
+  metadata is kept out of `qwan.json`.
 
-- `examples/05-inspect.tui.txt` — illustrative 100x30 inspect workbench
-  screens: overview, tensor table, tensor stats/histogram, graph tab, and
-  the plain-text fallback.
-- `examples/casts/01-splash-studio.cast` — splash, Studio home, workspace
-  discovery.
-- `examples/casts/02-compile-inspect.cast` — compile `tiny-mlp.qms`, model
-  summary, tensor table.
-- `examples/casts/03-train-demo.cast` — live trainer, epoch metrics,
-  checkpoints.
-- `examples/casts/04-chat-session.cast` — chat banner, `/help`, streamed
-  echo reply, `/stats`, `/temp`, `/clear`, second prompt, `/save`, `/quit`.
-- `examples/casts/05-doctor-serve.cast` — `doctor --plain`, compile, serve
-  startup, `/v1/health`, `/v1/models`, `/v1/chat/completions`, shutdown.
+## Schema honesty
 
-All casts are Asciinema v2 JSONL: header line with dimensions/title/env,
-followed by `[time, "o", text]` events with nondecreasing timestamps, ANSI
-color sequences, and `\r\n` output. They are scripted illustrations, not
-captured runs from a real machine.
+`schema/qwan.schema.json` describes itself as 37 sections / 1110 knobs, but the
+bundled snapshot inspected at authoring time contained 25 sections / 720 leaf
+knobs plus an empty `__CHUNK__` placeholder. `catalog_stats()` dynamically
+reports both the documented totals and the bundled snapshot counts, and the
+help/plain/TUI copy cites both so onboarding does not overstate the local file
+while still explaining the documented ~1000-knob scope.
 
-### Documentation
+## Integration notes (actual landed packages)
 
-- `examples/README.md` — requirements, directory map, per-script details,
-  exact commands, sample specs/configs, demo workspace usage, cast playback
-  (`asciinema play examples/casts/<file>.cast`), and troubleshooting.
-- This report.
+- **Project wizard (`cli/src/commands/init/`, A15 in Run 2):** the prompt's
+  "project wizard" is actually `commands.init`, not A35. `InitAdapter` imports
+  it defensively (`commands.init` first, then prefixed fallbacks), accepts its
+  options/scaffold structures, maps `ProjectDraft` fields, and normalizes
+  files/git/compiled/spec paths. If import or construction fails it falls back
+  to a complete minimal local scaffold instead of breaking first run.
+- **Studio shell (`cli/src/commands/studio/`, A30):** `ViewHost`'s optional
+  loader looks for `mount`/`mount_view`, `create_view`/`build_view`/
+  `make_view`/`create_studio_view`, or `StudioView`/`View`/`Panel`. `ui.py`
+  exposes all of these, with `mount(host, context)` returning an
+  `OnboardingView` widget for the loader to mount. Note A30's current
+  `discovery.py` `VIEW_SPECS` has no onboarding tab entry, so wiring a tab
+  requires an integrator change outside this task's allowed paths; the
+  package/loader contract is ready for it.
+- **Splash (`cli/src/shell/splash/`):** marker discovery and env precedence in
+  `state.py` were aligned with `shell/splash/context.py` (`QWAN_HOME`,
+  `XDG_STATE_HOME`/`XDG_CONFIG_HOME`, default `~/.config/qwan`), so completion
+  or skip suppresses the splash's first-run hint.
+- **A35 (install scripts):** no runtime import. The package works from a
+  checkout or installed CLI; `catalog.py` falls back to static metadata if the
+  repo's `schema/qwan.schema.json` is not shipped in an install.
+- **A36 (packaging):** imports stay stdlib-only at module load; Textual and
+  Rich are optional/lazy. `python -m studio.onboarding` and
+  `studio.onboarding.app.main` are the intended entry points for launchers.
+- **A37 (Studio shell redesign, `cli/src/studio/shell/`):** no direct import
+  (avoids coupling and circular shell dependencies), but onboarding's palette
+  and step vocabulary are consistent with the shell's `OnboardingStep`/
+  `DEFAULT_ONBOARDING_STEPS` concepts. A37 owns its own shell state under
+  `$XDG_STATE_HOME/qwan/studio/shell.json`; onboarding's config/state path is
+  separate (`.../qwan/studio/onboarding.json`) to avoid clobbering it.
+- **A38 (uninstaller):** no code dependency. State and marker live under
+  standard QWAN config/state locations already covered by uninstall discovery
+  patterns; `qwan.json` lives in user project directories, not install state.
+- **A39 (Studio settings view, `cli/src/studio/views/settings/`):** no direct
+  import. Settings owns full-schema editing/layered configuration; onboarding
+  intentionally reviews only a curated high-signal subset and explains the
+  remaining knobs via help/docs links. Both read the same schema snapshot and
+  render through the shared palette spec without conflicting paths.
 
-## CLI contracts used
+## Visual rationale
 
-Verified against checked-in source where it exists:
+The onboarding UI follows `docs/spec/cli-theme.md`: deep blue-black canvas
+(`#080c12`), restrained raised surfaces, a single mint-teal accent (`#57e3c2`)
+for progress/primary action, muted blue-gray secondary text, and semantic
+info/success/warning/danger colors. Every state is carried by words and glyphs
+as well as color, corners are rounded rather than boxed-nested, spacing groups
+related fields, and motion is minimal feedback only. Plain output drops color
+entirely and uses `[x]/[>]/[-]/[ ]` markers; Rich and Textual share the same
+copy and token structure. Light/mono/ANSI palettes preserve legibility for
+different terminals.
 
-- `cli/src/commands/chat/cli.py` — `--model/-m`, `--backend auto|echo|stdio`,
-  `--plain`, `--no-save`, `--store`, `--continue`, `--export`, `--no-banner`;
-  `qwan chat` takes the model via `--model` (not positional) and the demo
-  backend is `--backend echo`.
-- `cli/src/commands/chat/slash.py` — `/help`, `/model`, `/clear`, `/save`,
-  `/load`, `/sessions`, `/system`, `/temp`, `/stats`, `/export`, `/quit`.
-- `cli/src/commands/compile/cli.py` — `qwan compile <spec.qms> --out <bank>`.
-- `cli/src/commands/train/cli.py` — `--dataset`, `--epochs`, `--batch-size`,
-  `--seed`, `--checkpoint-dir`, `--no-tui`.
-- `cli/src/commands/inspect/model/__init__.py` — `qwan inspect model <bank>`
-  with `--tui`, `--plain`, `--no-tui`; `inspect tensors` prints the tensor
-  directory (TUI is on the model explorer, so the earlier tensors `--tui`
-  hint was removed).
-- `cli/src/commands/models/cli.py` — actual subcommands are `ls`, `info`,
-  `rm`, `import [--name]`, `export`, `tag`, `trash`, `index`, `browse`/`tui`.
-  Script 07 uses these rather than the older `list/show/remove/path/verify`
-  wording in `docs/cli-reference.md`.
-- `cli/src/commands/config/schema.py` — validated all keys used in
-  `examples/qwan.toml`; removed the non-schema `schema = 1` key from that
-  standalone user-config sample.
-- `cli/src/commands/studio/cli.py` — `--workspace` exists for the studio hint.
-- `docs/cli-reference.md`, `docs/guides/serving.md`, `docs/guides/config.md`,
-  `docs/guides/inspecting.md` — used for `config` and `serve` command shapes
-  and HTTP routes.
+## Verification limitations
 
-## Verification performed
-
-- Read all authored files after writing.
-- Cross-checked every referenced command and flag against the source/docs
-  above.
-- Replaced the invalid `qwan inspect tensors --tui` suggestion in
-  `02-compile-model.sh`, `02-compile-inspect.cast`, and
-  `05-inspect.tui.txt`.
-- Changed the serve script/cast health endpoint to the documented
-  `/v1/health`.
-- Confirmed the forbidden third-party model terms do not appear in any
-  authored example or this report.
-- Casts were generated as JSON objects per event (so escaping and JSONL
-  structure are well formed) and timestamps were asserted nondecreasing at
-  generation time; no player execution was performed.
-
-## Open items and uncertainties
-
-- **`qwan config` and `qwan serve` implementations:** at inspection time only
-  support modules existed (`cli/src/commands/config/{schema,io,paths,...}.py`,
-  `cli/src/commands/serve/{config,metrics}.py`), not the command entry
-  points. Script 07 and script 06 follow `docs/cli-reference.md` /
-  `docs/guides/*` (`config path/list/get/set/validate --project`, `serve
-  --model --host --port`, `/v1/health`, `/v1/models`,
-  `/v1/chat/completions`). Reconcile flags/routes if the landed CLI differs.
-- **Docs vs. landed `models` CLI:** `docs/cli-reference.md` describes
-  `list/show/register/remove/path/verify/prune`, while
-  `cli/src/commands/models/cli.py` implements `ls/info/rm/import/export/tag/
-  trash/index/browse`. The example uses the landed implementation. Docs and
-  CLI should be reconciled by their owners.
-- **Config sample shape mismatch:** `qwan init` writes `schema = 1`,
-  `[project]`, `[model]`, `[dataset]` into project `qwan.toml`, which are not
-  keys in `cli/src/commands/config/schema.py`. The demo workspace keeps that
-  generated project shape as the init-compatible sample; the standalone
-  `examples/qwan.toml` is strict schema-only.
-- **`inspect tensors --tui`:** only the model explorer exposes the TUI in the
-  landed inspect code; docs may later add separate TUI surfaces. Examples now
-  point users at `qwan inspect model --tui`.
-- **Runtime behavior:** scripts may need minor flag updates if command
-  entry points change before release; no end-to-end execution was allowed in
-  this swarm pass.
+Only static inspection was performed: reading repo sources/specs/reports and
+re-reading the authored files. No import, syntax compilation, unit test,
+snapshot render, Textual mount, CLI invocation, packaging build, or lint was
+executed. Therefore runtime behavior (especially Textual widget events,
+`commands.init` adapter calls against the live package, and Rich layout
+rendering) is unverified by execution and should be exercised by the
+integrator's normal test run.
