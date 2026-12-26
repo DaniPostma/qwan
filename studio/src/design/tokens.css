@@ -1,0 +1,273 @@
+/* QWAN Studio — design tokens (dark lab default, light lab via data-theme) */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --qw-bg-canvas: #080c12;
+  --qw-bg-canvas-2: #0b111a;
+  --qw-bg-surface: #0f1620;
+  --qw-bg-surface-raised: #131c28;
+  --qw-bg-elevated: #182331;
+  --qw-bg-inset: #0a1018;
+  --qw-bg-hover: rgba(148, 180, 214, 0.08);
+  --qw-bg-active: rgba(87, 227, 194, 0.1);
+  --qw-bg-overlay: rgba(3, 6, 10, 0.74);
+  --qw-topbar-bg: rgba(10, 15, 23, 0.84);
+  --qw-scrim: rgba(3, 6, 10, 0.64);
+  --qw-glass: rgba(15, 22, 32, 0.78);
+
+  /* Lines */
+  --qw-border-subtle: rgba(148, 180, 214, 0.1);
+  --qw-border: rgba(148, 180, 214, 0.16);
+  --qw-border-strong: rgba(148, 180, 214, 0.28);
+  --qw-border-accent: rgba(87, 227, 194, 0.42);
+
+  /* Ink */
+  --qw-text: #e8eef6;
+  --qw-text-muted: #9aa9bd;
+  --qw-text-subtle: #6f7f94;
+  --qw-text-inverse: #06110f;
+  --qw-text-on-accent: #05201a;
+
+  /* Signal */
+  --qw-accent: #57e3c2;
+  --qw-accent-hover: #72eed1;
+  --qw-accent-pressed: #3cc9a9;
+  --qw-accent-contrast: #05201a;
+  --qw-accent-soft: rgba(87, 227, 194, 0.12);
+  --qw-accent-border: rgba(87, 227, 194, 0.32);
+  --qw-accent-glow: rgba(87, 227, 194, 0.24);
+
+  --qw-info: #62b6ff;
+  --qw-info-soft: rgba(98, 182, 255, 0.12);
+  --qw-success: #47df9a;
+  --qw-success-soft: rgba(71, 223, 154, 0.12);
+  --qw-warning: #f6be5c;
+  --qw-warning-soft: rgba(246, 190, 92, 0.13);
+  --qw-danger: #ff6f7f;
+  --qw-danger-soft: rgba(255, 111, 127, 0.12);
+  --qw-neutral-soft: rgba(148, 180, 214, 0.1);
+
+  /* Code */
+  --qw-code-bg: #070c12;
+  --qw-code-bg-header: #0c131d;
+  --qw-code-border: rgba(148, 180, 214, 0.14);
+  --qw-code-text: #c9d5e4;
+  --qw-code-muted: #6f8198;
+  --qw-code-keyword: #ff9ac2;
+  --qw-code-string: #9be7b4;
+  --qw-code-number: #f6be5c;
+  --qw-code-comment: #67788e;
+
+  /* Graph canvas + node palette */
+  --qw-graph-canvas: #090f17;
+  --qw-graph-grid: rgba(148, 180, 214, 0.075);
+  --qw-graph-edge: rgba(148, 180, 214, 0.34);
+  --qw-graph-edge-active: #57e3c2;
+  --qw-graph-selection: rgba(87, 227, 194, 0.3);
+  --qw-graph-node-input: #5eb8ff;
+  --qw-graph-node-op: #b49cff;
+  --qw-graph-node-weights: #f7c15c;
+  --qw-graph-node-attention: #ff8fab;
+  --qw-graph-node-activation: #57e3c2;
+  --qw-graph-node-output: #ff9e64;
+  --qw-graph-node-control: #94a3b8;
+  --qw-graph-node-const: #4dd4c6;
+
+  /* Focus, selection, scrollbars */
+  --qw-focus-ring: #7cefd6;
+  --qw-selection-bg: rgba(87, 227, 194, 0.26);
+  --qw-scrollbar-track: transparent;
+  --qw-scrollbar-thumb: rgba(148, 180, 214, 0.22);
+  --qw-scrollbar-thumb-hover: rgba(148, 180, 214, 0.38);
+
+  --qw-shadow-rgb: 2 6 12;
+  --qw-shadow-xs: 0 1px 2px rgb(var(--qw-shadow-rgb) / 0.35);
+  --qw-shadow-sm: 0 2px 8px rgb(var(--qw-shadow-rgb) / 0.35);
+  --qw-shadow-md: 0 10px 28px rgb(var(--qw-shadow-rgb) / 0.42);
+  --qw-shadow-lg: 0 24px 64px rgb(var(--qw-shadow-rgb) / 0.55);
+  --qw-shadow-glow: 0 0 0 1px rgba(87, 227, 194, 0.18), 0 0 28px rgba(87, 227, 194, 0.14);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --qw-bg-canvas: #eef2f6;
+  --qw-bg-canvas-2: #e7edf3;
+  --qw-bg-surface: #ffffff;
+  --qw-bg-surface-raised: #f7f9fc;
+  --qw-bg-elevated: #ffffff;
+  --qw-bg-inset: #eef2f7;
+  --qw-bg-hover: rgba(15, 42, 66, 0.06);
+  --qw-bg-active: rgba(7, 134, 114, 0.1);
+  --qw-bg-overlay: rgba(16, 30, 46, 0.42);
+  --qw-topbar-bg: rgba(255, 255, 255, 0.86);
+  --qw-scrim: rgba(16, 30, 46, 0.36);
+  --qw-glass: rgba(255, 255, 255, 0.82);
+
+  --qw-border-subtle: rgba(20, 45, 70, 0.08);
+  --qw-border: rgba(20, 45, 70, 0.14);
+  --qw-border-strong: rgba(20, 45, 70, 0.25);
+  --qw-border-accent: rgba(7, 134, 114, 0.4);
+
+  --qw-text: #12202f;
+  --qw-text-muted: #4f6176;
+  --qw-text-subtle: #718197;
+  --qw-text-inverse: #ffffff;
+  --qw-text-on-accent: #ffffff;
+
+  --qw-accent: #078672;
+  --qw-accent-hover: #0a9a83;
+  --qw-accent-pressed: #066c5c;
+  --qw-accent-contrast: #ffffff;
+  --qw-accent-soft: rgba(7, 134, 114, 0.1);
+  --qw-accent-border: rgba(7, 134, 114, 0.3);
+  --qw-accent-glow: rgba(7, 134, 114, 0.18);
+
+  --qw-info: #1668c7;
+  --qw-info-soft: rgba(22, 104, 199, 0.1);
+  --qw-success: #0f8a5f;
+  --qw-success-soft: rgba(15, 138, 95, 0.1);
+  --qw-warning: #a8620a;
+  --qw-warning-soft: rgba(168, 98, 10, 0.11);
+  --qw-danger: #c72f45;
+  --qw-danger-soft: rgba(199, 47, 69, 0.1);
+  --qw-neutral-soft: rgba(20, 45, 70, 0.07);
+
+  --qw-code-bg: #0c1420;
+  --qw-code-bg-header: #101a28;
+  --qw-code-border: rgba(20, 45, 70, 0.2);
+  --qw-code-text: #d5e0ee;
+  --qw-code-muted: #7b8da4;
+  --qw-code-keyword: #ff9ac2;
+  --qw-code-string: #9be7b4;
+  --qw-code-number: #f6be5c;
+  --qw-code-comment: #75869c;
+
+  --qw-graph-canvas: #f7f9fc;
+  --qw-graph-grid: rgba(20, 45, 70, 0.06);
+  --qw-graph-edge: rgba(20, 45, 70, 0.3);
+  --qw-graph-edge-active: #078672;
+  --qw-graph-selection: rgba(7, 134, 114, 0.22);
+  --qw-graph-node-input: #1b7fd0;
+  --qw-graph-node-op: #6b4fd8;
+  --qw-graph-node-weights: #a86b08;
+  --qw-graph-node-attention: #c73b74;
+  --qw-graph-node-activation: #078672;
+  --qw-graph-node-output: #c2521a;
+  --qw-graph-node-control: #52657a;
+  --qw-graph-node-const: #0f766e;
+
+  --qw-focus-ring: #078672;
+  --qw-selection-bg: rgba(7, 134, 114, 0.2);
+  --qw-scrollbar-track: transparent;
+  --qw-scrollbar-thumb: rgba(20, 45, 70, 0.2);
+  --qw-scrollbar-thumb-hover: rgba(20, 45, 70, 0.36);
+
+  --qw-shadow-rgb: 24 39 58;
+  --qw-shadow-xs: 0 1px 2px rgb(var(--qw-shadow-rgb) / 0.08);
+  --qw-shadow-sm: 0 2px 8px rgb(var(--qw-shadow-rgb) / 0.1);
+  --qw-shadow-md: 0 10px 28px rgb(var(--qw-shadow-rgb) / 0.14);
+  --qw-shadow-lg: 0 24px 64px rgb(var(--qw-shadow-rgb) / 0.22);
+  --qw-shadow-glow: 0 0 0 1px rgba(7, 134, 114, 0.18), 0 0 28px rgba(7, 134, 114, 0.12);
+}
+
+/* Theme-independent scales */
+:root {
+  /* Typography */
+  --qw-font-sans: "Inter", "SF Pro Text", ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --qw-font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo,
+    Monaco, Consolas, "Liberation Mono", monospace;
+  --qw-text-2xs: 0.6875rem;
+  --qw-text-xs: 0.75rem;
+  --qw-text-sm: 0.8125rem;
+  --qw-text-base: 0.875rem;
+  --qw-text-md: 0.9375rem;
+  --qw-text-lg: 1.0625rem;
+  --qw-text-xl: 1.25rem;
+  --qw-text-2xl: 1.5rem;
+  --qw-text-3xl: 2rem;
+  --qw-text-4xl: clamp(2.25rem, 4vw, 3.25rem);
+  --qw-leading-tight: 1.2;
+  --qw-leading-snug: 1.4;
+  --qw-leading-normal: 1.6;
+  --qw-tracking-tight: -0.02em;
+  --qw-tracking-wide: 0.08em;
+  --qw-tracking-wider: 0.14em;
+  --qw-weight-regular: 400;
+  --qw-weight-medium: 500;
+  --qw-weight-semibold: 600;
+  --qw-weight-bold: 700;
+
+  /* Spacing (4px base) */
+  --qw-space-0: 0;
+  --qw-space-1: 0.25rem;
+  --qw-space-2: 0.5rem;
+  --qw-space-3: 0.75rem;
+  --qw-space-4: 1rem;
+  --qw-space-5: 1.25rem;
+  --qw-space-6: 1.5rem;
+  --qw-space-7: 1.75rem;
+  --qw-space-8: 2rem;
+  --qw-space-10: 2.5rem;
+  --qw-space-12: 3rem;
+  --qw-space-16: 4rem;
+  --qw-space-20: 5rem;
+
+  /* Radii */
+  --qw-radius-xs: 4px;
+  --qw-radius-sm: 6px;
+  --qw-radius-md: 8px;
+  --qw-radius-lg: 12px;
+  --qw-radius-xl: 16px;
+  --qw-radius-2xl: 22px;
+  --qw-radius-pill: 999px;
+
+  /* Z-index */
+  --qw-z-base: 0;
+  --qw-z-sticky: 100;
+  --qw-z-sidebar: 200;
+  --qw-z-panel: 250;
+  --qw-z-topbar: 300;
+  --qw-z-popover: 600;
+  --qw-z-palette: 800;
+  --qw-z-modal: 900;
+  --qw-z-toast: 1000;
+  --qw-z-tooltip: 1100;
+
+  /* Motion */
+  --qw-dur-instant: 60ms;
+  --qw-dur-fast: 120ms;
+  --qw-dur-base: 180ms;
+  --qw-dur-slow: 280ms;
+  --qw-dur-slower: 450ms;
+  --qw-ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --qw-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --qw-ease-in: cubic-bezier(0.5, 0, 0.75, 0);
+  --qw-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* Shell metrics */
+  --qw-topbar-h: 56px;
+  --qw-statusbar-h: 28px;
+  --qw-sidebar-w: 244px;
+  --qw-sidebar-w-collapsed: 68px;
+  --qw-context-w: 332px;
+
+  /* Component metrics */
+  --qw-control-h-sm: 30px;
+  --qw-control-h-md: 36px;
+  --qw-control-h-lg: 42px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --qw-dur-instant: 0ms;
+    --qw-dur-fast: 0ms;
+    --qw-dur-base: 0ms;
+    --qw-dur-slow: 0ms;
+    --qw-dur-slower: 0ms;
+  }
+}
