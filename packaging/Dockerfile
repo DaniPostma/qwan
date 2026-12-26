@@ -1,38 +1,29 @@
 # syntax=docker/dockerfile:1
-# Multi-stage image for the QWAN Python package and `qwan` CLI.
-# Build from the repository root:
-#   docker build -f packaging/Dockerfile -t qwan:2.0.0 .
-
-ARG PYTHON_VERSION=3.12
-
-FROM python:${PYTHON_VERSION}-slim-bookworm AS builder
-
-ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PYTHONDONTWRITEBYTECODE=1
-
-WORKDIR /src
-
-RUN python -m pip install --upgrade pip build
-
-COPY pyproject.toml README.md ./
-COPY cli ./cli
-
-# Build the qwan wheel from the source tree, then resolve and build every
-# runtime dependency into /wheels so the runtime stage installs offline.
-RUN python -m build --wheel --outdir /dist \
-    && mkdir -p /wheels \
-    && python -m pip wheel --no-cache-dir --wheel-dir /wheels /dist/qwan-*.whl \
-    && cp /dist/qwan-*.whl /wheels/
-
-FROM python:${PYTHON_VERSION}-slim-bookworm AS runtime
+# Runtime image for prebuilt QWAN artifacts.
+#
+# Build from the repository root after the release workflow publishes
+# qwan-2.0.0-linux-x86_64.tar.gz and SHA256SUMS:
+#   docker build -f packaging/Dockerfile \
+#     --build-arg QWAN_SHA256="$(awk '$2=="qwan-2.0.0-linux-x86_64.tar.gz" {print $1}' SHA256SUMS)" \
+#     -t ghcr.io/danipostma/qwan:2.0.0 .
+#
+# No compiler or build toolchain is used to build this image: it fetches,
+# verifies, and installs the prebuilt runtime bundle only.
 
 ARG QWAN_VERSION=2.0.0
+ARG QWAN_ARTIFACT_URL=https://github.com/DaniPostma/qwan/releases/download/v2.0.0/qwan-2.0.0-linux-x86_64.tar.gz
+ARG QWAN_SHA256=0000000000000000000000000000000000000000000000000000000000000000
+
+FROM python:3.12-slim-bookworm AS runtime
+
+ARG QWAN_VERSION
+ARG QWAN_ARTIFACT_URL
+ARG QWAN_SHA256
 ARG VCS_REF=unknown
 ARG BUILD_DATE=unknown
 
 LABEL org.opencontainers.image.title="qwan" \
-      org.opencontainers.image.description="Self-contained neural retrieval and inference CLI (Textual TUI + Rich console)" \
+      org.opencontainers.image.description="Local-first neural retrieval engine with the qwan CLI and qwan-studio workbench" \
       org.opencontainers.image.version="${QWAN_VERSION}" \
       org.opencontainers.image.source="https://github.com/DaniPostma/qwan" \
       org.opencontainers.image.url="https://github.com/DaniPostma/qwan" \
@@ -42,24 +33,34 @@ LABEL org.opencontainers.image.title="qwan" \
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1 \
-    PIP_NO_CACHE_DIR=1
+    QWAN_HOME=/opt/qwan \
+    PATH="/opt/qwan/bin:${PATH}"
 
 RUN groupadd --system qwan \
     && useradd --system --gid qwan --create-home --home-dir /home/qwan --shell /usr/sbin/nologin qwan
 
-COPY --from=builder /wheels /tmp/wheels
-RUN python -m pip install --no-cache-dir --no-index --find-links=/tmp/wheels "qwan==${QWAN_VERSION}" \
-    && rm -rf /tmp/wheels
+WORKDIR /opt/qwan
 
-# Man page and shell completions for interactive container use.
-COPY packaging/man/qwan.1 /usr/share/man/man1/qwan.1
-COPY packaging/completions/qwan.bash /usr/share/bash-completion/completions/qwan
-COPY packaging/completions/qwan.zsh /usr/share/zsh/vendor-completions/_qwan
-COPY packaging/completions/qwan.fish /usr/share/fish/vendor_completions.d/qwan.fish
+ADD ${QWAN_ARTIFACT_URL} /tmp/qwan-artifact.tar.gz
+
+RUN set -eux; \
+    printf '%s  %s\n' "${QWAN_SHA256}" /tmp/qwan-artifact.tar.gz | sha256sum -c -; \
+    tar -xzf /tmp/qwan-artifact.tar.gz -C /opt/qwan; \
+    rm -f /tmp/qwan-artifact.tar.gz; \
+    test -x /opt/qwan/bin/qwan; \
+    test -x /opt/qwan/bin/qwan-studio; \
+    chmod 0755 /opt/qwan/bin/qwan /opt/qwan/bin/qwan-studio; \
+    for helper in qwan-compile qwan-run; do \
+        if [ -f "/opt/qwan/bin/${helper}" ]; then chmod 0755 "/opt/qwan/bin/${helper}"; fi; \
+    done; \
+    ln -sf /opt/qwan/bin/qwan /usr/local/bin/qwan; \
+    ln -sf /opt/qwan/bin/qwan-studio /usr/local/bin/qwan-studio; \
+    if [ -f /opt/qwan/bin/qwan-compile ]; then ln -sf /opt/qwan/bin/qwan-compile /usr/local/bin/qwan-compile; fi; \
+    if [ -f /opt/qwan/bin/qwan-run ]; then ln -sf /opt/qwan/bin/qwan-run /usr/local/bin/qwan-run; fi
 
 USER qwan
 WORKDIR /home/qwan
 
-ENTRYPOINT ["qwan"]
-CMD ["--help"]
+# Both commands are on PATH. Run `docker run --rm <image> qwan --version`
+# or override the default command with `qwan-studio --no-tui --plain`.
+CMD ["qwan-studio", "--help"]
