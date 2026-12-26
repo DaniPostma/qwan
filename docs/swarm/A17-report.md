@@ -1,143 +1,272 @@
-# A17 Report — Studio Graph / Model View
+# A17 — `qwan train` (Run 2) report
 
-## Scope
+**Owner:** A17
+**Scope:** `cli/src/commands/train/` excluding `cli/src/commands/train/tui/` (owned by A18).
+**Deliverable status:** complete (10 Python modules, no TODO/FIXME stubs).
 
-Built the complete, self-contained Model Graph view under
-`studio/src/views/graph/` using zero-dependency TypeScript ES modules and
-DOM/Canvas 2D APIs. No build, compile, test, lint, or git command was run.
+> Verification note: per Run 2 hard rules this agent did **not** execute any
+> compile/build/run/test/lint/check or git command. Verification was limited to
+> manual inspection of every file (imports, syntax, control flow, and cross-module
+> contracts). No runtime result is claimed.
 
-## Files
+## Shipped files
 
-| File | Purpose |
+| File | Responsibility |
 | --- | --- |
-| `model/graph_types.ts` | Core types (`ModelNode`, `ModelEdge`, `GraphDocument`, `Selection`, `GraphSnapshot`, `ValidationIssue`), 38-op registry across 7 categories with typed ports/attributes and color vars, port geometry helpers, pure node/edge CRUD (`addNode`, `removeNodes`, `updateNode`, `setNodeAttr`, `changeNodeOp`, `moveNodes`, `connect`, `canConnect`, `removeEdges`, `duplicateNodes`, clipboard extract/paste), full validation (unknown op/attr, attr type/range, dangling edges, unknown ports, port type mismatch, duplicate feeds, cycles, unconnected required inputs), demo document. |
-| `state/spec_format.ts` | Declarative model-spec parser/printer. Line-oriented format: `model "name"`, `meta key = value`, `node <id>: <op>` blocks (`name`, `pos`, `ports = custom`, `in`/`out` port overrides, `attr key = value`), `edge from.port -> to.port`. Typed literal parser (ints, floats, bools, strings with escapes, arrays, objects, bare enums), syntax errors with 1-based line numbers, source line map, deterministic canonical printer. |
-| `state/graph_store.ts` | Observable `GraphStore` with subscribe/getState, snapshot undo/redo (limit 200), drag transactions (`beginTransaction` / `commitTransaction` / `cancelTransaction`), add/remove/connect/disconnect/move/setAttr/setName/setOp, port add/remove/rename/type/optional with edge rewiring/pruning, duplicate, internal clipboard, auto-layout, document load/new/demo, spec load/print with edge-id preservation on round-trip, validation cache, synchronous event emission. Re-exports spec helpers. |
-| `layout/dagre_layout.ts` | Self-based layered DAG layout: deterministic DFS cycle breaking, longest-path ranking + network-simplex-lite rank tightening, alternating barycenter/median crossing-reduction sweeps, neighbor-aligned coordinate packing with edge-length objective, `LR`/`TB`/`RL`/`BT` rank directions, deterministic tie-breaking by node id. Exports `layoutGraph`, `layoutDocument`, `rankSummary`. |
-| `canvas/graph_canvas.ts` | Canvas 2D infinite canvas: DPR scaling, `ResizeObserver`, theme mutation observer, adaptive grid, op-colored nodes with headers + typed ports + connected/hover/compat rings, bezier edges with arrowheads, selection/multi-select, marquee, node dragging with snap (Alt disables) and history transactions, wire dragging out→in or in→out with live validation/tooltip, hover tooltip, pan (middle mouse / Space+drag, shift+wheel horizontal), wheel zoom around cursor, clickable minimap, zoom-to-fit/selection/reset, palette drop target, double-click background fit, validation badges, empty state, error-node/edge highlighting. |
-| `ui/palette.ts` | Operator palette grouped by category with color-coded dots, counts, live multi-token search, click-to-add, HTML5 drag payload `application/x-qwan-op`, Enter adds first match, Escape clears. |
-| `ui/inspector.ts` | Model name editor; node inspector (name, grouped op dropdown, description, X/Y position, duplicate/delete, input/output port rows with rename/type/optional/remove/add/reset-to-defaults, typed attribute editors for int/float/string/bool/enum/arrays/json plus custom attributes); multi-select inspector with selectable member list; edge inspector with endpoints/disconnect/select-source; live validation issue list sorted by severity and line, clickable to select node/edge and reveal spec line. Focus/caret preserved across rebuilds; rebuilds skipped when signature unchanged. |
-| `ui/spec_editor.ts` | Monospace spec editor with synced line-number gutter and error-line highlighting, Apply (button or Ctrl/Cmd+Enter), Revert (history-free canonical reload), Format (canonical deterministic print), Tab-to-indent, dirty tracking, out-of-sync banner with "Reload from graph", parse-error and semantic-issue lists with clickable line jump. |
-| `index.ts` | View entry: `mount(root, ctx?)`; toolbar (Add menu, Delete, Undo, Redo, Layout + direction select, Zoom fit, Validate, Export spec download, Palette/Inspector/Spec panel toggles, counts), canvas host, status bar (message, selection, cursor world coords, zoom, validation badge), responsive 3-column layout with overlay drawers below 1040px, right-panel Inspector/Spec tabs, shortcut handling, status/notify bridging, optional initial spec/document from context, no-shell graceful fallback. |
+| `cli/src/commands/train/__init__.py` | Public API re-exports; `run`/`handle` aliases for `run_train`; TUI hook re-export. |
+| `cli/src/commands/train/cli.py` | argparse parser (`add_train_arguments`, `build_parser`, `TrainArgumentParser`), `run_train`, `main`, human/JSON error and summary emission, dry-run output, TUI dispatch. |
+| `cli/src/commands/train/config.py` | `TrainConfig` dataclass, aliases/coercion, layered merge (defaults < `qwan.toml` < `QWAN_TRAIN_*` < CLI), minimal TOML parser fallback for Python 3.10, `runner_arguments()`. |
+| `cli/src/commands/train/errors.py` | `ExitCode` IntEnum, `Diagnostic`, `TrainError` hierarchy, `map_returncode`, `signal_exit_code`. |
+| `cli/src/commands/train/log_parser.py` | `TrainEvent`, tolerant JSONL + human `key=value` parser, ANSI stripping, `LogParser`, `parse_stream`. |
+| `cli/src/commands/train/process.py` | Executable discovery, `RunnerSpec`, `ProcessLauncher`/`SubprocessLauncher`, `ProcessHandle`/`SubprocessHandle`, `SignalManager`, `SubprocessTrainRunner`, `CallableTrainRunner`, `run_process`, `run_training`. |
+| `cli/src/commands/train/checkpoints.py` | Checkpoint metadata/sidecar discovery, resume resolution, history discovery, `RunHistoryWriter`, `make_run_id`. |
+| `cli/src/commands/train/validation.py` | `validate_config`, `validate_or_raise`, `DryRunPlan`, `build_dry_run_plan`. |
+| `cli/src/commands/train/render.py` | `MetricsTracker`, `build_summary`, plain/JSON/Rich-log/Rich-Live renderers, `create_renderer`. |
+| `cli/src/commands/train/tui_bridge.py` | Lazy A18 TUI loader/launcher (`load_train_tui`, `is_train_tui_available`, `launch_train_tui`). |
 
-## Export contract
+No files outside the owned paths were modified.
 
-`studio/src/views/graph/index.ts`:
+## Command flags
 
-```ts
-export function mount(root: HTMLElement, ctx?: ShellContext): ViewHandle;
-export default mount;
-export const VIEW_ID = 'graph';
+Positional: `SPEC` (optional, alias of `--spec`).
 
-interface ViewHandle {
-  id: 'graph';
-  element: HTMLElement;
-  unmount(): void;
-  destroy(): void;
-  getStore(): GraphStore;
-  getSpec(): string;
-  applySpec(text: string): boolean;
-  zoomToFit(): void;
-  refresh(): void;
-}
+Core: `--spec PATH`, `--dataset PATH`, `--epochs N`, `--batch-size N`, `--lr RATE`, `--min-lr RATE`.
+
+Optimizer / clipping: `--optimizer {sgd,adam,adamw}` (aliases `adam_w`, `adam-w`), `--weight-decay F`, `--momentum F`, `--nesterov`, `--beta1/--beta2/--eps`, `--max-grad-norm F`, `--max-grad-value F`.
+
+Schedule: `--schedule {constant,linear,cosine,cosine_warm_restarts,step,inverse_sqrt}` plus aliases (`const`, `none`, `warmup_decay`, `step_decay`, `inv_sqrt`, `cosine_restarts`, `warm_restarts`), `--warmup-steps`, `--total-steps`, `--decay-steps`, `--decay-rate`, `--power`, `--restart-period`, `--restart-mult`, `--cycle-min-lr`.
+
+Run control: `--checkpoint-dir DIR` (default `checkpoints`), `--resume [PATH|latest]` (bare `--resume` = `latest`), `--seed N`, `--precision {fp32,fp16,bf16}` (aliases `float32`, `f32`, `full`, `float16`, `f16`, `half`, `bfloat16`), `--device {cpu,auto}` (aliases `default`, `host`), `--cpu`, `--grad-accum N`, `--eval-every N`, `--log-format {human,plain,json,jsonl}` (aliases `pretty`, `rich`, `text`, `ndjson`, `json-lines`), `--log-every N`, `--max-seq-len N`, `--objective {causal,mlm}` (aliases `causal_lm`, `autoregressive`, `masked`, `masked_lm`), `--shuffle` / `--no-shuffle`, `--drop-last`, `--early-stop-patience N`, `--checkpoint-every-steps N`, `--checkpoint-every-epochs N`, `--keep-history` / `--no-history`.
+
+Output / UI: `--json`, `--no-tui`, `--live` (one-shot Rich Live dashboard), `--dry-run`.
+
+Meta: `--config PATH`, `--runner PATH`.
+
+All argparse options use `SUPPRESS` defaults so only explicitly supplied flags
+enter the merge layer.
+
+## Configuration precedence and sources
+
+`defaults < qwan.toml < QWAN_TRAIN_* environment < CLI flags`.
+
+- `qwan.toml` discovery: `--config PATH` → `$QWAN_CONFIG` → nearest `qwan.toml`
+  walking up from `cwd`/process cwd.
+- Reads the `[train]` table; if absent, accepts top-level scalar keys that map
+  to known train fields (does not pull unrelated tables such as `[compile]`).
+- Key aliases include `model`/`model_spec` → `spec`, `data`/`data_dir` → `dataset`,
+  `learning_rate`/`base_lr` → `lr`, `scheduler`/`lr_schedule` → `schedule`,
+  `ckpt_dir`/`checkpoint_directory` → `checkpoint_dir`, `resume_from`/`checkpoint`
+  → `resume`, `dtype` → `precision`, `grad_accum_steps` → `grad_accum`,
+  `eval_interval` → `eval_every`, `format` → `log_format`, etc.
+- Env: `QWAN_TRAIN_<FIELD>` (case-insensitive field names with `_` or `-`).
+  Special: `QWAN_TRAIN_TUI=false` maps to `no_tui=true`; `QWAN_TRAIN_JSON=true`
+  triggers JSON error output; `QWAN_TRAIN_BIN` selects the runner binary;
+  `QWAN_NO_TUI=true` disables TUI dispatch; `QWAN_DEBUG=true` prints tracebacks.
+- Unknown TOML keys / unknown `QWAN_TRAIN_*` env vars produce non-fatal
+  warnings; invalid values or bad syntax produce config errors (exit 3).
+- `--cpu` forces `effective_device == "cpu"`.
+- Python 3.11+ uses stdlib `tomllib`; Python 3.10 uses the built-in minimal TOML
+  subset parser (comments, tables, dotted keys, inline tables, arrays, strings,
+  numbers, booleans).
+
+## Native runner contract
+
+The runner is the self-based C++ `qwan-train` executable. Discovery order:
+
+1. `--runner` / `runner` config key.
+2. `$QWAN_TRAIN_BIN`.
+3. Repository/cwd build candidates: `build/qwan-train`, `build/bin/qwan-train`,
+   `build/train/qwan-train`, `build/Release/qwan-train`, `build/Debug/qwan-train`,
+   `bin/qwan-train`.
+4. `qwan-train` on `$PATH`.
+
+An explicit configured runner that cannot be resolved does not silently fall
+back to another binary.
+
+`TrainConfig.runner_arguments()` builds the deterministic argv tail and
+`build_runner_spec()` prepends the resolved executable. Selected options are
+emitted explicitly so the native runner does not need to guess defaults:
+
+```
+<executable> --spec S --dataset D --epochs N --batch-size N --lr R --min-lr R
+--optimizer NAME --weight-decay F [sgd: --momentum F --nesterov]
+[adam|adamw: --beta1 F --beta2 F --eps F] --max-grad-norm F --max-grad-value F
+--schedule NAME --warmup-steps N --total-steps N
+[step: --decay-steps N --decay-rate F] [inverse_sqrt: --power F]
+[cosine_warm_restarts: --restart-period F --restart-mult F --cycle-min-lr R]
+--checkpoint-dir DIR [--resume PATH] --seed N --precision DTYPE --device cpu
+[--cpu] --grad-accum N --eval-every N --log-format human|plain|jsonl
+--log-every N --max-seq-len N --objective NAME [--no-shuffle] [--drop-last]
+--early-stop-patience N --checkpoint-every-steps N --checkpoint-every-epochs N
 ```
 
-`ShellContext` is a loose structural interface (`theme?`, `notify?`, `toast?`,
-`storage?`, `initialSpec?`, `initialDocument?`, index signature) so A16's real
-shell context is assignable without importing A16 modules. The view only reads
-CSS custom properties from `studio/src/design/tokens.css`
-(`--qw-*`, graph node colors, fonts) with hard-coded dark fallbacks, so it
-renders standalone or under any A16 theme (dark/light via `data-theme`).
+`--log-format` passed to the runner is `plain` or `jsonl` when configured,
+otherwise `human` (`--json` and `human` both request human runner output while
+the Python side formats/aggregates). The child also receives
+`QWAN_TRAIN_LOG_FORMAT=<config.log_format>` and `PYTHONUNBUFFERED=1`, runs with
+stdin `/dev/null` unless a stream is injected, and is started in a new session
+/ process group on POSIX.
 
-Convenience re-exports from `index.ts` for A19 / embedding: `GraphStore`,
-`GraphCanvas`, `layoutGraph`, `parseSpec`, `printSpec`, and graph model types.
+### Log contract
 
-## Features delivered
+Parsed by `log_parser.py`, tolerating both JSONL and human `key=value` lines:
 
-- Op palette: data (input, tokens, label, constant), dense (embedding, linear,
-  matmul, add, mul, scale, bias_add, lm_head), norm (layernorm, rmsnorm,
-  batchnorm, softmax, dropout), activation (relu, gelu, silu, sigmoid, tanh,
-  leaky_relu), attention (attention, mha, rope, kv_cache, flash_attention),
-  loss (cross_entropy, mse, kl_div), shape (reshape, transpose, concat, split,
-  flatten, squeeze, unsqueeze, slice).
-- Canvas: pan/zoom, grid, minimap, marquee, multi-select, drag nodes, drag
-  wires, hover tooltips, validation highlights, zoom fit/selection, drop from
-  palette.
-- Editing: full undo/redo, copy/paste/duplicate/delete, auto-layout,
-  typed attributes, explicit port overrides, spec text round-trip.
-- Validation: cycles, dangling edges, unknown ops/ports, port direction and
-  tensor type mismatches, duplicate input feeds, invalid attr types/ranges,
-  unconnected required inputs, with spec line references after parse.
-- Model-spec format sample (what `printSpec` emits):
+- Events kinds: `train`/`metric`, `eval`, `checkpoint`, `error`, `status`,
+  `log`, `raw`.
+- Recognised keys/aliases: `step`/`global_step`, `epoch`, `loss`/`train_loss`,
+  `eval_loss`/`val_loss`/`validation_loss`, `lr`/`learning_rate`,
+  `grad_norm`/`gnorm`, `tokens_per_sec`/`tok/s`/`tps`, `valid_tokens`/`tokens`,
+  `elapsed`/`elapsed_s`, `eta`/`eta_s`, `checkpoint`/`path`/`ckpt`,
+  `checkpoint_kind`, `message`/`msg`.
+- Human lines may use prefixes `[train]`, `train:`, `[eval]`, `eval:`,
+  `[checkpoint]`, `checkpoint:`, `error:`, `status:`, or plain `key=value`.
+- JSON objects may be flat events or wrapped `{"type": ..., "payload": {...}}`;
+  `type`/`event`/`kind` are normalised (e.g. `train.metric` → `train`).
+- ANSI escapes are stripped; unknown lines become `raw` events and are still
+  forwarded to renderers.
+- `TrainEvent.to_dict()` is JSON-serialisable and reused for history records.
 
-```text
-# qwan model spec v1
-model "tiny-attention-lm"
+### Subprocess abstraction and signals
 
-node tokens_1: tokens
-  name = "tokens"
-  pos = 80, 200
-  attr vocab_size = 32000
-  attr max_seq = 256
-  attr pad_id = 0
+- `ProcessLauncher.launch(RunnerSpec, stdin=...) -> ProcessHandle` is the
+  injectable boundary; `SubprocessLauncher` is the default using
+  `subprocess.Popen(text=True, utf-8)` with piped stdout/stderr.
+- Reader threads pump both streams into a queue; `run_process` parses lines in
+  arrival order, records events, and invokes `on_event` (callback failures are
+  collected as warnings, never aborting the run).
+- `SignalManager` temporarily installs SIGINT/SIGTERM/SIGBREAK handlers on the
+  main thread and restores them afterwards. The first signal is forwarded to
+  the child process group; a second signal escalates to `kill()`.
+- Ctrl-C / SIGINT maps to exit 130; SIGTERM maps to 143. Child return codes are
+  mapped through `map_returncode` (0 → 0, 1..7 → matching `ExitCode`, signal
+  codes → 130/143, other non-zero → 7).
+- `CallableTrainRunner` adapts an in-process callable/binding with the same
+  event and `ProcessResult` contract.
 
-edge tokens_1.ids -> embedding_1.ids
+## Renderers
+
+`create_renderer(config, stdout=, stderr=)` selects:
+
+- `--json`: logs go to **stderr** (`PlainRenderer` for human/plain, `JsonRenderer`
+  for json/jsonl) so stdout carries exactly one final JSON document.
+- `--log-format json|jsonl`: one JSON object per parsed event on stdout.
+- `--log-format plain`: `PlainRenderer` (`[train] step=... loss=...` lines).
+- human (default): Rich log renderer when Rich is importable, else plain.
+- `--live`: one-shot `RichLiveRenderer` with a Rich Live panel (header, metrics
+  table, progress bar, checkpoint line, last log lines), active only when Rich
+  is available and stdout is a TTY. The panel is stopped on completion and a
+  final summary table/state line is printed; it never retains terminal control.
+
+`MetricsTracker` accumulates latest/best train and eval loss, LR, grad norm,
+throughput, tokens, elapsed/ETA, checkpoint list, and error state. The final
+result (human summary or JSON document) contains: `ok`, `status`, `exit_code`,
+`returncode`, `run_id`, `duration`, `duration_human`, `metrics`, `config`,
+`checkpoint_dir`, `command`, optional `signal`, `error`, `warnings`, and
+`diagnostics`.
+
+## Checkpoints, resume, and history
+
+- Checkpoint discovery scans `--checkpoint-dir` recursively for files with
+  extensions `.qbin`, `.ckpt`, `.checkpoint`, `.chk`, `.bin` (`.json`/`.jsonl`
+  excluded) or files with an accompanying `.json` / `.meta.json` /
+  `.metadata.json` sidecar, and directories containing `metadata.json`.
+- Metadata is inferred from filenames (`stepN`, `epochN`, `loss0.123`,
+  `best`/`latest`/`final`/`resume`) and overlaid with JSON sidecar /
+  `metadata.json` fields (`step`/`global_step`, `epoch`, `loss`/`train_loss`,
+  `eval_loss`/`val_loss`, `lr`/`learning_rate`, `kind`/`checkpoint_kind`,
+  nested `metadata` object supported).
+- `--resume` resolves in order: explicit path, path relative to checkpoint dir,
+  checkpoint filename match under the directory, or `latest`/`auto`/`last` →
+  newest valid checkpoint. Missing resume target → exit 5 (`NOT_FOUND`);
+  under `--dry-run` the unresolved resume becomes a warning and the plan still
+  prints.
+- History readers look for `history.jsonl`, `metrics.jsonl`, `events.jsonl`,
+  `log.jsonl`, `training_history.json`, `history.json`, and `runs/*.json`.
+- `RunHistoryWriter` appends `run_start`, one record per parsed `TrainEvent`,
+  and `run_end` records to `<checkpoint-dir>/history.jsonl`, each tagged with
+  `run_id` and timestamp. I/O failures are non-fatal and reported as warnings
+  in the final summary. `--no-history` disables writing.
+
+## Validation and dry-run
+
+`validate_config` checks:
+
+- Scalar ranges: epochs ≥ 1, batch-size ≥ 1, grad-accum ≥ 1, seed ≥ 0,
+  eval-every ≥ 0, log-every ≥ 1, max-seq-len ≥ 0, early-stop-patience ≥ 0,
+  checkpoint intervals ≥ 0.
+- Optimizer/schedule parameters: LR/min-LR finite and ≥ 0 with min-lr ≤ lr,
+  weight decay ≥ 0, momentum/beta1/beta2 in [0, 1), Nesterov requires
+  momentum > 0, eps > 0, clip values ≥ 0; warmup ≥ 0, total-steps ≥ 1,
+  decay rate in (0, 1], power > 0, restart period/mult ≥ 1, cycle-min-lr ≥ 0
+  and ≤ lr, step schedule requires decay-steps ≥ 1.
+- Enum values for optimizer, schedule, precision, device, log-format, objective.
+- Device must resolve to CPU (self-based runner); non-fp32 precision on CPU is a
+  warning.
+- Inputs: at least one of `--spec` / `--dataset` required; provided paths must
+  exist (spec must be a file); missing spec or dataset individually is a
+  warning. Explicit resume paths must exist.
+- `--json` with `--live`/human formats emits warnings.
+
+`--dry-run` validates, resolves resume when possible, discovers existing
+checkpoints/history, prints a human plan or a single JSON `DryRunPlan`
+(`argv`, `command`, `executable`, `runner_found`, counts, `resume_resolved`,
+diagnostics) and exits without creating directories or spawning a process. A
+missing runner is a warning in dry-run (exit 0) and a launch error in a real run
+(exit 6).
+
+## TUI hook (A18)
+
+`tui_bridge.py` lazily imports `cli/src/commands/train/tui` and prefers the
+contract:
+
+```python
+def launch_train_tui(
+    config: TrainConfig,
+    *,
+    runner: TrainRunner | None = None,
+    history_writer: RunHistoryWriter | None = None,
+    stdout=None,
+    stderr=None,
+    stdin=None,
+) -> int | None: ...
 ```
 
-## Keyboard shortcuts (view scoped; ignored while typing in inputs/textarea)
+It also accepts `run_tui`, `launch`, `run_app`, `run`, an optional `tui.app`
+submodule, or classes `TrainTUI` / `TrainApp` / `TrainUI` / `QwanTrainApp`
+(instantiating with `config` and calling `.run()`). Keyword arguments are
+filtered by `inspect.signature`, so the TUI can accept a subset or `**kwargs`.
+The TUI is auto-launched only when stdin/stdout are TTYs, `--no-tui`, `--live`,
+`--json`, and `QWAN_NO_TUI=true` are all absent, and an entry point exists.
+Exit codes are passed through; if the TUI package/entry point is unavailable
+the command silently falls back to the one-shot renderer. If the TUI module
+exists but fails to import/launch, that error is surfaced (not masked).
 
-- `Delete` / `Backspace`: delete selection
-- `Ctrl/Cmd+Z`: undo; `Ctrl/Cmd+Shift+Z` or `Ctrl/Cmd+Y`: redo
-- `Ctrl/Cmd+D`: duplicate selection; `Ctrl/Cmd+C` / `Ctrl/Cmd+V`: copy/paste
-  (internal clipboard, offset paste)
-- `Ctrl/Cmd+A`: select all
-- `F`: zoom to fit; `L`: auto-layout; `Shift+1`: zoom to selection
-- `Space`+drag or middle mouse: pan; wheel: zoom at cursor; `Alt`+drag: no snap
-- `Escape`: cancel drag, close menus/drawers, clear selection
-- `Ctrl/Cmd+Enter` in spec editor: apply; `Tab`: indent two spaces
-- `?` or `/`: status-bar shortcut hint
+## Exit codes
 
-## Integration notes
+| Code | Meaning |
+| --- | --- |
+| 0 | Success (also `--help`, successful dry-run with warnings only) |
+| 1 | Generic failure / I/O failure |
+| 2 | Usage / argument error, TUI launch wrapper misuse |
+| 3 | Configuration error (parse, invalid value, bad config path, checkpoint-dir creation) |
+| 4 | Validation error |
+| 5 | Not found (missing resume checkpoint / target) |
+| 6 | Launch error (executable missing in real run, not executable, spawn failure) |
+| 7 | Runtime failure (child failure/unexpected internal error) |
+| 130 | Interrupted (SIGINT) |
+| 143 | Terminated (SIGTERM) |
 
-### A16 (shell)
+`--json` guarantees stdout contains exactly one JSON object (error object
+`{"ok": false, "error": ..., "exit_code": ...}` or success summary/dry-run
+plan); human diagnostics, warnings, and event logs go to stderr.
 
-- Call `const handle = mount(container, ctx)` where `container` is a sized flex
-  child (the view fills `100%` width/height; `min-height: 480px`).
-- `unmount()` (alias `destroy()`) removes the wrapper, listeners, observers,
-  and store subscriptions. The injected `<style id="qw-graph-view-styles">`
-  is idempotent and intentionally shared across remounts.
-- `ctx.notify(message, kind)` / `ctx.toast(message, kind)` are used for
-  success/error feedback when present; `ctx.storage` is optional and used with
-  a `localStorage` fallback on "Export spec" (`qwan.studio.graph.spec.v1`).
-  `ctx.initialSpec` (string) or `ctx.initialDocument` (GraphDocument-like)
-  seed the view; otherwise a small demo LM graph loads.
-- CSS variables consumed: `--qw-bg-*`, `--qw-border*`, `--qw-text*`,
-  `--qw-accent*`, `--qw-danger`, `--qw-warning`, `--qw-success`, `--qw-focus-ring`,
-  `--qw-graph-*`, `--qw-code-*`, `--qw-font-sans`, `--qw-font-mono`. All have
-  fallbacks, so no A16 import is required. Theme changes via `data-theme` on
-  `<html>` are picked up by a `MutationObserver` (canvas recolors, DOM panels
-  use CSS vars).
-- On narrow viewports the palette and right panel render as overlay drawers;
-  the toolbar's Palette / Inspector / Spec buttons toggle them.
+## Async / concurrency notes and known limits
 
-### A19 (bridge / compiler)
-
-- `handle.getSpec()` returns the deterministic canonical spec text.
-- `handle.applySpec(text)` parses and applies text through the store (single
-  undo step) and returns `boolean`; parse errors remain in the spec editor.
-- `handle.getStore()` exposes `GraphStore`: `getDocument()`, `subscribe()`,
-  `loadSpec()`, `toSpec()`, `validate()`, `getState()`, plus all mutations for
-  programmatic/compiler-driven updates. `validate()` returns
-  `{ issues, errorCount, warningCount, valid }`; issues carry `code`, `nodeId`,
-  `edgeId`, and optional `line`.
-- Spec grammar is intentionally a compact graph subset (`model` / `meta` /
-  `node` / `edge` blocks); a compiler preflight can use `parseSpec` /
-  `printSpec` directly from `state/spec_format.ts` without the DOM.
-- No external libraries, network calls, or model/runtime dependencies exist in
-  this view.
-
-## Verification
-
-Per swarm rules no compiler, build, test, linter, or git command was executed.
-Verification was limited to file inspection and manual consistency checks of
-imports, exports, types, and event flows across the view modules.
+- Log pumping uses daemon threads per stream and a queue; callback and history
+  writer exceptions are captured so training continues.
+- `TUI` auto-launch requires interactive stdin+stdout TTYs and a loadable A18
+  entry point; currently `cli/src/commands/train/tui/` exposes neither, so the
+  bridge falls back to one-shot output until A18 lands the entry point.
+- No automated tests were added or executed in this run (hard rule); the
+  implementation is self-contained and relies only on Python standard library
+  plus optional Rich for human/live output and optional Textual via A18.
