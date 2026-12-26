@@ -1,18 +1,17 @@
 # Build outputs
 /build/
 build/
-/compiled/*.qbin
-/compiled/*.json
+/compiled/
 *.o
 *.a
 
-# Compiled model banks, weights and native libraries
+# Compiled qbin banks
 *.qbin
 *.qbin.*
-*.gguf
-*.onnx
-*.so
-*.so.*
+
+# Studio generated output and installed packages
+/studio/node_modules/
+/studio/dist/
 
 # Python and tool caches
 __pycache__/
@@ -42,7 +41,7 @@ the-vault.md
 /cli/SHARED_CONTEXT.md
 /tools/mappings/
 
-# Vendored and downloaded dependencies
+# Local dependency checkouts and models
 /third_party/
 /models/
 

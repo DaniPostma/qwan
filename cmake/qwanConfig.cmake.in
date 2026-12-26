@@ -3,6 +3,9 @@
 #   find_package(qwan CONFIG REQUIRED)
 #   target_link_libraries(app PRIVATE qwan::qwan)
 
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
 set(qwan_VERSION "@QWAN_VERSION@")
 set(qwan_PREFIX "@QWAN_PREFIX@")
 
@@ -11,7 +14,7 @@ if(NOT TARGET qwan::qwan)
     set_target_properties(qwan::qwan PROPERTIES
         IMPORTED_LOCATION "${qwan_PREFIX}/@QWAN_LIBDIR@/libqwan.a"
         INTERFACE_INCLUDE_DIRECTORIES "${qwan_PREFIX}/include"
-        INTERFACE_LINK_LIBRARIES "m")
+        INTERFACE_LINK_LIBRARIES "Threads::Threads")
 endif()
 
 set(qwan_FOUND TRUE)
