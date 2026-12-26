@@ -743,4 +743,368 @@ parse_args() {
     fi
 }
 
-# __QWAN_APPEND_2__
+# ---------------------------------------------------------------------------
+# Configuration resolution
+# ---------------------------------------------------------------------------
+
+normalize_sha() {
+    _ns_in="$1"
+    _ns_clean="$(printf '%s' "$_ns_in" | tr 'A-F' 'a-f' | tr -d ' \t\r\n')"
+    [ "${#_ns_clean}" -eq 64 ] || return 1
+    case "$_ns_clean" in
+        *[!0-9a-f]*) return 1 ;;
+    esac
+    printf '%s\n' "$_ns_clean"
+}
+
+resolve_config() {
+    SCRIPT_DIR=""
+    case "${0:-}" in
+        */*)
+            _sd_dir="${0%/*}"
+            [ -n "$_sd_dir" ] || _sd_dir="/"
+            if [ -d "$_sd_dir" ]; then
+                SCRIPT_DIR="$(cd "$_sd_dir" 2>/dev/null && pwd || true)"
+            fi
+            ;;
+    esac
+
+    if [ -n "$REQUESTED_VERSION" ]; then
+        _raw_version="$REQUESTED_VERSION"
+    elif [ -n "${QWAN_VERSION:-}" ]; then
+        _raw_version="$QWAN_VERSION"
+    elif [ -n "$SCRIPT_DIR" ] && [ -f "$SCRIPT_DIR/../../VERSION" ]; then
+        _raw_version="$(tr -d ' \t\r\n' < "$SCRIPT_DIR/../../VERSION")"
+        [ -n "$_raw_version" ] || _raw_version="$DEFAULT_VERSION"
+    else
+        _raw_version="$DEFAULT_VERSION"
+    fi
+    VERSION="${_raw_version#v}"
+    VERSION="${VERSION#V}"
+    [ -n "$VERSION" ] || die "version must not be empty"
+    case "$VERSION" in
+        *[!0-9A-Za-z._+-]*)
+            die "invalid version string '$VERSION'"
+            ;;
+    esac
+    TAG="v$VERSION"
+
+    # Prefix and install directories.
+    PREFIX=""
+    PREFIX_ACTIVE=0
+    if [ -n "$PREFIX_IN" ]; then
+        normalize_dir "$PREFIX_IN"
+        PREFIX="$NORMALIZED_DIR"
+        PREFIX_ACTIVE=1
+    elif [ "$SYSTEM_INSTALL" -eq 1 ]; then
+        PREFIX="/usr/local"
+        PREFIX_ACTIVE=1
+    fi
+
+    if [ "$PREFIX_ACTIVE" -eq 1 ]; then
+        _default_bin="$PREFIX/bin"
+        _default_data="$PREFIX/share/qwan"
+        _default_comp_bash="$PREFIX/share/bash-completion/completions"
+        _default_comp_zsh="$PREFIX/share/zsh/site-functions"
+        _default_comp_fish="$PREFIX/share/fish/vendor_completions.d"
+    else
+        _default_bin="$DEFAULT_BIN_DIR"
+        _default_data="$DEFAULT_DATA_DIR"
+        _xdg_data="${XDG_DATA_HOME:-${HOME:-}/.local/share}"
+        _default_comp_bash="$_xdg_data/bash-completion/completions"
+        _default_comp_zsh="$_xdg_data/zsh/site-functions"
+        _default_comp_fish="${XDG_CONFIG_HOME:-${HOME:-}/.config}/fish/completions"
+    fi
+
+    if [ -n "$BIN_DIR_IN" ]; then
+        normalize_dir "$BIN_DIR_IN"
+    elif [ -n "${QWAN_BIN_DIR:-}" ]; then
+        normalize_dir "$QWAN_BIN_DIR"
+    else
+        normalize_dir "$_default_bin"
+    fi
+    BIN_DIR="$NORMALIZED_DIR"
+
+    if [ -n "$DATA_DIR_IN" ]; then
+        normalize_dir "$DATA_DIR_IN"
+    elif [ -n "${QWAN_DATA_DIR:-}" ]; then
+        normalize_dir "$QWAN_DATA_DIR"
+    else
+        normalize_dir "$_default_data"
+    fi
+    DATA_DIR="$NORMALIZED_DIR"
+    LIBEXEC_DIR="$DATA_DIR/libexec"
+
+    if [ -n "$CONFIG_DIR_IN" ]; then
+        normalize_dir "$CONFIG_DIR_IN"
+    elif [ -n "${QWAN_CONFIG_DIR:-}" ]; then
+        normalize_dir "$QWAN_CONFIG_DIR"
+    else
+        normalize_dir "$DEFAULT_CONFIG_DIR"
+    fi
+    CONFIG_DIR="$NORMALIZED_DIR"
+    MANIFEST="$DATA_DIR/install-manifest"
+
+    normalize_dir "$_default_comp_bash"
+    COMP_BASH_DIR="$NORMALIZED_DIR"
+    normalize_dir "$_default_comp_zsh"
+    COMP_ZSH_DIR="$NORMALIZED_DIR"
+    normalize_dir "$_default_comp_fish"
+    COMP_FISH_DIR="$NORMALIZED_DIR"
+    COMP_BASH_FILE="$COMP_BASH_DIR/qwan"
+    COMP_ZSH_FILE="$COMP_ZSH_DIR/_qwan"
+    COMP_FISH_FILE="$COMP_FISH_DIR/qwan.fish"
+
+    # Release URLs and integrity inputs.
+    if [ -n "$RELEASE_URL_IN" ]; then
+        RELEASE_URL="$RELEASE_URL_IN"
+    elif [ -n "${QWAN_RELEASE_URL:-}" ]; then
+        RELEASE_URL="$QWAN_RELEASE_URL"
+    else
+        RELEASE_URL="${DEFAULT_RELEASE_BASE}/${TAG}"
+    fi
+    while :; do
+        case "$RELEASE_URL" in
+            */) RELEASE_URL="${RELEASE_URL%/}" ;;
+            *) break ;;
+        esac
+    done
+    [ -n "$RELEASE_URL" ] || die "release URL must not be empty"
+
+    if [ -n "$ASSET_NAME_IN" ]; then
+        ASSET_NAME="$ASSET_NAME_IN"
+    elif [ -n "${QWAN_ASSET_NAME:-}" ]; then
+        ASSET_NAME="$QWAN_ASSET_NAME"
+    else
+        ASSET_NAME="qwan-${VERSION}-${ARTIFACT_OS}-${ARCH}.tar.gz"
+    fi
+    [ -n "$ASSET_NAME" ] || die "asset name must not be empty"
+    case "$ASSET_NAME" in
+        */*|..|.) die "asset name must be a plain file name: $ASSET_NAME" ;;
+    esac
+
+    if [ -n "$ARTIFACT_URL_IN" ]; then
+        ARTIFACT_URL="$ARTIFACT_URL_IN"
+    elif [ -n "${QWAN_ARTIFACT_URL:-}" ]; then
+        ARTIFACT_URL="$QWAN_ARTIFACT_URL"
+    else
+        ARTIFACT_URL="${RELEASE_URL}/${ASSET_NAME}"
+    fi
+
+    if [ -n "$CHECKSUMS_URL_IN" ]; then
+        CHECKSUM_URL="$CHECKSUMS_URL_IN"
+    elif [ -n "${QWAN_CHECKSUMS_URL:-}" ]; then
+        CHECKSUM_URL="$QWAN_CHECKSUMS_URL"
+    else
+        CHECKSUM_URL=""
+    fi
+
+    if [ -n "$SHA256_IN" ]; then
+        EXPECTED_SHA="$SHA256_IN"
+    elif [ -n "${QWAN_SHA256:-}" ]; then
+        EXPECTED_SHA="$QWAN_SHA256"
+    else
+        EXPECTED_SHA=""
+    fi
+    if [ -n "$EXPECTED_SHA" ]; then
+        EXPECTED_SHA="$(normalize_sha "$EXPECTED_SHA")" || die_usage "--sha256/QWAN_SHA256 must be a 64-character hex digest"
+    fi
+
+    if [ -z "$EXPECTED_SHA" ] && [ -z "$CHECKSUM_URL" ]; then
+        if [ -z "$ARTIFACT_URL_IN" ] && [ -z "${QWAN_ARTIFACT_URL:-}" ]; then
+            CHECKSUM_URL="${RELEASE_URL}/${DEFAULT_CHECKSUMS_NAME}"
+        else
+            case "$ARTIFACT_URL" in
+                *://*)
+                    _au_no_q="${ARTIFACT_URL%%\?*}"
+                    _au_dir="${_au_no_q%/*}"
+                    CHECKSUM_URL="${_au_dir}/${DEFAULT_CHECKSUMS_NAME}"
+                    ;;
+                *)
+                    _au_no_q="${ARTIFACT_URL%%\?*}"
+                    _au_dir="${_au_no_q%/*}"
+                    if [ "$_au_dir" = "$_au_no_q" ]; then
+                        CHECKSUM_URL="${DEFAULT_CHECKSUMS_NAME}"
+                    else
+                        CHECKSUM_URL="${_au_dir}/${DEFAULT_CHECKSUMS_NAME}"
+                    fi
+                    ;;
+            esac
+        fi
+    fi
+
+    ARCHIVE_NAME="${ARTIFACT_URL%%\?*}"
+    ARCHIVE_NAME="${ARCHIVE_NAME##*/}"
+    [ -n "$ARCHIVE_NAME" ] || ARCHIVE_NAME="$ASSET_NAME"
+
+    if [ -n "$SIGNATURE_URL_IN" ]; then
+        SIGNATURE_URL="$SIGNATURE_URL_IN"
+    elif [ -n "${QWAN_SIGNATURE_URL:-}" ]; then
+        SIGNATURE_URL="$QWAN_SIGNATURE_URL"
+    else
+        SIGNATURE_URL=""
+    fi
+
+    if [ -n "$SIGNATURE_KEY_IN" ]; then
+        SIGNATURE_KEY="$SIGNATURE_KEY_IN"
+    elif [ -n "${QWAN_SIGNATURE_KEY:-}" ]; then
+        SIGNATURE_KEY="$QWAN_SIGNATURE_KEY"
+    else
+        SIGNATURE_KEY=""
+    fi
+    SIGNATURE_HOOK="${QWAN_SIGNATURE_HOOK:-}"
+
+    if [ "$REQUIRE_SIGNATURE" -eq 1 ] && [ -z "$SIGNATURE_URL" ] && [ -z "$SIGNATURE_HOOK" ]; then
+        SIGNATURE_URL="${ARTIFACT_URL}.sig"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Temporary workspace, backup, rollback, and atomic install helpers
+# ---------------------------------------------------------------------------
+
+cleanup_on_exit() {
+    _exit_status=$?
+    trap - EXIT INT TERM HUP
+    if [ "$_exit_status" -ne 0 ] && [ "${ROLLBACK_ACTIVE:-0}" -eq 1 ]; then
+        rollback_install
+    fi
+    if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+        rm -rf -- "$TMP_DIR" 2>/dev/null || true
+    fi
+    exit "$_exit_status"
+}
+
+init_temp() {
+    _tmp_base="${TMPDIR:-/tmp}"
+    TMP_DIR="$(mktemp -d "${_tmp_base%/}/qwan-install.XXXXXX" 2>/dev/null || true)"
+    [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ] || die "failed to create temporary directory under ${_tmp_base%/}"
+    chmod 700 "$TMP_DIR" 2>/dev/null || true
+    BACKUP_DIR="$TMP_DIR/backup"
+    BACKUP_INDEX="$TMP_DIR/backup.index"
+    CREATED_DIRS_FILE="$TMP_DIR/created-dirs"
+    RC_LIST="$TMP_DIR/rc-targets"
+    INSTALLED_MANIFEST_TMP="$TMP_DIR/install-manifest.new"
+    : > "$BACKUP_INDEX"
+    : > "$CREATED_DIRS_FILE"
+    : > "$RC_LIST"
+    trap cleanup_on_exit EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+}
+
+backup_target() {
+    _bt_path="$1"
+    if [ -e "$_bt_path" ] || [ -L "$_bt_path" ]; then
+        BACKUP_COUNT=$((BACKUP_COUNT + 1))
+        mkdir -p "$BACKUP_DIR" || die "failed to create backup directory"
+        cp -Rp "$_bt_path" "$BACKUP_DIR/$BACKUP_COUNT" || die "failed to back up $_bt_path"
+        printf 'old\t%s\t%s\n' "$BACKUP_COUNT" "$_bt_path" >> "$BACKUP_INDEX" || die "failed to record backup"
+        debug "backup $_bt_path -> $BACKUP_DIR/$BACKUP_COUNT"
+    else
+        printf 'new\t0\t%s\n' "$_bt_path" >> "$BACKUP_INDEX" || die "failed to record new path"
+        debug "new path recorded: $_bt_path"
+    fi
+}
+
+ensure_dir() {
+    _ed_input="$1"
+    [ -n "$_ed_input" ] || die "internal error: empty directory path"
+    if [ -d "$_ed_input" ]; then
+        return 0
+    fi
+    if [ -e "$_ed_input" ] && [ ! -d "$_ed_input" ]; then
+        die "path exists and is not a directory: $_ed_input"
+    fi
+    _ed_cur="$_ed_input"
+    _ed_missing=""
+    while [ ! -d "$_ed_cur" ]; do
+        _ed_missing="$_ed_cur${_ed_missing:+$NL}$_ed_missing"
+        _ed_parent="${_ed_cur%/*}"
+        if [ -z "$_ed_parent" ]; then
+            _ed_parent="/"
+        fi
+        if [ "$_ed_parent" = "$_ed_cur" ]; then
+            break
+        fi
+        _ed_cur="$_ed_parent"
+    done
+    printf '%s\n' "$_ed_missing" > "$TMP_DIR/ensure-dirs.list" || die "failed to prepare directory list"
+    while IFS= read -r _ed_line; do
+        [ -n "$_ed_line" ] || continue
+        if [ ! -d "$_ed_line" ]; then
+            mkdir "$_ed_line" 2>/dev/null || die "failed to create directory: $_ed_line (check permissions; the installer never runs sudo)"
+            printf '%s\n' "$_ed_line" >> "$CREATED_DIRS_FILE" || true
+            debug "created directory $_ed_line"
+        fi
+    done < "$TMP_DIR/ensure-dirs.list"
+}
+
+rollback_install() {
+    printf '%s%s%s Rolling back incomplete installation...\n' "$C_WARNING" "$G_WARN" "$C_RESET" >&2
+    ROLLBACK_ACTIVE=0
+
+    if [ -f "$BACKUP_INDEX" ]; then
+        awk '{ lines[NR] = $0 } END { for (i = NR; i >= 1; i--) print lines[i] }' "$BACKUP_INDEX" > "$TMP_DIR/rollback.index" 2>/dev/null || : > "$TMP_DIR/rollback.index"
+        while IFS="$TAB" read -r _rb_kind _rb_a _rb_b; do
+            [ -n "${_rb_kind:-}" ] || continue
+            case "$_rb_kind" in
+                old)
+                    rm -rf -- "$_rb_b" 2>/dev/null || true
+                    if [ -e "$BACKUP_DIR/$_rb_a" ] || [ -L "$BACKUP_DIR/$_rb_a" ]; then
+                        _rb_parent="${_rb_b%/*}"
+                        [ -n "$_rb_parent" ] && [ "$_rb_parent" != "$_rb_b" ] && mkdir -p "$_rb_parent" 2>/dev/null || true
+                        cp -Rp "$BACKUP_DIR/$_rb_a" "$_rb_b" 2>/dev/null || warn "could not restore $_rb_b"
+                    fi
+                    ;;
+                new)
+                    rm -rf -- "$_rb_b" 2>/dev/null || true
+                    ;;
+            esac
+        done < "$TMP_DIR/rollback.index"
+    fi
+
+    if [ -f "$CREATED_DIRS_FILE" ]; then
+        awk '{ lines[NR] = $0 } END { for (i = NR; i >= 1; i--) print lines[i] }' "$CREATED_DIRS_FILE" > "$TMP_DIR/created.reverse" 2>/dev/null || : > "$TMP_DIR/created.reverse"
+        while IFS= read -r _cd_dir; do
+            [ -n "$_cd_dir" ] || continue
+            rmdir "$_cd_dir" 2>/dev/null || true
+        done < "$TMP_DIR/created.reverse"
+    fi
+}
+
+atomic_install_file() {
+    # atomic_install_file SRC DEST MODE
+    _aif_src="$1"
+    _aif_dest="$2"
+    _aif_mode="${3:-0644}"
+    _aif_parent="${_aif_dest%/*}"
+    [ -n "$_aif_parent" ] || _aif_parent="/"
+    ensure_dir "$_aif_parent"
+    backup_target "$_aif_dest"
+    _aif_tmp="$_aif_parent/.qwan-install.$$.tmp"
+    rm -f -- "$_aif_tmp" 2>/dev/null || true
+    cp "$_aif_src" "$_aif_tmp" || { rm -f -- "$_aif_tmp" 2>/dev/null || true; die "failed to stage file at $_aif_dest"; }
+    chmod "$_aif_mode" "$_aif_tmp" 2>/dev/null || { rm -f -- "$_aif_tmp" 2>/dev/null || true; die "failed to set mode $_aif_mode on $_aif_dest"; }
+    mv -f -- "$_aif_tmp" "$_aif_dest" || { rm -f -- "$_aif_tmp" 2>/dev/null || true; die "failed to atomically install $_aif_dest"; }
+    verbose "installed file $_aif_dest"
+}
+
+atomic_install_tree() {
+    # atomic_install_tree SRC DEST
+    _ait_src="$1"
+    _ait_dest="$2"
+    _ait_parent="${_ait_dest%/*}"
+    [ -n "$_ait_parent" ] || _ait_parent="/"
+    ensure_dir "$_ait_parent"
+    backup_target "$_ait_dest"
+    _ait_tmp="$_ait_parent/.qwan-tree.$$.tmp"
+    rm -rf -- "$_ait_tmp" 2>/dev/null || true
+    cp -R "$_ait_src" "$_ait_tmp" || { rm -rf -- "$_ait_tmp" 2>/dev/null || true; die "failed to stage directory payload $_ait_dest"; }
+    rm -rf -- "$_ait_dest" 2>/dev/null || true
+    mv -- "$_ait_tmp" "$_ait_dest" || { rm -rf -- "$_ait_tmp" 2>/dev/null || true; die "failed to install directory payload $_ait_dest"; }
+    verbose "installed payload tree $_ait_dest"
+}
+
+# __QWAN_APPEND_3__
