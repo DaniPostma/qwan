@@ -1,58 +1,147 @@
-# A36 (Packaging) Report
+# A36 Report — Searchable Settings Browser (Run 3)
 
-Packaging for the `qwan` Python/Textual CLI product. All writes are confined
-to `packaging/` and this report. No compile, build, run, test, check, lint, or
-git commands were performed; verification was inspection-only.
+Owner: A36. Writes were confined to `cli/src/studio/settings/ui/` and this
+report. The historical `cli/src/studio/settings/ui.py` file was left untouched
+and is loaded lazily for Run 2 compatibility.
 
-## Shipped files
+**Verification:** No build, compile, run, test, check, lint, or git command was
+executed. Verification was limited to static inspection of the written files
+and the surrounding Studio integration points.
+
+## Files shipped
 
 | File | Purpose |
 |---|---|
-| `packaging/Formula/qwan.rb` | Homebrew formula: git tag `v2.0.0`, Python 3.12 virtualenv, Textual/Rich resource closure with PyPI SHA-256s, completions (bash/zsh/fish) and man page install, version/help test hook |
-| `packaging/aur/PKGBUILD` | AUR `qwan` package: tag tarball source, wheel build/install, runtime deps `python-textual`/`python-rich`, installs man page and completions, docs |
-| `packaging/aur/.SRCINFO` | Matching AUR metadata for `qwan` 2.0.0-1 (`any`) |
-| `packaging/Dockerfile` | Multi-stage Docker build: `python:3.12-slim-bookworm` builder produces wheel + dependency wheelhouse; runtime stage installs offline as non-root `qwan` user, copies man/completions, entrypoint `qwan` |
-| `packaging/nix/flake.nix` | Flake outputs for packages/apps/devShell across Linux/macOS (x86_64/aarch64); expects flake source at repo root and delegates to `packaging/nix/package.nix` |
-| `packaging/nix/package.nix` | `buildPythonApplication` derivation with pyproject build, Textual/Rich deps, `pythonImportsCheck = [ "qwan_cli" ]`, `installShellFiles` man + completions |
-| `packaging/debian/control` | Debian source/binary `qwan` metadata: debhelper 13, pybuild pyproject plugin, Python Textual/Rich Depends, `Architecture: all` |
-| `packaging/debian/rules` | `dh` + pybuild rules; installs man page and bash/zsh/fish completions into `debian/tmp`; skips upstream pytest suite (run in CI) |
-| `packaging/debian/qwan.install` | Maps `usr/bin/qwan`, `qwan_cli`, dist-info, man page, and completion assets into the `.deb` |
-| `packaging/debian/changelog` | `qwan (2.0.0-1) unstable` entry dated 2026-12-26 |
-| `packaging/debian/copyright` | DEP-5 copyright with MIT license text |
-| `packaging/debian/source/format` | `3.0 (quilt)` |
-| `packaging/rpm/qwan.spec` | `noarch` RPM spec using `pyproject-rpm-macros`, tag source, Textual/Rich Requires, man + completions install, changelog |
-| `packaging/completions/qwan.bash` | Bash completion covering top-level commands, inspect/config/models subcommands, common flags |
-| `packaging/completions/qwan.zsh` | Zsh `_qwan` completion with command/subcommand/option handling |
-| `packaging/completions/qwan.fish` | Fish completion with commands, subcommands, and options |
-| `packaging/man/qwan.1` | `qwan` 2.0.0 manual page (commands, global options, files, exit status, examples) |
-| `packaging/README.md` | Per-format build/release procedures, artifact names, checksum requirements, shared asset install paths, and release gate checklist |
+| `cli/src/studio/settings/ui/knobs.py` | Schema-driven knob catalogue. Loads `schema/qwan.schema.json` (JSON Schema 2020-12, 37 sections / 185 groups / 1110 leaves at the time of writing), tolerates evolving nested properties, resolves local `$ref`/`allOf`/`oneOf`/`anyOf`, flattens to dotted keys, and models `KnobField`, `KnobGroup`, `KnobSection`, `KnobPreset`, `KnobProfile`, `KnobCatalog`. Includes coercion/validation (toggle, select, integer, number, text, array, JSON), bounds/enum/pattern/length/item checks, hints, choices, Studio preference schema adapter (`catalog_from_studio_schema`), catalogue merge and built-in fallback. |
+| `cli/src/studio/settings/ui/search.py` | Search index with precomputed lowercase haystacks over key/label/section/group/tags/choices/description, substring/AND-token relevance ranking, fuzzy subsequence fallback kept below substring hits, cached results, injectable debouncer/schedulers (`Debouncer`, `ThreadingScheduler`, `ManualScheduler`). |
+| `cli/src/studio/settings/ui/controller.py` | Textual-independent `SettingsBrowserController`: pending vs saved overrides, invalid raw-value tracking, dirty/changed/diff views, validation diagnostics, reset/revert/discard/save, profile switch/preset apply, JSON export/import, favorites/recent, debounced search/filter state, subsystem impact and live `PreviewState`. Also `KnobView`, `ChangeRecord`, `PreviewState`, outcome/result records and flatten/nest helpers. |
+| `cli/src/studio/settings/ui/render.py` | Plain and Rich-markup renderers for status, filters, result lists, knob help/detail, diffs, validation errors, live preview/subsystem impacts and complete browser views. Rich is optional; plain rendering is stdlib-only. |
+| `cli/src/studio/settings/ui/widgets.py` | Optional Textual UI: `SettingsBrowserWorkspace`, embeddable `SettingsView`/`StudioView`, `SettingsScreen`, standalone `SettingsApp`, import/export `JsonTransferDialog`, `SETTINGS_CSS`, `TEXTUAL_AVAILABLE`, and factory aliases. Includes debounced search input, section/group/tag sidebars, favorites/recent/dirty/invalid filters, paged result list, schema-driven per-knob controls, profile/preset switch selectors, live detail/diagnostics/diff/preview panes, save/discard/reset/revert/favorite actions and keyboard bindings. |
+| `cli/src/studio/settings/ui/legacy.py` | Lazy loader for the untouched `studio/settings/ui.py`, imported as `studio.settings._legacy_ui` with `__package__ = "studio.settings"` so legacy relative imports keep working. Maps legacy UI symbol names on demand. |
+| `cli/src/studio/settings/ui/__init__.py` | Public package API combining the pure model/search/controller/render layers and the optional Textual UI; re-exports browser aliases, factories, CSS/availability flags, and lazily resolves Run 2 legacy names. |
 
-## Contracts inherited / assumed
+## Public APIs
 
-- Version `2.0.0` from root `VERSION`; release tag `v2.0.0`.
-- Python 3.11+; source root `cli/src/`; package `qwan_cli`; entry point
-  `qwan = qwan_cli.main:main`.
-- Runtime stack Textual + Rich, no hosted model/AI or external inference
-  dependencies.
-- Canonical repository URL taken from local git remote:
-  `https://github.com/DaniPostma/qwan`.
-- License metadata set to MIT because no root `LICENSE` was present.
+### Pure model, validation and persistence (no Textual/Rich required)
 
-## Open items / notes for integrator
+- Catalogue: `load_qwan_schema`, `catalog_from_json_schema`, `load_catalog`,
+  `catalog_from_studio_schema`, `merge_catalogs`, `fallback_catalog`,
+  `default_schema_path`, `resolve_schema_path`, plus `KnobCatalog`,
+  `KnobField`, `KnobKind`, `KnobSection`, `KnobGroup`, `KnobPreset`,
+  `KnobProfile`.
+- Validation: `KnobField.coerce`, `KnobField.validate`,
+  `KnobField.hint_text`, `KnobField.choices`, `KnobField.input_text`,
+  `KnobSchemaError`, `KnobValidationError`.
+- Search/debounce: `SearchIndex`, `SearchResult`, `Debouncer`,
+  `ThreadingScheduler`, `ManualScheduler`, `TimerHandle`.
+- Controller: `SettingsBrowserController` exposes pending/saved values,
+  `set_pending`, `reset_knob`/`reset_section`/`reset_all`, `revert_knob`,
+  `discard_changes`, `save`, `reload_from_disk`, `diff_from_defaults`,
+  `diff_from_saved`, `validation_errors`, `validate_all`, `apply_profile`,
+  `switch_profile`, `clear_profile`, `apply_preset`, `document`,
+  `export_json_text`, `export_json`, `import_json_text`, `import_json_file`,
+  `select`, `select_next`, `ensure_selected`, favorites/recent helpers,
+  query/section/group/tag/flag filters and `preview`.
+- Render fallback: `render_browser_plain`, `render_results_plain`,
+  `render_knob_plain`, `render_knob_help_plain`, `render_diff_plain`,
+  `render_errors_plain`, `render_preview_plain`, `render_status_plain`,
+  `render_filters_plain`, Rich-markup variants and
+  `SettingsBrowserRenderer` / `print_browser_rich`.
 
-- Root `pyproject.toml` and `docs/spec/cli-stack.md` had not landed at
-  packaging time. Formula resources were resolved from PyPI for current
-  Textual 8.2.8 / Rich 15.0.0 plus transitive deps; README directs
-  maintainers to rerun `brew update-python-resources` once package metadata
-  and the PEP 517 build backend are final.
-- No root `LICENSE` exists; add a matching MIT LICENSE (or reconcile all
-  packaging license fields) before release.
-- `packaging/aur/PKGBUILD` and `.SRCINFO` use `sha256sums=('SKIP')` because
-  the `v2.0.0` tag archive does not yet exist. README documents the release
-  step to fill the real SHA-256 and regenerate `.SRCINFO`.
-- The Nix flake expects to be copied to the repository root so `src = self`
-  contains the full source tree; README documents this staging step.
-- Debian `rules` skips the upstream test suite because the `[dev]`/pytest
-  environment is not guaranteed in Debian build-deps; run tests in CI.
-- Nothing was built or tested; all platform recipes remain to be validated
-  in release CI/target environments.
+### Textual layer (optional)
+
+- `SettingsView` / `StudioView`: embeddable widget for `create_view(context)`
+  and the Studio optional view loader. Accepts `context`, optional `manager`
+  (path fallback), optional `controller`, `catalog`, schema/settings/prefs
+  paths. Reads `context.workspace` (or `context.state.workspace`) to resolve
+  `.qwan/qwan.json` with root `qwan.json` fallback. Exposes `refresh_data()`.
+- `SettingsScreen`: reusable full-screen wrapper with header/footer and
+  delegated workspace actions.
+- `SettingsApp`: standalone Textual application; accepts a controller or
+  workspace/manager compatibility arguments.
+- `SettingsBrowser` / `SettingsBrowserWorkspace`: lower-level reusable body.
+- `JsonTransferDialog`: modal path-based JSON import/export dialog.
+- Factories: `create_view`, `build_view`, `make_view`,
+  `create_studio_view`; aliases `StudioView`, `studio_view`.
+- When Textual is unavailable, importing the package still succeeds and
+  `TEXTUAL_AVAILABLE` is `False`; widget construction/factory calls raise a
+  clear `RuntimeError` and callers use the plain/Rich renderers instead.
+
+## A34 / A39 / A40 integration contract
+
+- **A34 master schema / settings spec:** the loader consumes
+  `schema/qwan.schema.json` directly; no alternate defaults are invented.
+  Presets (`x-qwan-presets`) and profiles (`x-qwan-profiles`, including
+  `extends`) come from schema annotations. Pending edits are compared with
+  schema defaults; saves write only non-default overrides and preserve unknown
+  keys already present in the file. Validation failures prevent save, diff
+  export and import from applying partial changes. The Run 3
+  `docs/spec/settings.md` canonical `.qwan/qwan.json` path is used for
+  embedded Studio views, with root `qwan.json` fallback; headless defaults can
+  still use `QWAN_SETTINGS_PATH` or the current directory.
+- **A34 Run 2 legacy UI:** `SettingRow`, `KeymapCard`, `ConfigDialog`,
+  `KeymapEditorScreen` and the old `SettingsWorkspace` remain importable
+  through lazy re-export from the untouched `ui.py`. New `SettingsView`,
+  `SettingsScreen`, and `SettingsApp` are the browser implementations. Legacy
+  `manager`, `context`, `embedded`, `target_scope`, and `on_theme_preview`
+  keyword shapes are accepted where relevant.
+- **A39/A30 view loader:** `studio.settings.ui` exports `create_view`,
+  `build_view`, `make_view`, `create_studio_view` plus `StudioView`; factories
+  return a Textual widget suitable for `ViewHost`. `context.notify` receives
+  user-visible messages when present; absent optional context methods are
+  ignored safely. `refresh_data()` refreshes browser state without discarding
+  pending edits. A39 itself remains the README owner; this report records the
+  view-loader contract implemented for the Studio integration.
+- **A40 examples / casts:** the browser can be launched through
+  `SettingsApp` / `SettingsScreen` for interactive captures or rendered
+  headlessly with `render_browser_plain`/`render_browser_rich` and
+  `SettingsBrowserController`. No changes were made outside the owned files.
+
+## UX notes
+
+- **Search:** debounced input (default 60 ms) indexes key, label, section,
+  group, tags, enum choices and description. Multi-token queries use AND
+  matching; fuzzy subsequence matches key/label/tags and never outrank
+  substring hits. Large catalogues are paged in the Textual list (30 results
+  per page) rather than mounting 1000+ rows.
+- **Navigation tree:** Sidebar lists sections with counts, groups for the
+  active section, and tag filters with active markers; selecting a tag toggles
+  it. Favorites, recent, dirty and invalid flag filters are available as
+  buttons with active indicators and a clear-filters action.
+- **Per-knob editor:** Right pane shows label/key, description, example,
+  constraints, tags, default/pending/saved values and validation errors. The
+  control is chosen from schema kind: checkbox for toggles, Select for enums,
+  Input for numeric/text/array/JSON values, with live validation, reset to
+  default, revert to saved, and favorite toggle.
+- **Comparison and preview:** Result rows mark dirty/invalid/changed state;
+  the detail pane updates live diffs from saved/defaults and subsystem impact
+  preview as values are edited. Profile and preset selectors apply values into
+  pending state without writing disk.
+- **Persistence:** Save is atomic JSON write; Discard returns pending to saved;
+  Revert restores the selected saved value; import/export dialogs operate on
+  JSON files and validate before staging. Favorites/recent/preferences persist
+  only when a prefs path is supplied (`QWAN_SETTINGS_UI_STATE` or explicit
+  argument).
+- **Keyboard shortcuts (Textual):** `Ctrl+S` save, `Ctrl+F` focus search,
+  `Ctrl+Z` discard, `Ctrl+R` reset selected knob, `Ctrl+Shift+R` reset all,
+  `F5` revert selected, `Ctrl+T` toggle favorite, `Ctrl+I` import JSON,
+  `Ctrl+E` export JSON, `Ctrl+N` next knob, `Ctrl+P` previous knob, `Esc`
+  close dialog/screen.
+
+## Known limits / verification notes
+
+- No interactive Textual session, Rich output, schema validation pass, JSON
+  write, or Python syntax/import execution was performed under the swarm
+  rules. Textual CSS selectors/widget APIs, `Select` option behavior,
+  `ListView` event attributes, modal callbacks, and the legacy lazy loader
+  should be smoke-tested in a permitted runtime.
+- The browser edits JSON (`qwan.json`); TOML conversion/import remains the
+  responsibility of the older settings manager/CLI bridge. Legacy keymap UI
+  is preserved only through the untouched old module and is not reimplemented
+  in the new browser.
+- Hidden/invalid raw edits are kept for diagnostics and block save/export but
+  are not written; unknown keys in imported JSON are ignored with warnings,
+  while unknown keys already present in the saved file are preserved on save.
+- Versioned schema additions (new kinds, unusual combinators, or deeply nested
+  groups) are handled tolerantly by the loader, but new widget-specific kinds
+  may need renderer/editor extensions during integration.
