@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="description" content="QWAN Studio — a zero-dependency neural graph, compiler, training and qbin v2 inspection workspace." />
+    <title>QWAN Studio</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2357e3c2'/%3E%3Cpath d='M16 7l9 5-9 5-9-5 9-5zm-9 10l9 5 9-5M7 22l9 5 9-5' fill='none' stroke='%2305201a' stroke-width='2' stroke-linejoin='round' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <script>
+      // Apply the persisted / system theme before first paint (no flash).
+      (function () {
+        var theme = null;
+        try {
+          var raw = window.localStorage.getItem('qwan.studio.state.v2');
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && (parsed.theme === 'light' || parsed.theme === 'dark')) {
+              theme = parsed.theme;
+            }
+          }
+        } catch (error) {
+          theme = null;
+        }
+        if (!theme) {
+          try {
+            theme =
+              window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+          } catch (error) {
+            theme = 'dark';
+          }
+        }
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      })();
+    </script>
+    <link rel="stylesheet" href="./src/design/tokens.css" />
+    <link rel="stylesheet" href="./src/design/base.css" />
+    <link rel="stylesheet" href="./src/design/components.css" />
+    <link rel="stylesheet" href="./src/shell/shell.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div class="app-boot" role="status" aria-live="polite">
+        <span class="app-boot__mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m12 3 9 5-9 5-9-5z" />
+            <path d="m3 12 9 5 9-5M3 16l9 5 9-5" />
+          </svg>
+        </span>
+        <p class="app-boot__title">Starting QWAN Studio</p>
+        <p class="app-boot__text">Loading the workspace shell…</p>
+      </div>
+    </div>
+    <noscript>
+      <div
+        style="
+          position: fixed;
+          inset: 0;
+          z-index: 10;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 10px;
+          padding: 24px;
+          background: #080c12;
+          color: #e8eef6;
+          font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+          text-align: center;
+        "
+      >
+        <strong style="font-size: 1.1rem">QWAN Studio requires JavaScript</strong>
+        <span style="max-width: 44ch; color: #9aa9bd; font-size: 0.875rem; line-height: 1.6">
+          Enable JavaScript in your browser and reload this page to open the neural graph, compiler,
+          training and inspection workspace.
+        </span>
+      </div>
+    </noscript>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>
