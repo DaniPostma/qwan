@@ -1066,6 +1066,111 @@ Explicit purge flags:
   rediscovered by the new installation. No hidden backup of removed payload
   remains outside private temp cleanup.
 
+---
+
+## 10. Permissions, safety, and dry-run requirements
+
+### 10.1 Privilege and path safety
+
+- Default user install MUST succeed without root and MUST NOT invoke `sudo`,
+  `su`, `doas`, `pkexec`, or request credentials. If effective UID is `0`,
+  the installer requires an explicit system intent (`--prefix /usr/local` or
+  `--prefix /usr` or `--system`) and refuses an ambiguous root invocation
+  into `/root/.local` or `/`. Containers running as root may pass
+  `--prefix /usr/local` (or an explicit container prefix) plus
+  `--no-modify-path` as needed.
+- Prefix and managed directory validation rejects `/`, an empty path, `$HOME`
+  itself, a path whose managed `bin`/`lib`/`share`/config/data/state/cache
+  component would collide with a non-directory, and explicit paths containing
+  NUL/newlines. Existing symlink components may be resolved for user XDG
+  directories only after verifying the final root is stable; managed
+  `$LIB_DIR` itself MUST NOT be a symlink at install start (a symlink there
+  could redirect transaction writes). `current` is the only managed symlink
+  allowed at that level.
+- Never write through an untrusted world-writable parent in a way that allows
+  symlink races: create staging with `mktemp -d`, use `mkdir -p` with explicit
+  mode checks, use atomic temp+rename for file writes and symlink swaps, and
+  re-check ownership/mode before activation. Refuse to use an existing
+  world-writable install root owned by another user.
+- Write check before mutation: verify target directories/files are writable
+  by the current user (or fail `6` naming the path). Preflight free space
+  requirement (artifact size + unpacked payload size with a safety margin)
+  using available mechanism; if unavailable, continue and let extraction
+  fail safely. Do not perform destructive cleanup to make space.
+- File modes: installed directories `0755`, regular files `0644`, executable
+  launchers and executables `0755`, private temp/staging/staging backups
+  `0700`/`0600`, user config/state/cache dirs `0700` when created, user data
+  dir `0755`. Strip setuid/setgid/sticky and group/other write bits from
+  extracted payload files regardless of archive metadata. Installed files
+  are owned by the invoking user. For system installs, do not `chown` to
+  another user unless explicitly run by a package manager; preserve current
+  ownership.
+
+### 10.2 Archive and content safety
+
+- Extract only into private staging after listing archive members. Reject:
+  absolute paths, `..` path components, empty names, names with NUL/newline,
+  symlinks/hardlinks/device nodes/FIFOs, duplicate entries, directory entries
+  with unsafe modes, and paths escaping the top-level directory prefix.
+- Enforce limits: maximum entry count (e.g. 20,000), maximum individual file
+  size (512 MiB), maximum total uncompressed size declared in manifest and
+  observed (e.g. 2 GiB) unless overridden by a verified manifest; reject
+  oversized archives and compression bombs with exit `8` before exhausting
+  disk. Streaming tar extraction MUST check each member before writing.
+- Never execute scripts, post-install hooks, package manager commands, or
+  binaries from the archive except the verified launcher probe from the
+  staged `bin/qwan-studio` after full digest/manifest validation. That probe
+  runs with a clean environment (`PATH` restricted, no inherited
+  `PYTHONPATH`/`PYTHONHOME`, stdin `/dev/null`, no network requirement) and
+  only `--version`/`--help`.
+- Environment hardening for shell commands: quote all variables with
+  positional parameter expansion/printf, never `eval` downloaded content,
+  never use unquoted globbing for removal, set `IFS` carefully in loops over
+  paths that may contain spaces/globs, handle paths with spaces and leading
+  `-` (use `--` for commands that support it), and never rely on `local` in
+  POSIX `sh`.
+- Downloaded content is untrusted input: checksum and signature validation
+  happen before trust; error output escapes control characters and never
+  prints secrets or full credential-bearing URLs.
+
+### 10.3 Dry-run contract
+
+`--dry-run` MUST:
+
+- perform argument validation, platform detection, existing-install
+  inspection (read-only), manifest reading, and default path resolution;
+- print a human plan (and JSON when `--json` is supported) containing:
+  installer version, action (`install`, `upgrade`, `rollback`, `uninstall`),
+  platform/arch, target version or version selector, release/artifact source,
+  expected checksum/signature source, existing version, each destination
+  directory, files/launchers/completions/manifest to write, rc files and
+  blocks that would be updated, and whether PATH changes are skipped;
+- not create directories, locks, temp files outside ordinary process
+  behavior, manifests, rc edits, network connections, or downloads. It MUST
+  return `0` for a syntactically/semantically valid plan even if a remote
+  asset cannot be reached; it MUST return `2` for invalid flags/conflicts and
+  `14` for an unsupported platform;
+- be safe for uninstall, upgrade, and rollback as well as fresh install; for
+  rollback it validates that a previous version and valid local files exist
+  without mutating state; for uninstall it reports paths to remove and
+  preserved dirs without confirming or deleting.
+
+### 10.4 Logging and output
+
+- Human output stages go to stderr when stdout may carry machine output
+  (`--json`), and normal human install/update output may use stdout; errors
+  and warnings go to stderr. `--quiet` suppresses non-error progress but not
+  final result on success unless documented. `--debug` adds trace lines but
+  never prints environment dumps that could contain secrets.
+- Messages name the exact failed step and path, suggest remediation, and use
+  the exit codes in Section 3.4. Never claim success if verification or
+  activation did not commit; never echo "installed" before the manifest
+  commit and launcher probe succeed.
+- Locale-independent output: timestamps UTC ISO-8601, sizes in bytes plus
+  human suffix only in human text, booleans `true`/`false` in JSON, paths
+  verbatim (escaped for JSON), stable sorting by path.
+
+
 
 
 
