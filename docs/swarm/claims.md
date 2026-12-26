@@ -208,3 +208,23 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
   integration contract without modifying that file.
 - No agent compiles, builds, runs, tests, checks, or lints during this pass;
   verification is by inspection only.
+
+## Run 4 — Modal / Overlay System
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A16 | Modal / Overlay System | `cli/src/studio/shell/modals/`, `docs/swarm/A16-report.md` | claimed — implementing modal stack, overlay manager, focus trap, escape semantics, confirm/prompt dialogs, wizard shell, sheet/drawer patterns, best-effort backdrop, keyboard/mouse, empty/loading/error states, inline help, plain/16-color fallback |
+
+### Run 4 A16 conventions
+
+- `cli/src/studio/shell/modals/` is self-contained: standard library only at
+  import time; Rich/Textual remain lazy optional layers. It may import the
+  existing Run 3 shell models/theme/glyph modules read-only but MUST NOT edit
+  them.
+- Existing Run 3 `cli/src/studio/shell/modals.py` remains owned by its Run 3
+  agent; the package preserves its public API (`ModalSpec`, `ModalState`,
+  `ModalButton`, `ModalOutcome`, `ModalManager`, `confirm_spec`, `input_spec`,
+  `help_spec`, `notifications_spec`, `onboarding_spec`, `error_spec`) so
+  existing callers continue to work without edits.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass;
+  verification is by inspection only.
