@@ -1121,6 +1121,152 @@ for structural widgets. The gallery is the canonical visual gate artifact and
 must not require network, Textual, or a live project to render. Missing
 widget IDs or states are gate failures (see Section 13).
 
+---
+
+## 6. Motion specification
+
+### 6.1 Motion principles
+
+- **Feedback, not decoration.** Motion explains where a surface came from,
+  what changed, or that work is live. Nothing moves to look impressive.
+- **Interruptible and non-blocking.** Input is processed immediately during
+  every transition. `Esc`/`Enter` during an animation takes effect on the
+  current frame and reverses from the current state — no waiting for an
+  in-flight animation to finish, no queued key delay.
+- **60 fps budget, 33 ms text floor.** Studio's animation/repaint scheduler
+  targets 60 Hz (16.7 ms frame budget) for visual transitions and focus/drag
+  feedback when the terminal and multiplexer keep up. Streaming text, logs,
+  and progress coalesce to a 33 ms (30 Hz) floor to bound terminal writes and
+  avoid flicker. Progress percentage refreshes at 10 Hz. Idle Studio repaints
+  only on events; no continuous background animation keeps the app awake.
+- **Degrade, don't stutter.** If more than two frames miss the budget, the
+  animator drops to the next simpler step (skip intermediate frames, then
+  collapse to instant) for that transition; it never runs a visibly low-fps
+  tween. On terminals known to be slow/serial (`TERM=dumb`, CI, SSH heuristic
+  opt-in), motion is disabled by default.
+- **One thing at a time.** At most two animated regions are in flight
+  (e.g. modal + toast); at most one looping indeterminate indicator per pane.
+  No parallax, bounce, spring/overshoot, typewriter, random sparkle, or
+  full-screen flashing. No animation may obscure text or move the focused
+  control under the pointer.
+- **Content outranks motion.** Loading text, errors, and cached content remain
+  readable during any transition; opacity/dim is never applied to body text.
+  State changes (error, success, stale) are immediate and never animated in.
+
+### 6.2 Duration and easing tokens
+
+| Token | ms | Easing | Use |
+|---|---|---|---|
+| `motion.instant` | 0 (60 ms nominal, collapsed under reduced motion) | none | Focus ring/marker, text change, state color, error/success |
+| `motion.fast` | 120 | ease-out | Hover fill (optional), tab underline, tree expand/collapse, chip toggle |
+| `motion.base` | 180 | ease-in-out | Sidebar/context/rail slide-resize, drawer reveal |
+| `motion.modal_in` | 160 | ease-out (`cubic-bezier(0.16,1,0.3,1)`) | Modal/palette scrim fade + 2-cell upward settle |
+| `motion.modal_out` | 100 | ease-in (`cubic-bezier(0.5,0,0.75,0)`) | Modal close; Esc reverses from current frame |
+| `motion.palette_in` | 120 | ease-out | Palette open (settle 1 row, scrim) |
+| `motion.palette_out` | 60 | ease-in | Palette close |
+| `motion.toast_in` | 160 | ease-out | Slide 4 cells from right + fade |
+| `motion.toast_out` | 160 | ease-in | Fade/slide out |
+| `motion.spinner_frame` | 100 | stepped | Spinner frame cadence (~10 fps) |
+| `motion.signal_loop` | 1200 | sinusoidal ease-in-out | Running signal dot/edge, max 3 loops then stop; static under reduced motion |
+| `motion.skeleton_sheen` | 900 | linear | Optional single-highlight skeleton sheen, max 2 loops only truecolor non-reduced |
+| `motion.toast_dwell_info` | 4000 | — | Info/success dwell (content timing, not motion) |
+| `motion.toast_dwell_warning` | 6000 | — | Warning dwell |
+| `motion.toast_dwell_error` | ∞ | — | Errors persist until dismissed |
+
+Easing implementation uses precomputed lookup tables for the cubic-bezier
+curves sampled at ≤60 Hz; no spring, elastic, or overshoot curves. Reduced
+motion maps every duration token to **0 ms** and collapses all transforms to
+the final state in one frame; dwell timers are content and still apply.
+
+### 6.3 Frame budget (60 fps)
+
+Per active frame, measured on the reference terminal profile (80×24 and
+120×36, truecolor, Textual driver):
+
+| Phase | Budget | Rule |
+|---|---|---|
+| Input/event handling | ≤2 ms | Priority queue; input events handled before paint |
+| State/data diff | ≤2 ms | Only changed widgets re-render; memoize static rows |
+| Layout | ≤2 ms | Pure integer cell math, no string measurement outside cached cells |
+| Draw/paint | ≤6 ms | Dirty-region updates where supported; avoid full-frame re-render |
+| Terminal encode/write | ≤4 ms | Coalesce cell runs; cap bytes per frame (~32 KiB soft budget at 120×36) |
+| Headroom | ≥0.7 ms (16.7 total) | Scheduler logs overruns in debug log, never user UI |
+
+Rules: a 60 Hz animation loop is active only while an animation/progress is
+running; after completion the scheduler goes idle. Drag-resize re-layout is
+throttled to ≤30 fps during pointer movement and commits full layout on
+release (input remains responsive). If terminal write backpressure occurs,
+drop intermediate visual frames (never input events) and show the newest
+state. Full-frame redraws are reserved for resize, theme switch, `Ctrl-L`, or
+recovery; theme switch itself paints once with no transition.
+
+### 6.4 Transition specification
+
+| Surface | Enter | Exit | Notes |
+|---|---|---|---|
+| Modal / confirm / input | 160 ms fade scrim + 2-cell upward settle, ease-out | 100 ms ease-in; Esc instant reverse | No scale; background dimmed only; focus not shown until settled? Focus ring visible from first frame. |
+| Command palette | 120 ms ease-out, 1-row settle | 60 ms ease-in | Hover selection instant, no settle animation; Esc instant. |
+| Help / notifications | Same as modal; mobile/narrow full-bleed instant | 100 ms | Tabs switch instant or 120 ms underline only. |
+| Sidebar expand/collapse | 180 ms ease-in-out width slide; labels clipped, rail icons remain | same | Content reflows once at end for layout stability; no text reflow animation. |
+| Context panel / drawer | 180 ms slide over main; scrim 120 ms if overlay | 120 ms | Never resizes main during overlay reveal (avoids reflow thrash). |
+| Toast | 160 ms slide 4 cells from right + fade | 160 ms; info/success auto-dismiss; error sticky | Newest on top; max 4; stack shifts 120 ms or instant in compact. |
+| Tree expand/collapse | 120 ms height clip | 120 ms | ASCII/reduced motion instant. |
+| Tab switch | Content instant; optional 120 ms underline slide | n/a | Content never slides horizontally (labels don't jump under pointer). |
+| Focus change | Instant (0 ms after optional 60 ms nominal) | n/a | Ring/underline appears on key/click immediately; no animated focus trails. |
+| Hover | 120 ms background ease-out optional in truecolor | 60 ms | Instant in 16-color/ASCII/reduced motion. |
+| Progress fill | 100 ms linear per ≤10% change; only when value changed | n/a | Indeterminate uses spinner, not fake increasing progress. |
+| Streaming text | Appended as data arrives; coalesce ≤33 ms | n/a | Cursor `▌` static in reduced motion/ASCII; no typewriter effect. |
+| Theme switch | Instant full repaint, focus/scroll/selection preserved | n/a | No fade between themes. |
+| Onboarding step | 160 ms horizontal/vertical 2-cell settle on Next, Back reverses | n/a | Input not blocked; steps remain keyboard-focusable from first frame. |
+
+### 6.5 Loading, skeleton, and shimmer policy
+
+- **Data-first**: keep previous content visible during refresh; show an inline
+  spinner + `Refreshing…`/`Loading…` after 150 ms. Never blank the pane on
+  refresh.
+- **Skeleton**: only for first load when the final layout shape is known
+  (table rows, cards, hero tiles). Skeletons are static dim block glyphs
+  (`░`/ASCII `.` or spaces on `surface.inset`) matching final row heights;
+  never a moving fake chart. A skeleton may show a single subtle highlight
+  sheen only on truecolor, non-reduced-motion, non-screen-reader runs, after
+  150 ms of wait, moving once across the block for at most 2 loops (900 ms per
+  loop), then becoming static. No shimmer in tables/logs, ASCII, 16-color,
+  reduced motion, or when real content is partially available.
+- **Spinner**: braille spinner at ~10 fps Unicode; ASCII `|/-\`, then static
+  `…` under reduced motion; always paired with a verb/object (`Loading
+  tensors…`). Spinner stops when operation ends; replaced by error/success.
+- **Skeleton accessibility**: announces `Loading <thing>` via accessible label
+  and status; never announces every shimmer frame.
+- **Progress**: determinate bars show numeric `%`/counts; indeterminate shows
+  spinner, not a fake bar. Reduced motion updates progress on stage change or
+  at most every 2 s and any numeric text still updates at ≤1 Hz.
+- **Long-running**: after 5 s show elapsed/current stage; after 30 s show
+  "Still working" + cancel + logs hint; never silently hang.
+
+### 6.6 Reduced motion
+
+Resolution (any true → reduced): explicit `--no-motion`/`--reduced-motion`,
+config `ui.motion=false` / `ui.reduced_motion=true`, env
+`QWAN_NO_MOTION=1`/`QWAN_REDUCED_MOTION=1`/`QWAN_REDUCE_MOTION=1`, `TERM=dumb`,
+`CI` (unless overridden), screen-reader mode, or OS accessibility hint passed
+by launcher. Under reduced motion: every transition duration is 0; no slide,
+fade, pulse, shimmer, typewriter, or animated focus; spinners become static
+`…`; progress updates on stage change/2 s; live network edges are static
+(with a `live` label and last-updated timestamp); cursor blink stops; toast
+dwell still applies and errors remain sticky. Toggling reduced motion takes
+effect immediately with no restart and no replay of missed animations.
+
+### 6.7 Motion accessibility and verification
+
+- Never flash more than 3 times/second anywhere; no full-screen strobe.
+- Motion never conveys the only signal for state (a `running` word and static
+  glyph must remain if animations are frozen).
+- A49/A50 verify by static review: every declared animation references a
+  duration/easing token; no ad-hoc sleeps; reduced-motion paths map to 0 ms;
+  frame budget instrumentation exists in debug mode; no infinite loops except
+  the bounded signal (max 3) and active spinner (stops on completion).
+
+
 
 
 
