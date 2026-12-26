@@ -1,5 +1,5 @@
 {
-  description = "QWAN - self-contained neural retrieval and inference CLI";
+  description = "QWAN - local-first neural retrieval engine, qwan CLI, and qwan-studio workbench";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -17,16 +17,7 @@
       forAllSystems = f:
         nixpkgs.lib.genAttrs systems (system: f (import nixpkgs { inherit system; }));
 
-      # The flake is intended to be evaluated with the repository root as its
-      # source (copy this file to the repository root before running Nix).
-      # Keeping package.nix under packaging/nix avoids duplicating the
-      # derivation at the root.
-      packageFile =
-        if builtins.pathExists (self + "/packaging/nix/package.nix")
-        then self + "/packaging/nix/package.nix"
-        else self + "/package.nix";
-
-      mkQwan = pkgs: pkgs.callPackage packageFile { src = self; };
+      mkQwan = pkgs: pkgs.callPackage ./package.nix { };
     in
     {
       packages = forAllSystems (pkgs:
@@ -45,11 +36,15 @@
         {
           default = {
             type = "app";
-            program = "${qwan}/bin/qwan";
+            program = "${qwan}/bin/qwan-studio";
           };
           qwan = {
             type = "app";
             program = "${qwan}/bin/qwan";
+          };
+          qwan-studio = {
+            type = "app";
+            program = "${qwan}/bin/qwan-studio";
           };
         });
 
@@ -59,8 +54,7 @@
         in
         {
           default = pkgs.mkShell {
-            inputsFrom = [ qwan ];
-            packages = [ pkgs.python3 ];
+            packages = [ qwan pkgs.python3 ];
           };
         });
     };

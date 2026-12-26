@@ -1,44 +1,89 @@
+# Prebuilt-artifact Nix package for QWAN.
+#
+# Build and install phases only unpack and copy the release bundle; no
+# compiler or build toolchain is invoked. The hash values below are
+# release-gate pins that must match packaging/checksums/SHA256SUMS before
+# publishing a release (SRI form of the SHA-256 digests).
 { lib
-, python3
-, installShellFiles
-, src
+, stdenv
+, fetchurl
+, autoPatchelfHook ? null
 }:
 
-python3.pkgs.buildPythonApplication rec {
-  pname = "qwan";
+let
   version = "2.0.0";
-  pyproject = true;
 
-  inherit src;
+  artifacts = {
+    x86_64-linux = {
+      url = "https://github.com/DaniPostma/qwan/releases/download/v${version}/qwan-${version}-linux-x86_64.tar.gz";
+      hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    };
+    aarch64-linux = {
+      url = "https://github.com/DaniPostma/qwan/releases/download/v${version}/qwan-${version}-linux-aarch64.tar.gz";
+      hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    };
+    x86_64-darwin = {
+      url = "https://github.com/DaniPostma/qwan/releases/download/v${version}/qwan-${version}-darwin-x86_64.tar.gz";
+      hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    };
+    aarch64-darwin = {
+      url = "https://github.com/DaniPostma/qwan/releases/download/v${version}/qwan-${version}-darwin-aarch64.tar.gz";
+      hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    };
+  };
 
-  nativeBuildInputs = [
-    python3.pkgs.hatchling
-    python3.pkgs.setuptools
-    python3.pkgs.wheel
-    installShellFiles
+  system = stdenv.hostPlatform.system;
+
+  artifact = artifacts.${system} or (throw
+    "qwan ${version} has no prebuilt artifact for system ${system}");
+in
+stdenv.mkDerivation {
+  pname = "qwan";
+  inherit version;
+
+  src = fetchurl {
+    inherit (artifact) url hash;
+  };
+
+  nativeBuildInputs = lib.optionals (stdenv.isLinux && autoPatchelfHook != null) [
+    autoPatchelfHook
   ];
 
-  dependencies = with python3.pkgs; [
-    rich
-    textual
+  buildInputs = lib.optionals stdenv.isLinux [
+    stdenv.cc.cc.lib
   ];
 
-  pythonImportsCheck = [ "qwan_cli" ];
+  sourceRoot = ".";
+  dontConfigure = true;
+  dontBuild = true;
+  dontStrip = true;
 
-  postInstall = ''
-    installManPage ${src}/packaging/man/qwan.1
-    installShellCompletion \
-      --cmd qwan \
-      --bash ${src}/packaging/completions/qwan.bash \
-      --zsh ${src}/packaging/completions/qwan.zsh \
-      --fish ${src}/packaging/completions/qwan.fish
+  installPhase = ''
+    runHook preInstall
+
+    install -d "$out/bin" "$out/lib" "$out/share"
+    cp -a bin/. "$out/bin/"
+    chmod 0755 "$out/bin/qwan" "$out/bin/qwan-studio"
+    for helper in qwan-compile qwan-run; do
+      if [ -f "$out/bin/$helper" ]; then
+        chmod 0755 "$out/bin/$helper"
+      fi
+    done
+
+    if [ -d lib/qwan ]; then
+      cp -a lib/qwan "$out/lib/"
+    fi
+
+    cp -a share/. "$out/share/"
+
+    runHook postInstall
   '';
 
   meta = with lib; {
-    description = "Self-contained neural retrieval and inference CLI with a Textual terminal UI";
+    description = "Local-first neural retrieval engine with the qwan CLI and qwan-studio workbench";
     homepage = "https://github.com/DaniPostma/qwan";
     license = licenses.mit;
-    mainProgram = "qwan";
+    mainProgram = "qwan-studio";
     platforms = platforms.unix;
   };
 }
