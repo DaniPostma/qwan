@@ -1,0 +1,8 @@
+# QWAN @VERSION@ release checksums (SHA-256, lowercase hex, two-space separator).
+# Render from the release build manifest by replacing every @...@ token.
+@SHA256_LINUX_X86_64@  qwan-@VERSION@-linux-x86_64.tar.gz
+@SHA256_LINUX_AARCH64@  qwan-@VERSION@-linux-aarch64.tar.gz
+@SHA256_DARWIN_X86_64@  qwan-@VERSION@-darwin-x86_64.tar.gz
+@SHA256_DARWIN_AARCH64@  qwan-@VERSION@-darwin-aarch64.tar.gz
+@SHA256_WHEEL@  qwan_cli-@VERSION@-py3-none-any.whl
+@SHA256_SDIST@  qwan_cli-@VERSION@.tar.gz

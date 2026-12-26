@@ -1,0 +1,113 @@
+{
+  "schema": "qwan-release-manifest/v1",
+  "version": "@VERSION@",
+  "tag": "v@VERSION@",
+  "repository": "https://github.com/DaniPostma/qwan",
+  "release_base_url": "https://github.com/DaniPostma/qwan/releases/download/v@VERSION@",
+  "license": "MIT",
+  "python_min": "3.10",
+  "primary_command": "qwan-studio",
+  "commands": [
+    "qwan-studio",
+    "qwan"
+  ],
+  "optional_commands": [
+    "qwan-compile",
+    "qwan-run"
+  ],
+  "runtime": {
+    "bundle_layout": "flat",
+    "required_paths": [
+      "bin/qwan",
+      "bin/qwan-studio",
+      "share/man/man1/qwan.1",
+      "share/man/man1/qwan-studio.1",
+      "share/bash-completion/completions/qwan",
+      "share/bash-completion/completions/qwan-studio",
+      "share/zsh/site-functions/_qwan",
+      "share/zsh/site-functions/_qwan-studio",
+      "share/fish/vendor_completions.d/qwan.fish",
+      "share/fish/vendor_completions.d/qwan-studio.fish",
+      "share/applications/qwan-studio.desktop",
+      "share/icons/hicolor/scalable/apps/qwan-studio.svg",
+      "share/metainfo/io.qwan.Studio.metainfo.xml",
+      "lib/qwan"
+    ],
+    "optional_paths": [
+      "bin/qwan-compile",
+      "bin/qwan-run",
+      "share/doc/qwan/README.md",
+      "share/doc/qwan/CHANGELOG.md"
+    ],
+    "payload_dir": "lib/qwan",
+    "python_env": {
+      "interpreter": "python3",
+      "minimum_version": "3.10",
+      "site_packages": "lib/qwan/python",
+      "vendored_ui_dependencies": [
+        "rich>=13.7,<15.0",
+        "textual>=1.0,<4.0"
+      ]
+    },
+    "command_resolution": "bin/qwan resolves lib/qwan relative to its own directory when QWAN_HOME is unset; bin/qwan-studio executes the sibling bin/qwan with the studio subcommand unless the release provides a native Studio executable at bin/qwan-studio."
+  },
+  "artifacts": [
+    {
+      "id": "linux-x86_64",
+      "os": "linux",
+      "arch": "x86_64",
+      "format": "tar.gz",
+      "archive_root": "flat",
+      "filename": "qwan-@VERSION@-linux-x86_64.tar.gz",
+      "url": "https://github.com/DaniPostma/qwan/releases/download/v@VERSION@/qwan-@VERSION@-linux-x86_64.tar.gz",
+      "sha256": "@SHA256_LINUX_X86_64@"
+    },
+    {
+      "id": "linux-aarch64",
+      "os": "linux",
+      "arch": "aarch64",
+      "format": "tar.gz",
+      "archive_root": "flat",
+      "filename": "qwan-@VERSION@-linux-aarch64.tar.gz",
+      "url": "https://github.com/DaniPostma/qwan/releases/download/v@VERSION@/qwan-@VERSION@-linux-aarch64.tar.gz",
+      "sha256": "@SHA256_LINUX_AARCH64@"
+    },
+    {
+      "id": "darwin-x86_64",
+      "os": "darwin",
+      "arch": "x86_64",
+      "format": "tar.gz",
+      "archive_root": "flat",
+      "filename": "qwan-@VERSION@-darwin-x86_64.tar.gz",
+      "url": "https://github.com/DaniPostma/qwan/releases/download/v@VERSION@/qwan-@VERSION@-darwin-x86_64.tar.gz",
+      "sha256": "@SHA256_DARWIN_X86_64@"
+    },
+    {
+      "id": "darwin-aarch64",
+      "os": "darwin",
+      "arch": "aarch64",
+      "format": "tar.gz",
+      "archive_root": "flat",
+      "filename": "qwan-@VERSION@-darwin-aarch64.tar.gz",
+      "url": "https://github.com/DaniPostma/qwan/releases/download/v@VERSION@/qwan-@VERSION@-darwin-aarch64.tar.gz",
+      "sha256": "@SHA256_DARWIN_AARCH64@"
+    }
+  ],
+  "python_distributions": [
+    {
+      "name": "qwan-cli",
+      "filename": "qwan_cli-@VERSION@-py3-none-any.whl",
+      "sha256": "@SHA256_WHEEL@"
+    },
+    {
+      "name": "qwan-cli",
+      "filename": "qwan_cli-@VERSION@.tar.gz",
+      "sha256": "@SHA256_SDIST@"
+    }
+  ],
+  "checksums_file": "SHA256SUMS",
+  "build": {
+    "date": "@BUILD_DATE@",
+    "revision": "@VCS_REV@"
+  }
+}
