@@ -290,7 +290,7 @@ def _cmd_doctor(inv: LifecycleInvocation) -> int:
     if args.watch:
         if args.tui or (
             inv.interactive
-            and not args.json
+            and not (args.json or inv.json_mode)
             and not args.plain
             and args.format != "json"
             and textual_available()
@@ -309,7 +309,7 @@ def _cmd_doctor(inv: LifecycleInvocation) -> int:
                 interactive=inv.interactive,
             )
 
-        json_output = bool(args.json or args.format == "json")
+        json_output = bool(args.json or inv.json_mode or args.format == "json")
 
         # run_watch expects a HealthReport runner; wrap so fixes collected in
         # the same iteration are attached to the JSON snapshot when requested.
@@ -373,7 +373,7 @@ def _cmd_doctor(inv: LifecycleInvocation) -> int:
         else:
             _export(report, args.report, fmt=args.format)
 
-    json_output = bool(args.json or args.format == "json")
+    json_output = bool(args.json or inv.json_mode or args.format == "json")
     if json_output:
         _emit_json(inv.stdout, payload)
     elif args.format == "markdown":
@@ -487,7 +487,7 @@ def _cmd_update(inv: LifecycleInvocation) -> int:
             exit_code=EXIT_FAIL,
         ) from exc
 
-    json_output = bool(args.json)
+    json_output = bool(args.json or inv.json_mode)
     if args.report:
         _export(result, args.report)
     if json_output:
@@ -573,7 +573,7 @@ def _cmd_version(inv: LifecycleInvocation) -> int:
 
 
 def _cmd_version_continue(payload: dict[str, Any], args: argparse.Namespace, inv: LifecycleInvocation) -> int:
-    if args.json:
+    if args.json or inv.json_mode:
         _emit_json(inv.stdout, payload)
     elif not args.quiet:
         if args.short:
@@ -684,7 +684,7 @@ def _cmd_uninstall(inv: LifecycleInvocation) -> int:
 
     if args.report:
         _export(result, args.report)
-    if args.json:
+    if args.json or inv.json_mode:
         _emit_json(inv.stdout, result.to_dict())
     elif not args.quiet:
         _write(inv.stdout, render_uninstall_result(result))
@@ -734,7 +734,7 @@ def _cmd_rollback(inv: LifecycleInvocation) -> int:
     )
     if args.report:
         _export(result, args.report)
-    if args.json:
+    if args.json or inv.json_mode:
         _emit_json(inv.stdout, result.to_dict())
     elif not args.quiet:
         _write(inv.stdout, render_update_result(result))
