@@ -1107,4 +1107,372 @@ atomic_install_tree() {
     verbose "installed payload tree $_ait_dest"
 }
 
-# __QWAN_APPEND_3__
+# ---------------------------------------------------------------------------
+# Download, checksum, and optional signature verification
+# ---------------------------------------------------------------------------
+
+select_downloader() {
+    _sd_choice="${QWAN_DOWNLOADER:-}"
+    if [ -n "$_sd_choice" ]; then
+        case "$_sd_choice" in
+            curl)
+                command -v curl >/dev/null 2>&1 || die "QWAN_DOWNLOADER=curl but curl was not found"
+                DOWNLOADER="curl"
+                ;;
+            wget)
+                command -v wget >/dev/null 2>&1 || die "QWAN_DOWNLOADER=wget but wget was not found"
+                DOWNLOADER="wget"
+                ;;
+            *)
+                die "unsupported QWAN_DOWNLOADER '$_sd_choice' (use curl or wget)"
+                ;;
+        esac
+    elif command -v curl >/dev/null 2>&1; then
+        DOWNLOADER="curl"
+    elif command -v wget >/dev/null 2>&1; then
+        DOWNLOADER="wget"
+    else
+        die "curl or wget is required to download release assets (or pass a local --artifact-url path)"
+    fi
+}
+
+fetch_to() {
+    # fetch_to URL_OR_PATH DEST
+    _ft_src="$1"
+    _ft_dest="$2"
+    debug "fetch $_ft_src -> $_ft_dest"
+    case "$_ft_src" in
+        file://*)
+            _ft_local="${_ft_src#file://}"
+            [ -f "$_ft_local" ] || die "local release file not found: $_ft_local"
+            cp "$_ft_local" "$_ft_dest" || die "failed to copy $_ft_local"
+            ;;
+        http://*|https://*)
+            select_downloader
+            if [ "$DOWNLOADER" = "curl" ]; then
+                curl -fsSL --retry 2 --connect-timeout 15 -o "$_ft_dest" "$_ft_src" || die "download failed: $_ft_src"
+            else
+                wget -q -O "$_ft_dest" "$_ft_src" || die "download failed: $_ft_src"
+            fi
+            ;;
+        /*|./*|../*)
+            [ -f "$_ft_src" ] || die "local release file not found: $_ft_src"
+            cp "$_ft_src" "$_ft_dest" || die "failed to copy $_ft_src"
+            ;;
+        *)
+            if [ -f "$_ft_src" ]; then
+                cp "$_ft_src" "$_ft_dest" || die "failed to copy $_ft_src"
+            else
+                die "unsupported URL or missing file: $_ft_src"
+            fi
+            ;;
+    esac
+    [ -f "$_ft_dest" ] || die "download did not produce a file: $_ft_dest"
+}
+
+detect_sha_tool() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        SHA_TOOL="sha256sum"
+    elif command -v shasum >/dev/null 2>&1; then
+        SHA_TOOL="shasum"
+    elif command -v openssl >/dev/null 2>&1; then
+        SHA_TOOL="openssl"
+    elif command -v sha256 >/dev/null 2>&1; then
+        SHA_TOOL="sha256"
+    else
+        die "no SHA-256 tool found (need sha256sum, shasum, openssl, or sha256)"
+    fi
+}
+
+compute_sha256() {
+    _cs_file="$1"
+    case "$SHA_TOOL" in
+        sha256sum)
+            _cs_out="$(sha256sum "$_cs_file" 2>/dev/null)" || return 1
+            printf '%s\n' "${_cs_out%% *}"
+            ;;
+        shasum)
+            _cs_out="$(shasum -a 256 "$_cs_file" 2>/dev/null)" || return 1
+            printf '%s\n' "${_cs_out%% *}"
+            ;;
+        openssl)
+            _cs_out="$(openssl dgst -sha256 "$_cs_file" 2>/dev/null)" || return 1
+            printf '%s\n' "${_cs_out##* }"
+            ;;
+        sha256)
+            sha256 -q "$_cs_file" 2>/dev/null || return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+resolve_expected_sha() {
+    if [ -n "$EXPECTED_SHA" ]; then
+        verbose "using expected SHA-256 supplied by option/environment"
+        return 0
+    fi
+    [ -n "$CHECKSUM_URL" ] || die_checksum "no checksum source configured; pass --sha256 or --checksum-url"
+    verbose "fetching checksum file: $CHECKSUM_URL"
+    fetch_to "$CHECKSUM_URL" "$TMP_DIR/checksums" || die_checksum "failed to fetch checksum file: $CHECKSUM_URL"
+    _res_sha="$(awk -v target="$ARCHIVE_NAME" '
+        BEGIN { found = 0 }
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            sub(/^[ \t]+/, "", line)
+            if (line == "" || substr(line, 1, 1) == "#") next
+            n = split(line, parts, /[ \t]+/)
+            if (n >= 1 && parts[1] ~ /^[0-9A-Fa-f]+$/) {
+                h = tolower(parts[1])
+                if (length(h) != 64) next
+                if (n == 1) {
+                    print h
+                    found = 1
+                    exit 0
+                }
+                f = parts[2]
+                sub(/^\*/, "", f)
+                sub(/^\.\//, "", f)
+                if (f == target) {
+                    print h
+                    found = 1
+                    exit 0
+                }
+            } else if (index(line, target) > 0) {
+                if (match(line, /[0-9A-Fa-f]+/)) {
+                    h = tolower(substr(line, RSTART, RLENGTH))
+                    if (length(h) == 64) {
+                        print h
+                        found = 1
+                        exit 0
+                    }
+                }
+            }
+        }
+        END { if (!found) exit 1 }
+    ' "$TMP_DIR/checksums" 2>/dev/null)" || die_checksum "no SHA-256 entry for $ARCHIVE_NAME found in checksum file"
+    EXPECTED_SHA="$(normalize_sha "$_res_sha")" || die_checksum "checksum file contained an invalid SHA-256 digest"
+}
+
+verify_archive_checksum() {
+    _va_file="$1"
+    detect_sha_tool
+    _va_actual="$(compute_sha256 "$_va_file")" || die_checksum "failed to compute SHA-256 of downloaded archive"
+    _va_actual="$(normalize_sha "$_va_actual")" || die_checksum "computed SHA-256 was invalid"
+    if [ "$_va_actual" != "$EXPECTED_SHA" ]; then
+        die_checksum "SHA-256 mismatch for $ARCHIVE_NAME (expected $EXPECTED_SHA, got $_va_actual)"
+    fi
+    ok "SHA-256 verified: $_va_actual"
+}
+
+verify_archive_signature() {
+    _vs_archive="$1"
+    _vs_sig="$TMP_DIR/archive.sig"
+
+    if [ -n "$SIGNATURE_HOOK" ]; then
+        case "$SIGNATURE_HOOK" in
+            */*)
+                [ -x "$SIGNATURE_HOOK" ] || die_signature "signature hook is not executable: $SIGNATURE_HOOK"
+                ;;
+            *)
+                command -v "$SIGNATURE_HOOK" >/dev/null 2>&1 || die_signature "signature hook not found in PATH: $SIGNATURE_HOOK"
+                ;;
+        esac
+        if [ -n "$SIGNATURE_URL" ]; then
+            fetch_to "$SIGNATURE_URL" "$_vs_sig" || die_signature "failed to fetch signature: $SIGNATURE_URL"
+        else
+            : > "$_vs_sig"
+        fi
+        verbose "running signature hook: $SIGNATURE_HOOK"
+        "$SIGNATURE_HOOK" "$_vs_archive" "$_vs_sig" || die_signature "signature hook verification failed"
+        ok "signature verified (hook)"
+        return 0
+    fi
+
+    if [ -z "$SIGNATURE_URL" ]; then
+        if [ "$REQUIRE_SIGNATURE" -eq 1 ]; then
+            die_signature "signature verification required but no --signature-url or QWAN_SIGNATURE_HOOK was configured"
+        fi
+        verbose "no signature source configured; skipping optional signature verification"
+        return 0
+    fi
+
+    fetch_to "$SIGNATURE_URL" "$_vs_sig" || die_signature "failed to fetch signature: $SIGNATURE_URL"
+    command -v gpg >/dev/null 2>&1 || die_signature "gpg is required to verify $SIGNATURE_URL (or use QWAN_SIGNATURE_HOOK)"
+
+    _vs_gnupg="$TMP_DIR/gnupg"
+    mkdir -p "$_vs_gnupg" || die_signature "failed to create temporary gpg home"
+    chmod 700 "$_vs_gnupg" 2>/dev/null || true
+
+    if [ -n "$SIGNATURE_KEY" ]; then
+        _vs_keyfile="$TMP_DIR/signing-key"
+        fetch_to "$SIGNATURE_KEY" "$_vs_keyfile" || die_signature "failed to fetch signing key: $SIGNATURE_KEY"
+        gpg --batch --no-tty --homedir "$_vs_gnupg" --import "$_vs_keyfile" >/dev/null 2>&1 || \
+            die_signature "failed to import signing key: $SIGNATURE_KEY"
+    fi
+
+    if ! gpg --batch --no-tty --homedir "$_vs_gnupg" --verify "$_vs_sig" "$_vs_archive" >/dev/null 2>&1; then
+        die_signature "gpg signature verification failed for $ARCHIVE_NAME"
+    fi
+    ok "signature verified (gpg)"
+}
+
+# ---------------------------------------------------------------------------
+# Archive handling and preflight checks
+# ---------------------------------------------------------------------------
+
+extract_and_validate_archive() {
+    _ea_dir="$1"
+    _ea_archive="$2"
+    command -v tar >/dev/null 2>&1 || die "tar is required to extract the release archive"
+    tar -tzf "$_ea_archive" > "$_ea_dir/listing.txt" 2>/dev/null || die "failed to read archive (not a valid .tar.gz): $_ea_archive"
+    while IFS= read -r _ea_entry; do
+        [ -n "$_ea_entry" ] || continue
+        case "$_ea_entry" in
+            /*|..|../*|*/..|*/../*)
+                die "unsafe path in archive: $_ea_entry"
+                ;;
+        esac
+    done < "$_ea_dir/listing.txt"
+    mkdir -p "$_ea_dir/extract" || die "failed to create extraction directory"
+    tar -xzf "$_ea_archive" -C "$_ea_dir/extract" || die "failed to extract archive: $_ea_archive"
+
+    # Reject symlinks that point outside the extraction tree.
+    _ea_links="$TMP_DIR/archive-symlinks"
+    find "$_ea_dir/extract" -type l -print > "$_ea_links" 2>/dev/null || true
+    while IFS= read -r _ea_link; do
+        [ -n "$_ea_link" ] || continue
+        _ea_target="$(readlink "$_ea_link" 2>/dev/null || true)"
+        case "$_ea_target" in
+            "")
+                die "invalid empty symlink target in archive: $_ea_link"
+                ;;
+            /*)
+                die "unsafe absolute symlink in archive: $_ea_link -> $_ea_target"
+                ;;
+        esac
+        case "/$_ea_target/" in
+            */../*)
+                die "unsafe symlink traversal in archive: $_ea_link -> $_ea_target"
+                ;;
+        esac
+    done < "$_ea_links"
+}
+
+locate_archive_root() {
+    _la_extract="$1/extract"
+    _la_root="$_la_extract"
+    if [ ! -f "$_la_extract/qwan" ] && [ ! -f "$_la_extract/bin/qwan" ] && \
+       [ ! -d "$_la_extract/python" ] && [ ! -d "$_la_extract/qwan_cli" ] && \
+       [ ! -d "$_la_extract/cli/src/qwan_cli" ] && [ ! -f "$_la_extract/bin/qwan-compile" ] && \
+       [ ! -d "$_la_extract/share" ] && [ ! -d "$_la_extract/completions" ]; then
+        _la_count=0
+        _la_single=""
+        for _la_entry in "$_la_extract"/*; do
+            [ -e "$_la_entry" ] || [ -L "$_la_entry" ] || continue
+            _la_count=$((_la_count + 1))
+            _la_single="$_la_entry"
+        done
+        if [ "$_la_count" -eq 1 ] && [ -d "$_la_single" ]; then
+            _la_root="$_la_single"
+        fi
+    fi
+    ARCHIVE_ROOT="$_la_root"
+
+    HAS_QWAN_EXE=0
+    QWAN_EXE_SRC=""
+    if [ -f "$ARCHIVE_ROOT/bin/qwan" ]; then
+        HAS_QWAN_EXE=1
+        QWAN_EXE_SRC="$ARCHIVE_ROOT/bin/qwan"
+    elif [ -f "$ARCHIVE_ROOT/qwan" ]; then
+        HAS_QWAN_EXE=1
+        QWAN_EXE_SRC="$ARCHIVE_ROOT/qwan"
+    fi
+
+    HAS_STUDIO_EXE=0
+    STUDIO_EXE_SRC=""
+    if [ -f "$ARCHIVE_ROOT/bin/qwan-studio" ]; then
+        HAS_STUDIO_EXE=1
+        STUDIO_EXE_SRC="$ARCHIVE_ROOT/bin/qwan-studio"
+    elif [ -f "$ARCHIVE_ROOT/qwan-studio" ]; then
+        HAS_STUDIO_EXE=1
+        STUDIO_EXE_SRC="$ARCHIVE_ROOT/qwan-studio"
+    fi
+
+    HAS_PY_PAYLOAD=0
+    PY_SRC=""
+    PY_LAYOUT=""
+    if [ -f "$ARCHIVE_ROOT/python/qwan_cli/__main__.py" ]; then
+        HAS_PY_PAYLOAD=1
+        PY_SRC="$ARCHIVE_ROOT/python"
+        PY_LAYOUT="direct"
+    elif [ -f "$ARCHIVE_ROOT/python/cli/src/qwan_cli/__main__.py" ]; then
+        HAS_PY_PAYLOAD=1
+        PY_SRC="$ARCHIVE_ROOT/python"
+        PY_LAYOUT="nested"
+    elif [ -f "$ARCHIVE_ROOT/cli/src/qwan_cli/__main__.py" ]; then
+        HAS_PY_PAYLOAD=1
+        PY_SRC="$ARCHIVE_ROOT/cli/src"
+        PY_LAYOUT="direct"
+    elif [ -f "$ARCHIVE_ROOT/qwan_cli/__main__.py" ]; then
+        HAS_PY_PAYLOAD=1
+        PY_SRC="$ARCHIVE_ROOT"
+        PY_LAYOUT="root"
+    fi
+
+    if [ "$HAS_QWAN_EXE" -eq 0 ] && [ "$HAS_PY_PAYLOAD" -eq 0 ]; then
+        die "release archive does not contain a qwan executable or Python CLI bundle (expected qwan, bin/qwan, or python/qwan_cli)"
+    fi
+}
+
+find_existing_dir() {
+    _fed_dir="$1"
+    while [ ! -d "$_fed_dir" ]; do
+        _fed_parent="${_fed_dir%/*}"
+        if [ -z "$_fed_parent" ]; then
+            _fed_parent="/"
+        fi
+        if [ "$_fed_parent" = "$_fed_dir" ]; then
+            break
+        fi
+        _fed_dir="$_fed_parent"
+    done
+    printf '%s\n' "$_fed_dir"
+}
+
+check_writable_target() {
+    _cwt_label="$1"
+    _cwt_dir="$2"
+    if [ -e "$_cwt_dir" ] && [ ! -d "$_cwt_dir" ]; then
+        die "$_cwt_label path exists and is not a directory: $_cwt_dir"
+    fi
+    if [ -d "$_cwt_dir" ]; then
+        [ -w "$_cwt_dir" ] || die "$_cwt_label directory is not writable: $_cwt_dir (rerun with sufficient permissions yourself, or use --prefix to install in a writable location; the installer never runs sudo)"
+    else
+        _cwt_parent="$(find_existing_dir "$_cwt_dir")"
+        [ -w "$_cwt_parent" ] || die "cannot create $_cwt_label directory $_cwt_dir: $_cwt_parent is not writable (choose --prefix or run with appropriate permissions yourself; the installer never runs sudo)"
+    fi
+}
+
+preflight_install_targets() {
+    check_writable_target "executable" "$BIN_DIR"
+    check_writable_target "data" "$DATA_DIR"
+    check_writable_target "config" "$CONFIG_DIR"
+    if [ "$NO_COMPLETIONS" -eq 0 ]; then
+        check_writable_target "bash completion" "$COMP_BASH_DIR"
+        check_writable_target "zsh completion" "$COMP_ZSH_DIR"
+        check_writable_target "fish completion" "$COMP_FISH_DIR"
+    fi
+
+    if [ "$FORCE" -eq 0 ] && [ ! -f "$MANIFEST" ]; then
+        for _pf_target in "$BIN_DIR/qwan" "$BIN_DIR/qwan-studio"; do
+            if [ -e "$_pf_target" ] || [ -L "$_pf_target" ]; then
+                die "refusing to overwrite unmanaged file $_pf_target; rerun with --force to replace it"
+            fi
+        done
+    fi
+}
+
+# __QWAN_APPEND_4__
