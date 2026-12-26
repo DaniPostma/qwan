@@ -1,120 +1,39 @@
-# A02 — qbin Format Core Report
+# A02 — Design System Core (Tokens) Report — Run 2
 
-Status: implemented against `docs/spec/qbin-v2.md` (normative v2.0). No
-compile/build/test/check commands were run (swarm rule). C++17, standard
-library only.
+Status: implemented. No compile/build/run/test/check/lint/git commands were run
+(swarm rule). Python 3.10+ standard library only; no external AI or third-party
+dependencies imported by this package.
 
-## Authority note
-
-The task brief mentioned a 64-byte `"QBN2"` header. The published normative
-spec (`docs/spec/qbin-v2.md`) defines a **128-byte header with magic
-`"QWBIN2\0\0"`**, a 64-byte directory entry and a 64-byte footer with end
-magic `"QEND2\0\0\0"`. The spec is the single source of truth, so this module
-implements the spec layout. There is no `"QBN2"` variant.
+Everything shipped lives under `cli/src/design/tokens/` (importable as
+`design.tokens` from the `cli/src` root, e.g. `from design.tokens import ...`).
 
 ## Shipped files
 
-Headers (`include/qbin/`):
-
 | file | contents |
 |---|---|
-| `status.hpp` | `ErrorCode`, `Status` (shared error/result type; `status.ok()`, `status.message`) |
-| `format.hpp` | constants/magics, header/footer/section-entry structs with exact `static_assert` sizes/offsets, endian read/write helpers, overflow-safe `checked_add/checked_mul`, `is_power_of_two`, `align_up`, `align64`, `ByteView` bounds-checked view/slice, header/footer/entry parse+serialize declarations, `make_header()`, `make_footer()` |
-| `version.hpp` | `Version {u16 major, minor}`, `kQbinVersion = {2,0}`, header flag + feature bits, `parse_version`, `format_version`, `compare_version`, ordering operators, `version_compatible`, `negotiate_version`, `validate_header_flags` |
-| `crc.hpp` | incremental `Crc32c` / `Crc32` classes (`reset`, `update`, `update_byte`, `value`/`finalize`) and one-shot `crc32c` / `crc32` with chainable `initial_crc` |
-| `varint.hpp` | canonical uvarint, ZigZag `ivarint` (spec form), plain `sleb128`, length-prefixed strings (zero-copy view + owned copy) |
-| `mmap.hpp` | move-only `MmapFile` RAII read-only mapping with `open`, `close`, `size`, `empty`, `data`, `view() -> ByteView`, bounds-checked `slice`, `is_mapped` |
-| `section.hpp` | `SectionKind`, `section_kind::*`, `section_id::*` (all v2.0 IDs), `section_flags::*`, id/kind/name helpers, `validate_header`, `validate_footer`, `validate_directory`, `verify_section_checksum(s)`, `section_payload`, `find_section`, `ParsedFile`, `validate_file` |
+| `tokens.py` | Immutable `Color` value object (hex/rgb/rgba parsing, CSS strings, alpha compositing, `mix`/`lighten`/`darken`, WCAG relative luminance + contrast ratio, xterm-256 and ANSI-16 quantisation); enums `ThemeName` (dark/light/high-contrast), `ColorTier` (truecolor/256/16/monochrome), `Density`, `EasingName`, `Layer`, `BorderStyle`, `SemanticToken` (67 canonical roles + aliases `bg`/`fg`/`primary`/`warn`/`danger`), `GradientDirection`; `GradientStop`/`Gradient` with sampling + CSS output; 11 built-in gradients (`aurora`, `splash`, `spectrum`, `matrix`, `heatmap`, `warning`, `danger`, `info`, `progress`, `fade`, `glass`); `detect_color_tier()` honouring `NO_COLOR`, `FORCE_COLOR`, `COLORTERM`, `TERM`, non-TTY; `parse_color`, `is_hex_color`, `theme_name_from_env`. |
+| `palette.py` | 11 raw palette ramps (`RAW_PALETTES`/`PALETTE`: ink, paper, mint, sky, violet, amber, rose, coral, orange, emerald, slate; 50→950 style steps); theme metadata `THEME_SPECS`; `SemanticColors` dataclass and complete dark/light/high-contrast tables `THEME_SEMANTIC`; semantic groups; `theme_semantic`/`get_semantic`, `semantic_map`, `state_colors` (success/warning/error/info/muted/focus plus soft variants + neutral/accent), `composite_background_for`, `resolve_semantic`; terminal-tier helpers `quantize_color`, `mono_hex_for`, `ansi16_index_for`, `tier_hex`, `TerminalStyle` (Rich style string + Textual style declarations), `mono_attrs_for`, `terminal_style`, `semantic_terminal_styles`; theme-aware gradients `theme_gradient`/`all_theme_gradients`. |
+| `metrics.py` | Typography scale: `TextRole` (display/title/heading/subheading/body/body_large/body_small/caption/overline/code/code_small/label/button/kbd), `TYPE_SCALE` tokens (px/rem/line-height/weight/tracking/font), `FONT_STACKS`/`FONTS`, `FONT_SIZES_PX/REM`, weights/line-heights/tracking; `type_scale`/`typography`, `type_css`, `type_text_style`. Spacing 4px base scale + cell scale, aliases, `spacing_cells`/`spacing_px`/`spacing_rem`; density `Density`, `DensityMetrics`, `DENSITY_METRICS`, `density_metrics`, `scaled_spacing_cells`. Radii, shadow tokens (`SHADOWS`, `shadow`, `shadow_css`, `shadow_rgb`), motion durations + cubic-bezier easings with evaluator (`DURATION_MS`, `EASINGS`, `MOTION`, `duration_ms/seconds/css`, `easing`, `ease`, `transition_css`, reduced-motion collapse), `Layer`/`LAYERS`/`LAYER_STACK`, border glyphs `BorderGlyphs` + `BorderSpec`/`BORDERS` for rounded/square/heavy/double/dashed/ascii/none with Rich & Textual identifiers and box rendering helpers, `LayoutMetrics`/`LAYOUT`/`BREAKPOINTS`. |
+| `theme_css.py` | Textual CSS variable mapping: `CORE_VARIABLES` aliases standard Textual names (`primary`, `secondary`, `foreground`, `background`, `surface`, `panel`, `boost`, `success`, `warning`, `error`, `info`, `muted`, `text`, `text-muted`, `text-disabled`, footer/scrollbar/selection/border vars) to semantic roles; `semantic_css_variables` emits every role as `qwan-<kebab>`; `metric_css_variables` emits fonts, spacing, radii, shadows, durations, easings, z-layers, border style/glyphs, layout metrics, density metrics (`qwan-pad-x`, `qwan-control-height`, ...); `textual_variables`/`textual_theme_variables`/`theme_css_variables`/`qwan_variables` return the full unprefixed mapping for any theme × tier × density; `render_theme_variables`, `render_theme_css` (declarations + base shell rules), `all_theme_stylesheets`, `mono_css_text_styles`; `css_var_name`/`css_var_ref`. |
+| `validation.py` | `Severity`, `ValidationIssue`, `ValidationReport` (`ok`, errors/warnings, `format`, `raise_if_invalid`); checks for raw palettes, semantic completeness, WCAG contrast floors, typography/spacing/density/radii/shadow/layout invariants, motion durations/easing endpoints/layers, border glyph widths and aliases, gradient structure/themes, Textual CSS coverage for all theme/tier/density combinations, tier detection/quantisation/style coverage; `check_*` functions, `validate_all()`/`validate_tokens()`, `assert_valid()`. |
+| `__init__.py` | Package docstring/usage guide and barrel re-exporting all public tokens, helpers, dataclasses, enums and validation APIs; `TOKEN_API_VERSION = "1.0"`. |
 
-Sources (`src/qbin/format/`):
+## Contract for consumers
 
-| file | contents |
-|---|---|
-| `crc.cpp` | constexpr-generated Castagnoli / IEEE tables, incremental + one-shot |
-| `varint.cpp` | encode/decode with canonicality, truncation, 10-byte and u64/i64 overflow checks; length-prefixed strings |
-| `version.cpp` | parse/format/compare/negotiate/flag validation |
-| `mmap.cpp` | POSIX `open`/`fstat`/`mmap`/`munmap`/`close`; empty-file handled without `mmap`; non-POSIX read-into-vector fallback |
-| `format.cpp` | explicit little-endian header/footer/entry/directory serialization + parsing (endianness-independent, not raw struct dumps); CRC recomputation; `make_header`/`make_footer` |
-| `section.cpp` | header/footer/directory/section/file validation and checksums |
+- **Source of truth:** import from `design.tokens` (or submodules `design.tokens.tokens`, `.palette`, `.metrics`, `.theme_css`, `.validation`). Do not hard-code colours or border glyphs in widgets/shell.
+- **Themes:** `theme_semantic(theme)` / `get_semantic` returns `SemanticColors` with all semantic roles. `state_colors(theme)` returns the canonical success/warning/error/info/muted/focus set (plus soft fills/accent/neutral). Supported `ThemeName`s: `DARK` (default), `LIGHT`, `HIGH_CONTRAST`.
+- **Colour tiers:** `detect_color_tier(env=None, force=None, is_tty=...)` yields `ColorTier.TRUECOLOR` / `ANSI256` / `ANSI16` / `MONOCHROME`. Use `terminal_style(token, theme, tier)` for Rich-ready `TerminalStyle` (`rich_style()` / `textual_style()`), or `tier_hex(token, theme, tier)` for a hex value. Monochrome returns no colours and conveys roles through attributes (`mono_attrs_for`).
+- **Semantic state roles:** `info`, `success`, `warning`, `error`, `muted`, `focus` (and `neutral`, `accent`) exist as both solid and `_soft` variants; aliases `warn`→`warning`, `danger`→`error` are accepted.
+- **Textual:** `textual_variables(theme, tier, density)` returns the dict expected for Textual CSS variables; `render_theme_css(theme, tier, density)` returns a stylesheet with `$qwan-*` declarations and base rules. Every theme/tier/density emits all standard core aliases plus all semantic/metric variables.
+- **Motion:** `duration_ms(name, reduced_motion=True)` collapses to 0; `ease(name, t)` evaluates cubic-bezier easings; `transition_css(...)` builds transition strings.
+- **Borders/glyphs:** `border(style)` / `border_glyphs(style)` give Unicode/ASCII box glyphs plus Rich (`ROUNDED`, `SQUARE`, `HEAVY`, `DOUBLE`, `ASCII`, `NONE`) and Textual (`round`, `solid`, `heavy`, `double`, `dashed`, `ascii`, `none`) identifiers; `BorderGlyphs` has `top/bottom/middle/separator` helpers.
+- **Gradients:** `GRADIENTS` / `get_gradient(name).sample(t)`, `sample_gradient(name, t)`, and theme-recoloured `theme_gradient(theme, name)`.
+- **Validation:** call `validate_all()` for a `ValidationReport` or `assert_valid()` to raise on errors. Checks are pure Python and intended for CI/human verification after integration.
 
-## Binary layout implemented (spec sections 2–7)
+## Notes / handoff
 
-- File: `Header(128)` | `directory(section_count * 64)` | aligned section
-  payloads (align >= 64, zero-filled gaps) | `Footer(64)`; `file_size ==
-  footer_offset + 64`.
-- Header fields exactly at spec offsets: magic 0, version_major 8,
-  version_minor 10, header_size 12, section_count 16, flags 20, checksum_alg
-  24, header_crc32c 28, directory_offset 32, directory_size 40,
-  directory_crc32c 48, reserved0 52, file_size 56, footer_offset 64,
-  created_unix 72, feature_bits 80, first_section_offset 88, reserved1..4
-  96..120. `header_crc32c` is CRC32C over 128 bytes with field 28 zeroed.
-- SectionEntry fields exactly at spec offsets: id 0, kind 4, flags 6,
-  offset 8, size 16, count 24, crc32c 32, crc32 36, alignment 40,
-  payload_version 44, reserved0 48, reserved1 56.
-- Footer fields exactly at spec offsets: magic 0, footer_size 8, checksum_alg
-  12, directory_offset 16, directory_size 24, directory_crc32c 32,
-  footer_crc32c 36, file_size 40, file_crc32c 48, reserved 52, end_magic 56.
-- Section kinds 1..8: Metadata, Strings, Tokenizer, Tensors, Graph, Index,
-  Patterns, Reasoning. (Spec has no custom kind; unknown/reserved IDs are
-  accepted only when `REQUIRED` is clear, per spec.)
-- All v2.0 IDs 1,2,16–19,32–33,48–52,64–70,80,82–84,96–103 are defined in
-  `section.hpp` and mapped to their expected kind/name.
-- Flags: header bits 0..3 (`LE`, `ZERO_COPY_CLEAN` required; strict-checksum
-  and deterministic-build informational); section bits 0..1 (`REQUIRED`,
-  `BLOB`), bits 2..15 rejected if set.
-
-## Validation behavior
-
-`validate_header` checks magic, version compatibility with 2.0, header_size
-128, section_count <= 4096, required/unknown flag bits, checksum_alg 1,
-header CRC32C, directory offset/size, `first_section_offset ==
-align64(128 + directory_size)` (overflow-checked), `file_size ==
-footer_offset + 64`, footer not before first section/directory. Reserved
-fields are ignored on read as required by spec section 1.
-
-`validate_footer` checks magics/end magic, footer_size 64, checksum_alg 1,
-field copies of header, and footer CRC32C.
-
-`validate_directory` checks directory CRC32C, entry reserved/compressed flags,
-kind validity, known ID↔kind agreement, unknown REQUIRED rejection, unique
-IDs, payload_version == 1, power-of-two alignment >= 64, offset alignment,
-offset inside `[first_section_offset, footer_offset)`, payload in bounds,
-non-overlap, ascending offsets, zero padding between payloads and before
-footer, and `footer_offset == align64(last_section_end)`. `validate_file`
-additionally checks exact file size, directory, file CRC32C over
-`[0, footer_offset)`, and every section's CRC32C + CRC32.
-
-Overflow-safe arithmetic is used for all size/count/offset combinations
-(`checked_add`, `checked_mul`, `align_up`). `parse_directory` rejects
-`count*64` overflow/truncation.
-
-## Notes for consumers
-
-- **A03 (writer/reader):** Use `make_header()` / `make_footer()`, fill
-  `created_unix`, `section_count`, `directory_size`, `directory_crc32c`,
-  `feature_bits`, `file_size`, `footer_offset`, `first_section_offset`, and
-  per-section `crc32c`/`crc32` (via `crc32c`/`crc32`). Call
-  `serialize_header`/`serialize_section_entry`/`serialize_footer` (they
-  recompute the header/footer CRC fields). For reading use
-  `MmapFile::open` + `validate_file(file.view(), parsed)` (or lazy mode with
-  `verify_checksums=false` then `verify_section_checksums` per section).
-  `serialize_directory` does not compute CRCs.
-- **A05 / A06 (tensors/graph):** Payloads are exposed as `ByteView`;
-  `section_payload(file, entry, out)` gives a bounds-checked view without
-  checksum work. Use `read_le16/32/64`, `read_le_i*`, `read_le_f32/f64` for
-  unaligned reads. Tables are little-endian; do not reinterpret on big-endian.
-- **A10 (backend):** Section IDs/kinds and flags are in `section.hpp`; build
-  sections in memory then write atomically through A03. `created_unix` is
-  informational; keep IDs and ordering deterministic. Tensor data section is
-  33, graph sections 48–52.
-- **A14 (loader/scheduler):** `validate_file` performs full structural and
-  checksum validation; for lazy validation validate header + footer +
-  directory first, then verify a section before exposing it. `MmapFile` is
-  move-only and keeps the mapping alive; `ByteView` is non-owning.
-- **Count vs layout:** core validation checks structural rules only. Fixed
-  record-size/count consistency for a specific section (e.g. `count ==
-  (size - header)/record_size`) must be enforced by the section owner
-  (A04/A05/A06/A07) because record layouts are defined outside this spec
-  file. Unknown non-required sections are skipped.
-- **Reserved fields:** written zero by serializers; readers ignore them per
-  spec section 1 (except flags/feature bits which have explicit reject rules).
+- Raw palette and semantic values mirror the Run 1 studio design language (`studio/src/design/tokens.css`) so CLI TUI and studio share visual identity; high-contrast theme is new for terminal accessibility.
+- Textual CSS variables are emitted as opaque hex (translucent roles composited over their natural surface) so they render consistently across terminals and Textual colour parsing; alpha-preserving `Color` values remain available in Python for Rich/compositing.
+- `design/tokens/` only depends on the Python standard library; no Textual/Rich import is required to use tokens.
+- No open blockers for A03–A09/A37. Suggested integration: A07 themes wires `textual_variables`/`render_theme_css`; A05 motion consumes `duration_ms`/`easing`/`transition_css`; A03/A04/A06 use `DensityMetrics`, spacing, border helpers and semantic styles; A09 palette consumes `state_colors`, `semantic_map`, `theme_gradient` and tier helpers.
+- Verification was by inspection only; `validation.validate_all()` was authored but not executed per swarm rules.
