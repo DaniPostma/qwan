@@ -741,10 +741,12 @@ class Widget:
             return False
         if action == "hover":
             self.hovered = True
+            self._handle_hover(int(row), int(col))
             self.refresh()
             return True
         if action in {"leave", "exit"}:
             self.hovered = False
+            self._handle_hover(-1, -1)
             self.refresh()
             return True
         if action == "press":
@@ -771,6 +773,9 @@ class Widget:
         return self.handle_mouse(row, col, "left", "click")
 
     def _handle_click(self, row: int, col: int) -> bool:
+        return False
+
+    def _handle_hover(self, row: int, col: int) -> bool:
         return False
 
     def _handle_drag(self, row: int, col: int) -> bool:
