@@ -241,6 +241,30 @@ class CommandHistory:
         }
 
 
+def format_history_plain(
+    entries: Iterable[HistoryEntry],
+    *,
+    limit: int = 10,
+    ascii_only: bool = False,
+) -> list[str]:
+    """Format recent command history for preview/help/diagnostics views."""
+
+    rows: list[str] = []
+    for index, entry in enumerate(list(entries)[: max(1, int(limit))], start=1):
+        marker = f"{index}." if ascii_only else f"{index}."
+        title = entry.title or entry.command_id
+        args = ""
+        if entry.arguments:
+            joined = " ".join(f"{key}={value}" for key, value in entry.arguments.items())
+            if joined:
+                args = f" [{joined}]"
+        stamp = f" · {entry.timestamp}" if entry.timestamp else ""
+        rows.append(f"{marker} {title}{args}{stamp}")
+    if not rows:
+        rows.append("No recent commands yet." if not ascii_only else "No recent commands yet.")
+    return rows
+
+
 __all__ = [
     "CommandHistory",
     "HistoryEntry",
@@ -248,5 +272,6 @@ __all__ = [
     "MAX_HISTORY",
     "RECENT_LIMIT",
     "default_history_path",
+    "format_history_plain",
     "utc_now",
 ]

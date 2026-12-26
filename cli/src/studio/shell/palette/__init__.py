@@ -94,6 +94,7 @@ from .hooks import (
 from .history import (
     CommandHistory,
     default_history_path,
+    format_history_plain,
     utc_now,
 )
 from .integration import (
@@ -272,6 +273,7 @@ __all__ = [
     "fixture_state_matrix",
     "fold",
     "format_discoverability_plain",
+    "format_history_plain",
     "format_keycap",
     "format_palette_plain",
     "format_palette_row_plain",

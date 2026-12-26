@@ -908,6 +908,45 @@ class PaletteController:
     def fail_execution(self, message: str, *, code: str = "E_COMMAND_FAILED") -> None:
         self.model.set_error(message, code=code)
 
+    # -- history -----------------------------------------------------------
+
+    def history_entries(self, limit: int = 10) -> list[Any]:
+        if self.history is None:
+            return []
+        return self.history.recent_entries(limit)
+
+    def clear_history(self) -> None:
+        if self.history is not None:
+            self.history.clear()
+        self.model.recent_ids = []
+        if self.model.state.open:
+            self.model.refresh_enablement()
+
+    def replay_last(self) -> bool:
+        """Re-run the most recent successful command with its saved arguments."""
+
+        if self.dispatcher.pending_confirmation is not None or self.dispatcher.pending_prompt is not None:
+            return False
+        entries = self.history_entries(1) if self.history is not None else []
+        if not entries:
+            self.state.status = "No recent commands"
+            return False
+        last = entries[0]
+        entry = self.model.entry(last.command_id)
+        if entry is None:
+            self.state.status = f"{last.title or last.command_id} is no longer available"
+            return False
+        if not entry.enabled:
+            self.state.status = entry.disabled_reason or "unavailable"
+            return False
+        values = dict(last.arguments) if last.arguments else None
+        result = self.dispatcher.request(
+            entry,
+            command=entry.command,
+            values=values,
+        )
+        return self._apply_result(result, entry=entry)
+
     # -- keyboard / mouse routing ------------------------------------------
 
     def handle_key(self, key: str) -> bool:
