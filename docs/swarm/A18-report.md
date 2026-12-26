@@ -1,146 +1,122 @@
-# A18 Report — Studio Training Dashboard + qbin Inspector
+# A18 Report — Run 2 `qwan train` Live TUI Dashboard
 
-Owner: A18 (Studio Train + Inspect). Paths owned:
-`studio/src/views/train/`, `studio/src/views/inspect/`, `docs/swarm/A18-report.md`.
+Owner: A18 (Run 2, Wave 3, retry). Paths written:
+`cli/src/commands/train/tui/` and `docs/swarm/A18-report.md`.
+No build, compile, run, test, lint, check, or git command was executed; all
+verification was limited to manual file inspection against Python 3.10+ and
+the Textual/Rich API surface.
 
-All code is zero-dependency TypeScript ES modules using DOM / Canvas / SVG /
-DataView / Web APIs only. No npm packages, chart libraries, external AI/inference
-dependencies, TODO stubs, or build tooling were added.
-
-**Verification:** Per swarm rules, no compiler, build, run, test, check, linter,
-or git command was executed for this work. Verification was limited to file
-inspection and manual review, so the code has **not** been type-checked or
-runtime-tested. See "Known limits / follow-ups" below.
-
-## Files shipped
-
-### Training dashboard — `studio/src/views/train/`
+## Shipped files
 
 | File | Purpose |
 |------|---------|
-| `types.ts` | Data contracts: `RunStatus`, `MetricKind`, `MetricPoint`, `LossSeries`, `RunSummary`, `TrainConfig`, `CheckpointInfo`, `TrainRunState`, `TrainStoreState`, `TrainBridgeEvent`, `TrainCommand`, `DEMO_BADGE`. Includes status/type guards. |
-| `util.ts` | Shared formatting/DOM helpers: `fmtNumber`, `fmtInt`, `fmtPercent`, `fmtBytes`, `fmtDuration`, `fmtClock`, `fmtShortClock`, `clamp`, `escapeHtml`, `h` (typed element builder), `makeRng` (deterministic PRNG), `gaussian`, `cssVar`. Also reused by the inspect view. |
-| `store/run_store.ts` | Observable `RunStore`: state snapshot/subscription, selection, metric ingestion, checkpoint selection/compare, run controls, deterministic demo generator (`generateDemoRun`, `defaultDemoRuns`), local animation ticker, and optional bridge event ingestion/command forwarding. Exports helpers (`baseConfig`, `emptySummary`, `seriesColor`, `createDefaultSeries`, `lrAtStep`, `recomputeSummary`, `getSharedRunStore`, `resetSharedRunStore`). |
-| `charts/line_chart.ts` | Zero-dependency `LineChart` on Canvas: multi-series, axes + grid + ticks, linear/log scales, linear/smooth/step interpolation, legend toggle, hover tooltip (mouse/touch/keyboard), responsive resize via `ResizeObserver`, reduced-motion awareness, and accessible fallback table/details when Canvas is unavailable. |
-| `components/run_list.ts` | Sidebar run list with search + status filter, status badges, progress bars, headline metrics, and deterministic sparklines. |
-| `components/metric_panels.ts` | KPI cards (step/progress, loss, best loss, LR, grad norm, tokens/sec, elapsed/ETA, tokens seen) and loss/LR/grad-norm chart cards, log/linear and interpolation switches, diagnostic surfacing for diverged runs. |
-| `components/checkpoint_browser.ts` | Checkpoint table for the selected run: select, load (resume), download (Blob when available), compare up to two checkpoints, kind badges (`step` / `epoch` / `best` / `final`), and selected/compared metadata. |
-| `components/run_controls.ts` | Run identity + controls: Start, Pause, Resume, Stop, and New demo run; surfaces bridge/demo state and config/status facts. |
-| `index.ts` | View entry: `mount(root, ctx?) -> ViewHandle` (+ default export). Injects scoped CSS (`#qw-a18-train-styles`, `qw-train-` / `qt-` selectors using A16 `--qw-*` tokens with fallbacks), builds header/notice/sidebar/main/footer layout, wires store subscriptions and ticker, cleans up on `unmount()`. |
+| `cli/src/commands/train/tui/__init__.py` | Public package exports: launch API, app, store, feeds, events, themes, widgets, palette. |
+| `cli/src/commands/train/tui/models.py` | UI-agnostic contracts: `RunStatus`, `LogLevel`, `MetricPoint`, `SeriesSpec`, `DEFAULT_SERIES`, `RunConfig`, `RunState`, `LayerMetric`, `CheckpointInfo`, `LogEntry`, `ThroughputStats`, `TrainEvent` factory methods, metric-key normalization, number/duration/percent/axis formatters. |
+| `cli/src/commands/train/tui/series.py` | Pluggable, bounded, thread-safe `SeriesStore` (register specs, append/append_point/extend, latest/min-max/step ranges, snapshot). Charts read only this interface; native trainers can write directly into it or via events. |
+| `cli/src/commands/train/tui/store.py` | Observable `TrainStore`: run state, metrics+matching run fields, per-layer dict, checkpoint list, bounded log deque, subscriptions, event ingestion (`apply_event`/`apply_events`), filtered logs, snapshot. |
+| `cli/src/commands/train/tui/feed.py` | `TrainingFeed`/`TrainController` protocols; deterministic `DemoFeed`; thread-safe `QueueFeed` with `push`/`push_many`, optional `poll_events`/`drain_events` controller pull, and control delegation. |
+| `cli/src/commands/train/tui/theme.py` | `Theme` dataclass and built-in `dark`, `qwan`, `light`, `high_contrast` themes; aliases, cycle helper, `theme_from_mapping` for shell token injection. |
+| `cli/src/commands/train/tui/charts.py` | Pure Rich chart renderer: braille-resolution multi-series line charts with auto scaling, log-scale support, legends, y-axis ticks, x step bounds, empty states; Unicode sparkline helper. |
+| `cli/src/commands/train/tui/widgets.py` | Textual widgets: header (DEMO/LIVE badge, status), run status panel, live loss/LR/grad-norm charts, step/epoch progress bar, throughput/token stats with sparkline, sortable per-layer table, selectable/loadable checkpoint list, filterable/searchable scrolling log stream, keybinding footer. |
+| `cli/src/commands/train/tui/palette.py` | Self-contained `Ctrl+P` command palette modal (`PaletteCommand`, `CommandPaletteScreen`) with type-to-filter, arrow selection, Enter execution; `?` help overlay (`HelpScreen`). |
+| `cli/src/commands/train/tui/app.py` | `TrainTUIApp` full-screen Textual app: layout/CSS, resize handling (`compact`/`short` classes), feed polling timer, controls, search input, themes, palette/help, feed-error handling, `create_train_app`, `launch_train_tui`, `launch_train_tui_async`. |
+| `cli/src/commands/train/tui/__main__.py` | Standalone demo entry point (`python -m commands.train.tui`) with CLI flags for steps/theme/rate. |
 
-### qbin Inspector — `studio/src/views/inspect/`
+## Integration API for A17
 
-| File | Purpose |
-|------|---------|
-| `types.ts` | Contracts and tables: `QbinSectionInfo`, `TensorInfo`, `TensorStats`, `HistogramData`, `TensorSample`, `GraphInspectInfo` (nodes/edges/attrs/op counts/topo order/IO), `QbinBankInfo`, header/footer/meta/string-pool info, `SECTION_ID_TABLE`, `SECTION_KIND_LABELS`, dtype code/name maps. |
-| `qbin_model.ts` | Pure-TS qbin v2 parser over `DataView` (+ `parseQbinFile(File)` via `file.arrayBuffer()`): `QWBIN2` header, version, section directory, section bounds/alignment/overlap checks, CRC32C (`0x82F63B78`) and CRC32 (`0xEDB88320`) tables, header/directory/footer/file checksums, metadata records, string pool (UTF-8 + hash checks), tensor descriptors with f32 stats (min/max/mean/std/RMS/zeros/NaN/Inf + histogram), quantized sample dequantization, graph meta/nodes/edges/attrs with op counts and Kahn topological sort/cycle detection, structured warnings/errors, deferred large-payload CRC limits, and a deterministic valid demo qbin generator (`makeDemoQbin`). Also exports `crcHex`, `crc32`, `crc32c`, `computeTensorStats`, `sampleTensor`, `tensorMatches`, `parseQbin`, `parseQbinFile`, `crcSelfTest`. |
-| `components/section_viewer.ts` | Section directory table (offset/size/count/alignment/CRC/status), selected-section validation detail, and virtualized hex + ASCII preview with jump-to-offset (hex/decimal), section-start button, and capped preview window. |
-| `components/tensor_inspector.ts` | Searchable/dtype-filterable tensor list, descriptor metadata (shape, dtype, offsets, scale/zero-point, group size, CRC), computed value statistics cards, SVG histogram, and payload preview modes (samples/dequantized, raw hex, raw little-endian f32 view). |
-| `components/graph_inspector.ts` | Graph presence check, node/edge/attr/IO counts, DAG/topological status, op-count bars with click-to-filter, topological-order strip, filterable node table, edges table (all or touching selected node), and per-node attribute viewer with formatted values. |
-| `index.ts` | View entry: `mount(root, ctx?) -> ViewHandle` (+ default export). Injects scoped CSS (`#qw-a18-inspect-styles`, `qw-inspect-` selectors using A16 `--qw-*` tokens with fallbacks). Toolbar (Open `.qbin` via file input, Load demo qbin), drag/drop zone, loading/error/warning surfaces, overview cards (validity, format, sections, tensors, graph, strings, checksum summary) plus header/footer/metadata panels, and keyboard-accessible tabs: Sections / Tensors / Graph / Strings (string search + metadata table). Empty state on mount. |
+```python
+from commands.train.tui import (
+    launch_train_tui, create_train_app, launch_train_tui_async,
+    RunConfig, TrainEvent, QueueFeed, DemoFeed, TrainStore, SeriesStore,
+    PaletteCommand,
+)
 
-## Training data contracts and behavior
+# Demo dashboard (works before native backend)
+launch_train_tui(
+    config=RunConfig(run_name="my-run", model_name="qwan-tiny-64m"),
+    theme="dark", poll_interval=0.25,
+)
 
-- **State:** `TrainStoreState` = `{ runs, selectedRunId, demoMode, bridgeConnected, notice, revision }`.
-  Each `TrainRunState` carries config, summary, series, checkpoints, status,
-  error, source (`demo` | `bridge` | `import`), and `isDemo`.
-- **Metrics:** `MetricPoint { step, epoch, value, timestamp?, split? }` inside
-  `LossSeries { id, label, kind, split?, color?, points }`.
-  `RunStore.ingestMetric` / bridge ingestion accept metric events and recompute
-  summaries deterministically.
-- **Demo mode:** Three seeded runs are generated locally (`demo-tiny-001`
-  completed, `demo-small-002` running, `demo-sweep-003` failed divergence) with
-  deterministic PRNG traces. Every demo surface is explicitly labelled
-  `DEMO DATA`; a running demo is advanced by a local ticker solely for UI
-  simulation. No server/training process is implied.
-- **Controls:** Start/Pause/Resume/Stop/load-checkpoint emit `TrainCommand`s
-  (`start`, `pause`, `resume`, `stop`, `loadCheckpoint`, `subscribe`). Without a
-  bridge, they update the local run/demo state.
-- **Checkpoints:** `CheckpointInfo` stores kind, step/epoch, losses, LR, tokens,
-  size, path, timestamps, optional Blob/handle/tags. Compare state lives in
-  `compareCheckpointIds`; selection in `selectedCheckpointId`.
+# Native backend with controller object
+launch_train_tui(config=run_cfg, controller=trainer, theme="qwan")
 
-## qbin parser contracts and assumptions
+# Or build app for custom event pumping
+app = create_train_app(config=run_cfg, controller=trainer)
+# from any thread:
+app.feed.push(TrainEvent.metric("loss/train", loss, step=step))
+app.feed.push(TrainEvent.layer({"layer": "block.0.attn", "loss": l, "grad_norm": g, "lr": lr}))
+app.feed.push(TrainEvent.log(f"step {step} loss {loss:.4f}", "info"))
+app.feed.push(TrainEvent.checkpoint({"id": "step-100", "step": 100, "loss": loss, "path": "..."}))
+app.feed.push(TrainEvent.throughput({"tokens_per_sec": tps, "total_tokens": tokens}))
+app.feed.push(TrainEvent.progress(step=step, epoch=epoch, elapsed=elapsed, eta=eta))
+app.feed.push(TrainEvent.status("completed"))
+```
 
-- Checksums follow `docs/spec/qbin-v2.md`: header 128 B, directory entries 64 B,
-  footer 64 B with `QWBIN2` / `QWFTR2` / `QEND2` magics and CRC32C polynomial
-  `0x82F63B78` (`CRC32` polynomial `0xEDB88320`).
-- The normative spec available in the repo is truncated after section 9
-  (`<!-- APPEND MARKER -->`), so payload layouts for sections beyond the
-  directory/header/footer are **assumed** and documented at the top of
-  `qbin_model.ts`: MetaRec 32 B, StringPool header 32 B + entries 16 B,
-  TensorDirHeader 64 B + TensorDesc 128 B, GraphMeta 32 B, GraphNode 48 B,
-  GraphEdge 16 B, GraphAttrRec 24 B. The parser performs bounds checks and
-  includes fallback stride/layout detection; mismatches become structured
-  warnings rather than crashes, and unknown/missing sections are skipped
-  gracefully.
-- Parsing is entirely client-side; nothing is uploaded. `parseQbin` accepts
-  `ArrayBuffer | ArrayBufferView | Uint8Array`; `parseQbinFile` reads a `File`.
-- Tensor stats are computed from real f32 payloads when available (bounded
-  element sampling) and clearly flag `fromPayload`; quantized paths dequantize
-  with stored scales when present.
+- `launch_train_tui(...)` is keyword-only and returns `TrainTUIApp.run()`'s
+  result. `create_train_app(...)` does not start Textual.
+- `controller` methods used: `pause()`, `resume()`, `stop()`,
+  `load_checkpoint(id)`; optionally `initial_state()`, `poll_events()` /
+  `drain_events()`, `close()`. Falsy return rejects a control request.
+- Feed/event adapter: `QueueFeed(controller=...)`; events are `TrainEvent`
+  dataclasses with `kind` in `metric`, `layer`, `log`, `status`, `checkpoint`,
+  `throughput`, `progress`, `config`, `error`, plus convenience constructors.
+- Coefficients accepted: `RunConfig`, mapping, or argparse namespace via
+  `coerce_config`. `run_name` overrides `config.run_name`.
+- `store` and `feed` can be injected to share state; `SeriesStore` can be
+  written directly from a backend or shared across views (open `app.store.series`).
+- Custom palette commands: pass `extra_commands=[PaletteCommand(...)]` or call
+  `app.register_command(...)`; `app.command_entries()` returns the current
+  entries including dynamic pause/resume/stop/theme/checkpoint/log actions for
+  A09 shell palette integration.
+- A17 can omit `controller` entirely to ship the demo dashboard immediately;
+  `demo=False` can force the LIVE badge when using a custom non-demo feed.
 
-## Integration notes
+## Features delivered
 
-### A16 (Studio design system + shell)
+- Full-screen Textual dashboard: header banner, run status/config facts,
+  three live charts (loss train/val, learning rate, grad norm), progress +
+  epoch bars, throughput/token stats, per-layer metrics table, checkpoint
+  timeline/list, searchable/filterable colorized log stream, footer key hints.
+- Pluggable series store (`SeriesStore`) with bounded retention and
+  auto-registration/metadata for unknown backend metric keys.
+- Per-layer table sortable by layer/loss/grad/weight/LR (`m`), responsive
+  column hiding based on width, warning/danger colors for high grad norms.
+- Checkpoint list with keyboard selection (`↑/↓`, `j/k`, Home/End), Enter to
+  load via feed/controller, auto-follow of latest checkpoint until the user
+  navigates, kind badges (`init`/`step`/`best`/`final`…), loss/size/time.
+- Log stream: `/` focuses search box; live substring search over message,
+  source, level, step with match highlighting; `l` cycles minimum level
+  ALL/INFO/WARNING/ERROR/DEBUG; `f` toggles follow; scrolling via
+  arrows/PgUp/PgDn/Home/End; Esc clears search/filter.
+- Keybindings: `p` pause, `r` resume, `s` stop, `c` load checkpoint, `t` cycle
+  theme, `g` chart log scale, `m` layer sort, `/` search, `l` level, `f`
+  follow, `Esc` clear, `?` help, `Ctrl+P` command palette, `q` quit.
+- Command palette: filterable modal with dynamic commands plus externally
+  registered commands; disabled Textual built-in palette conflict via binding.
+- Theme support: four built-in themes; `t` cycles; runtime screen/input/chart
+  recolor; `Theme`/`theme_from_mapping` for shell token injection.
+- Resize handling: `on_resize` toggles `compact` (width < 100) and `short`
+  (height < 32) CSS classes; charts, tables, headers, logs adapt to widget
+  dimensions; narrow layout stacks status/charts/mid sections.
+- Mock/demo feed: deterministic seeded loss/LR warmup+cosine/grad-norm/val
+  loss/per-layer metrics/throughput/logs/checkpoints, epoch boundaries,
+  warning spike window, best/final checkpoints; wall-clock paced, pausable,
+  resumable, stoppable, checkpoint-loadable; explicitly badged `DEMO DATA`.
+- Error handling: feed poll exceptions mark the run FAILED, add a UI error log
+  and footer message without crashing the dashboard; control failures are
+  announced; fatal `error` events are handled by the store.
 
-- The router lazy-loads `../views/train/index.js` and
-  `../views/inspect/index.js` and mounts with `mount(root, ctx)`. Both views
-  export `mount(root, ctx?: unknown): ViewHandle` and `default { mount }`; the
-  local `ViewHandle` (`{ element?, unmount(), refresh?() }`) is structurally
-  compatible with A16's `ViewHandle`.
-- `ctx` is treated structurally: views look for optional
-  `ctx.emit` / `ctx.events.emit` / `ctx.bus.emit` and ignore incompatible
-  shapes. No hard import of shell types is required.
-- Styles are injected locally once per document (unique style IDs) and use
-  A16 `--qw-*` CSS custom properties with fallbacks, so they inherit theme
-  tokens without requiring A16 primitive JS APIs.
-- Both views remove listeners, destroy child components, and remove their root
-  shell in `unmount()`.
+## Known limits / notes
 
-### A17 (Graph view)
-
-- No direct coupling. The inspector's graph tab is a separate read-only
-  inspection of qbin graph sections; it shares neither state nor types with
-  A17's graph view. If A17 later wants deep-link/selection interop, the
-  inspector's selected node/tab state is local and can be exposed via an
-  optional event/command without changing parser contracts.
-
-### A19 (Compiler bridge / transport)
-
-- A19 currently ships compile protocol/transport/queue and no train-specific
-  bridge module. The training view therefore works fully in local demo mode and
-  integrates optionally:
-  - **Inbound events:** listens on `window` for `CustomEvent`s named
-    `qwan:bridge:message` (and `qwan:train:event`) carrying a
-    `TrainBridgeEvent`-shaped `detail`
-    (`type`: `train.status` | `train.metric` | `train.checkpoint` |
-    `train.run` | `train.log`, plus optional `runId`/`payload`/`source`/
-    `timestamp`). Events flip the view out of demo mode only when a bridge
-    reports availability.
-  - **Outbound commands:** dispatches `qwan:train:command` and
-    `qwan:bridge:command` `CustomEvent`s with the `TrainCommand` as `detail`.
-  - **Optional module hook:** attempts a guarded dynamic import of
-    `../../../compiler-bridge/index.js`; if present and exporting
-    `sendTrainCommand`, commands are also forwarded there. Missing module or
-    absent export is treated as "no bridge" and does not error.
-- Recommended future A19 additions: export `sendTrainCommand` and emit
-  `qwan:bridge:message` train events from the bridge transport; optionally
-  provide checkpoint blob downloads over the bridge (downloads already use a
-  `Blob` when `CheckpointInfo.blob` is present, otherwise the action is
-  disabled/explained in the UI).
-
-## Known limits / follow-ups
-
-- Delivery is **unverified by compiler/build/tests** due to swarm rules; run a
-  real type-check/build in integration when permitted, especially around
-  `import.meta.url` dynamic import typing and DOM lib settings.
-- `qbin_model.ts` payload layouts beyond section 9 are inferred; reconcile with
-  the final appended `docs/spec/qbin-v2.md` when available and adjust the
-  documented offsets if the spec differs.
-- Inspect components import shared DOM/format helpers from
-  `../train/util` (`../../train/util` from inspect components). If the studio
-  wants fully independent view folders, move `util.ts` to a shared module and
-  update imports.
-- Large-file CRCs and tensor statistics are bounded/deferred for responsiveness;
-  the UI labels deferred checks rather than silently reporting success.
+- No runtime verification was possible under swarm rules. The code targets
+  current Textual `App`/`Widget`/`ModalScreen` APIs (`compose`, `render`,
+  `BINDINGS`, `set_interval`, `Input.Changed`); if an older pinned Textual is
+  selected by A36/A01, verify `ModalScreen.dismiss`, `set_class`, and
+  `App.call_after_refresh` signatures.
+- The checkpoint list is a compact windowed list rather than a graphical
+  timeline bar to stay readable in small terminals; kind badges and step order
+  convey the timeline.
+- Loading a checkpoint pauses the run and requires `r` to resume by design.
+- Model-specific knobs (precision, optimizer options) are displayed from
+  `RunConfig`; unknown extra config keys are ignored by `coerce_config`.
+- No files outside the claimed TUI directory and this report were modified.
