@@ -1,177 +1,165 @@
-# A05 Report — Speculative Decoding (Run 3)
+# A05 Report — Studio Lifecycle: Doctor, Update, Uninstall (Run 4)
 
-Scope: `src/runtime/spec/` plus this report. This supersedes the Run 2
-Design Motion report previously at this path.
+Scope: `cli/src/studio/lifecycle/` plus this report and the A05 entry in
+`docs/swarm/claims.md`. This supersedes the Run 3 speculative-decoding report
+that previously occupied `docs/swarm/A05-report.md`.
 
-All code is C++17 standard library only. No compile, build, run, test, check,
-lint, or git command was executed (swarm rule); verification was by inspection.
-No files outside the owned paths were written.
+Verification was by static inspection only. Per the swarm rules no compile,
+build, run, test, check, or lint command was executed during implementation.
+The package is standard-library only at import time; Rich and Textual are
+optional, lazily imported presentation layers.
 
-## Shipped files
+## Shipped package
 
-| File | Contents |
+| File | Responsibility |
 |---|---|
-| `spec_types.hpp` | `TokenId`, `Candidate`, `DraftStep`, `DraftRequest`, `DraftResponse`, `ProposalNode`, `ProposalTree`, `TreeBuildConfig`, `SpecConfig`, `AcceptanceMode`. |
-| `rng.hpp` / `rng.cpp` | Deterministic `Xoshiro256StarStar`, SplitMix64 seeding, stream derivation (`derive_stream`/`mix_stream`), `RandomSource` base, `HookRandomSource`, `RngProvider`, `DeterministicRngProvider`, `CallbackRngProvider`. |
-| `sampling.hpp` / `sampling.cpp` | Candidate normalization/merging, temperature/top-k/top-p filtering, dense/candidate sampling, positive residual `max(0,p-q)`, argmax, expected tokens/pass formula. |
-| `proposal.hpp` / `proposal.cpp` | Proposal tree construction from linear steps or explicit tree, chain builder, normalization, validation, pruning by depth/node/branching budget. |
-| `draft_model.hpp` / `draft_model.cpp` | `DraftModel` protocol (single + batch), `CallbackDraftModel`, `SelfSpeculationSource`, `CallbackSelfSpeculationSource`, `FallbackDraftModel` with health tracking and draft-head/early-exit fallback. |
-| `verification.hpp` / `verification.cpp` | Target verification batch API (`TargetVerifier`, `CallbackTargetVerifier`), `AcceptanceSampler` (Leviathan, multinomial, greedy), per-step trace, `AcceptanceStats` (acceptance/rejection/tokens-per-pass/histograms). |
-| `adaptive.hpp` / `adaptive.cpp` | `AdaptiveDraftConfig`, `AdaptiveDraftLengthController` (EMA acceptance, warmup, hysteresis, min/max clamp, error backoff). |
-| `recovery.hpp` / `recovery.cpp` | `KvRollbackPort`, `RecoveryRequest`, `RecoveryResult`, `RecoveryManager` (commit/truncate KV to base+emitted, rollback to base on failure, discarded draft accounting). |
-| `training.hpp` / `training.cpp` | `DraftTrainingCollector`, `DraftTrainingSample`/`Batch`, `DraftTrainingHook`, `CallbackDraftTrainingHook`, `DraftTrainingHookSet`, dense/candidate distillation loss (CE/KL/entropy/top-1 agreement). |
-| `decoder.hpp` / `decoder.cpp` | `SpeculativeDecoder` orchestrator: single/batch step, draft batching, self-speculation fallback, target-only degradation, adaptive length, stats, recovery, training capture/hooks. |
-| `spec.hpp` | Umbrella include for the whole module. |
+| `__init__.py` | Stable package exports and A03 dispatch aliases (`run_action`, `dispatch`, `handle_action`, `handle`, `run_doctor`, `run_update`, `run_uninstall`, `run_version`, `run_rollback`, `main`). |
+| `__main__.py` | `python -m studio.lifecycle <action> [options]` entry point. |
+| `models.py` | Shared value objects: `Status`, `CheckResult`, `HealthReport`, `InstallManifest`, `ManifestFile`, `VersionDecision`, `ArtifactInfo`, `UpdateOptions`/plan/result, `UninstallPlan`/result, `RollbackState`, `LifecycleError`, action kinds/statuses, exit-code constants, and report schema. |
+| `paths.py` | Environment-injectable QWAN/XDG path discovery, manifest/completion/rc/model/studio-asset candidates, safe containment/reachability helpers, protected-path checks, size helpers, and environment booleans. |
+| `version.py` | Version parsing/comparison, channel normalization and ordering, downgrade/equal/force decisions, platform detection, local version discovery, artifact naming helpers. |
+| `manifest.py` | Install-manifest parsers (tab v2 and JSON), manifest discovery, SHA-256 helpers, SHA256SUMS parsing, safe tar member validation/extraction, artifact-root detection, and temporary directory helper. |
+| `rollback.py` | `RollbackManager`: versioned `versions/<id>` installs, atomic `current` symlink/pointer (`current.json` fallback), backups, bounded history state, lock files, promotion, activation, rollback, and path/state inspection. |
+| `report.py` | Plain text, Markdown, Rich, and JSON report renderers; atomic report export for health, update, and uninstall results. |
+| `doctor.py` | Extensible check registry, full-stack checks grouped as installer, runtime, studio, config, completions, path, models, and indexes; selector filtering; safe exception isolation; `run_doctor()` returning `HealthReport`. |
+| `health.py` | Stable doctor JSON payloads, spec check-id aliases, interval validation, safe automatic fixes, status counts/exit mapping, plain check rendering, watch snapshot envelopes, and injectable watch loop. |
+| `update.py` | Staged update/version-check/changelog/info/rollback engine with checksum verification, verification hooks, archive safety checks, staged-copy re-verification, and atomic promotion. |
+| `uninstall.py` | Manifest-driven uninstall planner/executor with known-location fallback, marker-block removal, protected-path guards, dry-run, confirmation flow, keep-config/keep-data policy, and reporting. |
+| `tui.py` | Optional Rich dashboard, Textual doctor app, ASCII fallback, capability detection, and explicit unavailable/fallback behavior. |
+| `installer.py` | A03 installer-compatible layout resolution, v2 tab manifest formatting/writing, manifest construction from installed files, installed-manifest loading, verification helper, shell PATH marker blocks, and machine-readable hook contract. |
+| `integration.py` | A03 bridge invocation normalization (`LifecycleInvocation`), action aliases, stream/env/json/interactive/dry-run resolution, fallback command construction, route flags, and integration contract. |
+| `cli.py` | Argparse-based lifecycle CLI for `doctor`, `update`, `uninstall`, `version`, and `rollback`, with JSON/plain/Markdown output, report export, error payloads, and documented exit-code mapping. |
 
-## Protocol and contracts
+## Command surface
 
-- **Draft model protocol** (`DraftModel`): `vocab_size()`, `propose(request,
-  response, error)`, and default `propose_batch(...)`. A response either fills
-  `steps` (linear conditional distributions) or sets `has_tree=true` and fills
-  a `ProposalTree`. `DraftRequest` carries request/slot, optional prefix,
-  start position, max tokens, tree budget, temperature/top-k/top-p, greedy,
-  EOS, allowed-token mask, and RNG seed/stream.
-- **Candidate distributions**: `DraftStep::candidates` and
-  `ProposalNode::draft_next` are normalized over their candidate support. A
-  top-k list therefore defines q as the renormalized truncated draft
-  distribution; rejection sampling remains exact with respect to that q.
-- **Proposal tree**: node 0 is a virtual root (`token = kInvalidToken`,
-  depth 0). Each node stores its token, parent, depth, conditional draft
-  probability, cumulative path probability, child ids, and the conditional
-  next-token distribution at that context. `build_proposal_tree` accepts
-  linear responses or explicit trees, prunes to `max_depth`/`max_nodes`/
-  `max_branching`, and validates parent/child/distribution consistency.
-- **Verification batch API** (`TargetVerifier`): `verify_batch(request,
-  response, error)` receives one `VerificationItem` per request containing the
-  proposal tree and returns `VerificationItemOutput` with one
-  `TargetNodeOutput` per context node: node 0 is the root/prefix context, node
-  id > 0 is the context ending in that proposal node's token. Outputs may be
-  raw logits (temperature/top-k/top-p applied by the sampler) or final
-  normalized probabilities (`has_probs=true`). `allowed_mask` is applied to
-  target probabilities.
-- **Acceptance sampling**:
-  - `Leviathan`: sample `x ~ q`; accept with `min(1, p(x)/q(x))`; on rejection
-    sample from normalized `max(0, p-q)`.
-  - `Multinomial`: draw independent `x ~ q` and `y ~ p`; accept when `x == y`,
-    otherwise emit `y` and stop. Output distribution is exactly `p`; acceptance
-    rate is the collision probability `sum_x q(x)p(x)`.
-  - `Greedy`: accept a proposal child equal to `argmax(p)`, otherwise emit
-    `argmax(p)`.
-  - Accepted leaf paths emit a target bonus token from the leaf's target
-    distribution. EOS and `max_new_tokens` stop emission immediately.
-- **Stats**: `AcceptanceStats` records passes, proposed/accepted draft tokens,
-  emitted tokens, rejected passes, bonus/replacement counts, direct fallbacks,
-  verification errors, and proposed/accepted histograms. Derived:
-  `acceptance_rate()`, `mean_accepted_drafts()`, `tokens_per_pass()`,
-  `rejection_rate()`.
-- **Adaptive draft length**: EMA of observed `accepted/proposed`; increases by
-  `increase_step` when EMA >= target, decreases by `decrease_step` when EMA <
-  target - `decrease_threshold`; warmup and minimum passes between changes;
-  `observe_error()` backs off on verification failure. Clamped to
-  `[min_tokens, max_tokens]`; `min_tokens = 0` allows target-only operation.
-- **Self-speculation fallback**: `FallbackDraftModel` tries the external draft
-  model while healthy, then `SelfSpeculationSource::draft_head` and/or
-  `early_exit` according to `SelfSpeculationMode` (`Auto`, `DraftHead`,
-  `EarlyExit`, `Disabled`). Repeated external failures disable it. The decoder
-  also implements the same fallback directly and degrades to an empty-tree
-  target-only verification pass if both draft paths fail.
-- **Rejection/recovery**: `RecoveryManager::apply` commits
-  `base_position + emitted.size()` tokens and calls `KvRollbackPort::
-  truncate_kv(slot, keep_length)` to discard rejected/unused speculative KV.
-  `rollback_to_base` restores the pre-step position on verification failure.
-  `RecoveryResult` reports committed position, discarded draft count/tokens,
-  and fallback flag.
-- **Training hooks**: `DraftTrainingCollector` captures accepted, rejected,
-  and optionally bonus steps with draft token/prob, emitted token/target prob,
-  depth, context node, and target top-k. `DraftTrainingHookSet` dispatches
-  batches to host hooks; `compute_distillation_loss` and
-  `compute_candidate_distillation_loss` provide CE/KL/entropy/top-1 agreement
-  for draft distillation.
-- **Deterministic RNG hooks**: each request gets a stream derived from
-  `(rng_seed, request_id, start_position, rng_stream)`; the default provider is
-  deterministic xoshiro256**. Hosts can inject `CallbackRngProvider` or
-  `HookRandomSource` while preserving replayable seeds.
+The commands are reachable through the A03 `qwan-studio` route flags
+(`--doctor`, `--update`, `--uninstall`), the lifecycle package CLI, or
+`python -m studio.lifecycle`.
 
-## Expected speedup and bandwidth contribution (analytical, not measured)
+### `doctor`
 
-From `docs/spec/perf-budget.md` §4.2, a verification pass reads target weights
-once and emits `E[T]` tokens. For a linear draft of length `k` with i.i.d.
-per-token acceptance probability `alpha`:
+- Options: positional check selectors plus repeatable `--check`, `--exclude`,
+  `--group`, `--verbose`, `--strict`, `--fix`, `--watch`, `--interval`,
+  `--tui`, `--list-checks`, `--format {text,json,markdown}`, `--report/-o`,
+  `--json`, `--plain`, `--quiet`, and `--project/-p`.
+- Checks (22): `installer.manifest`, `installer.layout`,
+  `installer.command`, `runtime.python`, `runtime.executables`,
+  `runtime.toolchain`, `studio.assets`, `studio.state`, `studio.settings`,
+  `studio.onboarding`, `config.files`, `config.permissions`, `config.env`,
+  `completions.files`, `completions.shell_rc`, `path.environment`,
+  `path.writable`, `models.directories`, `models.artifacts`,
+  `indexes.files`, `indexes.studio_db`, `indexes.cache`.
+- Spec check ids such as `config.load`, `paths.home`, `python.version`,
+  `deps.textual`, `toolchain.*`, and `plugins.*` are mapped through aliases;
+  group names select every check in that group; prefixes are supported.
+  Unknown selectors produce warnings and a usage exit.
+- `--fix` is limited to safe actions: create missing QWAN state/studio/log/cache
+  directories and remove stale QWAN temp/staging files and dead lock files older
+  than 24 hours (plus explicit `.qwan-tmp-*` entries in the workspace). It never
+  edits config, specs, models, artifacts, or plugins.
+- `--watch` validates `0.5..60.0` seconds (default `2.0`), emits line snapshots
+  or NDJSON snapshots in JSON mode, and stays alive across transient check
+  errors.
+- `--tui` is rejected with `--json`/`--plain`, uses Textual when available, and
+  returns the documented unavailable exit code when it cannot run. Non-TUI
+  output uses Rich only on an interactive TTY and otherwise falls back to plain
+  text/Markdown.
 
-```text
-E[T] = (1 - alpha^(k+1)) / (1 - alpha)          (including target bonus token)
-effective target-pass speedup ~= E[T] / (1 + c_draft)
-effective weight bytes/token ~= B_weights / E[T]
-```
+### `update`
 
-where `c_draft` is draft cost in target-pass equivalents. Examples:
+- Options include `--from`/positional source, `--check`, `--channel`,
+  `--version`, `--dry-run`, `--rollback`, `--to`, `--info`, `--changelog`,
+  `--force`, `--allow-downgrade`, `--offline`, `--root`, `--state-file`,
+  `--expected-sha256`/`--sha256`, `--checksum-file`, `--timeout`,
+  `--local-version`, and `--component` (only `all` is accepted).
+- Sources may be a local directory, archive, local release-feed JSON, or URL.
+  Offline mode forbids network resolution.
+- Version decision covers channels, equality, downgrade refusal (unless
+  allowed/forced), content-digest comparison when version metadata is absent,
+  and dry-run/check/info/changelog plans that make no changes.
+- Artifact verification supports `SHA256SUMS`, an explicit checksum file,
+  explicit digest, per-file size/hash manifests, safe tar traversal and symlink
+  checks, registered/manual verification hooks, and a post-copy staged digest
+  comparison before promotion.
+- Updates stage into the managed toolchain root and activate atomically via
+  `versions/<id>` and the `current` pointer. The engine never compiles, builds,
+  or executes toolchain contents.
 
-| alpha | k | E[T] | weight bytes/token vs baseline | speedup with c_draft=0.2 |
-|---:|---:|---:|---:|---:|
-| 0.6 | 4 | 2.306 | 0.434x | 1.92x |
-| 0.7 | 4 | 2.773 | 0.361x | 2.31x |
-| 0.8 | 4 | 3.362 | 0.297x | 2.80x |
-| 0.9 | 4 | 4.095 | 0.244x | 3.41x |
-| 0.8 | 2 | 2.440 | 0.410x | 2.03x |
+### `uninstall`
 
-For the Model B reference in `perf-budget.md` (17.70 MB weights + 4.19 MB KV
-+ 0.05 MB activations = 21.94 MB/token at C=1024, 28.32M active params), at
-`alpha=0.8, k=4` and amortized KV reads, the target pass bytes/token fall from
-21.94 MB to about 6.53 MB (weights 5.27 + KV 1.25 + activations 0.015), a
-~3.36x reduction in target bandwidth per emitted token. With `c_draft=0.2`,
-the modeled memory-bound gain is ~2.8x (about 3.5k tok/s from the 1,277 tok/s
-baseline at `B_wall=40 GB/s, eta=0.70`), before compute limits.
+- Manifest discovery reads tab v2/JSON manifests from explicit paths and known
+  QWAN locations, with fallback to known command, completion, shell-rc, studio,
+  config, toolchain, cache, and state locations.
+- Plan actions cover manifest-declared files/trees, global commands/shims,
+  completions, QWAN shell marker blocks, studio assets, optional config purge,
+  and optional data/toolchain/cache/state purge.
+- Defaults preserve config (`--keep-config`) and remove data/studio/toolchain
+  payloads unless `--keep-data` is passed. `--purge-config` and
+  `--purge-data`/`--purge` are explicit opt-ins. `--dry-run`, `--yes`/`--force`,
+  `--no-input`, `--manifest`, `--command`, `--all-toolchain`, and repeatable
+  `--component` (only `all`) are supported.
+- Safety checks reject protected system/home/project paths, paths outside
+  managed roots, symlink traversal, and model data under the QWAN home; manifest
+  entries targeting protected locations are skipped or refused and reported.
+- Shell rc edits remove only QWAN marker-delimited blocks and preserve surrounding
+  user content. Destructive non-interactive runs require `--yes`; cancellation
+  maps to exit 9, missing confirmation to exit 2.
+- The Python package itself is never removed; output explains the package
+  removal hint where applicable.
 
-**Compute caveat:** verification computes `k+1` token positions per pass, so
-compute per emitted token scales by `(k+1)/E[T]`. For `alpha=0.8, k=4` that is
-`5/3.36 = 1.49x` more target FLOPs per emitted token. Model B is already near
-the CPU planning compute band in `perf-budget.md`; speculative decoding is
-therefore primarily a **bandwidth amortization** win for bandwidth-bound
-decode (small active params, low-bit weights, or iGPU-assisted compute), and
-can be slower than baseline when acceptance is low or compute-bound. The
-adaptive controller targets `alpha=0.7` and backs off toward `k=1`/`0` to
-avoid wasted verification compute; `c_draft` should be kept small (draft head
-or early exit) for the best net gain.
+### `version` and `rollback`
 
-## Integration notes
+- `version` reports local version, Python/platform details, detected OS/arch,
+  optional UI availability, toolchain path/current/previous installs, rollback
+  state, and installed manifest metadata (`--short`, `--native`, JSON, export).
+- `rollback` activates the previous or explicitly requested install id through
+  `RollbackManager`, returns an `UpdateResult`-compatible payload, supports
+  `--root`/`--state-file`, and emits JSON/text/export output.
 
-- **CMake/build:** `CMakeLists.txt` currently globs `src/runtime/dense`,
-  `ops`, `attention`, `loader`, and `train` into the `qwan` library, while
-  `qwan_run` recursively globs all `src/runtime/*.cpp`. Add
-  `src/runtime/spec/*.cpp` to `QWAN_LIB_SOURCES` (or link the spec sources
-  into the runtime target) so library consumers can use the module; this file
-  is outside A05 ownership and was not edited.
-- **Runtime adapter:** implement `TargetVerifier::verify_batch` over the
-  target `GraphExecutor`/KV cache, running prefix + tree nodes with a tree
-  attention mask and returning logits/probs for root and each node. Implement
-  `KvRollbackPort::truncate_kv` over `attention::KvCache` (or the runtime
-  sequence manager) to trim speculative tokens after each pass.
-- **Draft adapter:** wrap a small draft model or n-gram table in
-  `DraftModel`/`CallbackDraftModel`; for self-speculation implement
-  `SelfSpeculationSource::draft_head` (target hidden state -> draft lm head)
-  and/or `early_exit` (intermediate layer logits) via
-  `CallbackSelfSpeculationSource`.
-- **Scheduler:** call `SpeculativeDecoder::step_batch` once per scheduler step
-  with all active requests; it batches draft proposals and target
-  verification. Use `DecodeStepResult::emitted_tokens` as the only tokens
-  counted as neural decode; rejected draft tokens are never counted.
-- **Training:** attach a `DraftTrainingCollector` and `DraftTrainingHook` to
-  periodically distill the draft from target top-k traces; enable
-  `SpecConfig::capture_training` to populate trace top-k.
-- **Determinism:** pass fixed `rng_seed`/`rng_stream` per request; use
-  `DeterministicRngProvider` (default) or a replayable `CallbackRngProvider`.
+## Structured APIs
 
-## Assumptions / open items
+- CLI wrappers return process exit codes (`int`) and accept request/options
+  objects, argv, injected env/streams, and bridge keywords. `run_action` returns
+  the shared dispatch result; the action-specific package helpers (`run_doctor`,
+  etc.) return exit codes.
+- Library APIs return structured objects for embedding:
+  `doctor.run_doctor()` → `HealthReport`; `update.update_toolchain()` →
+  `UpdateResult`; `uninstall.build_uninstall_plan()` → `UninstallPlan`,
+  `uninstall.execute_uninstall_plan()` → `UninstallResult`, and
+  `uninstall.uninstall()` → `(plan, result)`; `rollback.RollbackManager`
+  exposes activation/rollback/state methods; `version` exposes parsing,
+  comparison, channel, and detection helpers.
+- Reports and results provide `to_dict()` payloads with stable schemas
+  (`qwan.studio.lifecycle.v1` and command-specific payload/error envelopes).
+- Exit codes: `0` ok, `1` failure/strict warning, `2` usage/confirmation,
+  `3` source error, `4` not found, `5` conflict/downgrade, `6` permission,
+  `7` backend, `8` integrity, `9` cancelled, and `12` TUI unavailable.
 
-- `docs/spec/perf-budget.md` was present; `perf-stack.md`, `perf-measure.md`,
-  `perf-kernels.md`, and `perf-api.md` were not present in `docs/spec/` at
-  implementation time. APIs follow the perf-budget worksheet terminology
-  (`spec_tokens_pass`, `B_step`, `tokens_step`, `exit_layers`).
-- Target verification is expected to return a distribution for the root and
-  every materialized proposal node; missing nodes are reported as errors and
-  trigger rollback. The module does not own model execution or KV storage.
-- Draft distributions are normalized over their candidate support; callers
-  wanting full-vocabulary q should return full candidate lists. Top-k lists are
-  treated as renormalized truncated q, which preserves exact target sampling.
-- No tests/builds were run per swarm rules; runtime validation is deferred to
-  integration/CI.
+## A03 integration
+
+- `installer.py` mirrors the shell installer's v2 tab manifest and layout
+  contract (`bin_dir`, `data_dir`, `config_dir`, state/cache/log paths,
+  toolchain root, component list, route flags, PATH block markers).
+- `integration.py` accepts the keyword shapes used by
+  `studio.entry.lifecycle_bridge` (`request`, `options`, `argv`/`args`,
+  `project`/`project_path`, `json_mode`, `interactive`, `dry_run`, `env`,
+  `stream`/`out`/`stdout`, `err`/`stderr`), normalizes them, and preserves
+  bridge JSON mode across every command including errors.
+- Package-level dispatch functions match the bridge's candidate names; the
+  existing A03 bridge and entry files were read only and not modified.
+- `__main__.py` provides a standalone fallback command path.
+
+## Static verification and limitations
+
+- Inspected module definitions, cross-module imports, CLI dispatch, bridge
+  compatibility, report serialization, path guards, update verification flow,
+  uninstall planning semantics, and optional UI fallback paths.
+- No runtime execution, unit tests, type checking, linting, formatting checks,
+  compilation, or interactive TUI launch was performed in this pass, so runtime
+  behavior remains to be exercised by the integration/QA stage.
+- Network download, real installer manifests, and Textual/Rich installations
+  were not exercised; code paths are structured for dependency injection and
+  conservative fallback.
+- A03 entry/installer files and other agents' uncommitted work were not modified
+  or committed. Only `cli/src/studio/lifecycle/`, this report, and the A05 claims
+  entry are owned changes.

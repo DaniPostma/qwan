@@ -312,3 +312,36 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
 - Similarity, anomaly, cluster, and drift values are computed locally from index vectors and labeled with their method; unavailable or empty data is never coerced to a plausible zero.
 - `docs/swarm/A28-report.md` is rewritten for the Run 4 similarity explorer, superseding the Run 3 A28 compiler-backend report that previously occupied that path.
 - No agent compiles, builds, runs, tests, checks, or lints during this pass; verification is by inspection only.
+
+## Run 4 — Studio Lifecycle: Doctor, Update, Uninstall (A05)
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A05 | Studio Lifecycle | `cli/src/studio/lifecycle/`, `docs/swarm/A05-report.md` | complete — landed `qwan-studio` doctor/update/uninstall lifecycle, version checks, rollback, health reports, optional Rich/Textual diagnostics, structured APIs, and A03 entry/installer integration hooks |
+
+### Run 4 A05 conventions
+
+- `cli/src/studio/lifecycle/` is self-contained and standard-library only at
+  import time; Rich and Textual remain lazy optional layers. It does not modify
+  or depend on the older `cli/src/commands/update/`, `uninstall/`, or `doctor/`
+  packages.
+- `doctor` supports the 22 grouped full-stack checks, spec check-id aliases,
+  selectors, `--fix` limited to safe directory/stale-temp/lock cleanup,
+  `--watch`, strict mode, JSON/Markdown/plain export, and optional TUI fallback
+  with documented exit codes.
+- `update` verifies artifacts through SHA256SUMS, explicit SHA-256, safe tar
+  validation, and registered verification hooks; it stages into the managed
+  toolchain tree and activates atomically via `versions/<id>` plus the `current`
+  pointer. It never compiles, builds, or executes toolchain contents.
+- `uninstall` is manifest-driven with known-location fallback, protected-path
+  guards, shell marker-block-only removal, dry-run, explicit confirmation,
+  config-preserving default behavior, and preservation of the Python package
+  and model/project paths.
+- A03 integration hooks mirror the shell installer's v2 tab manifest and route
+  flags, expose the bridge's dispatch function names, normalize bridge
+  invocation keywords/streams/JSON mode, and provide `python -m studio.lifecycle`.
+- `docs/swarm/A05-report.md` is rewritten for this Run 4 lifecycle package,
+  superseding the Run 3 speculative-decoding report that previously occupied
+  that path.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass;
+  verification is by inspection only.
