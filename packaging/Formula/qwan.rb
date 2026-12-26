@@ -1,76 +1,83 @@
 class Qwan < Formula
-  include Language::Python::Virtualenv
-
-  desc "Self-contained neural retrieval and inference CLI with a Textual TUI"
+  desc "Local-first neural retrieval engine, CLI, and Studio workbench"
   homepage "https://github.com/DaniPostma/qwan"
-  url "https://github.com/DaniPostma/qwan.git",
-      tag:      "v2.0.0"
+  version "2.0.0"
   license "MIT"
-  head "https://github.com/DaniPostma/qwan.git", branch: "main"
+
+  # Prebuilt platform artifacts published by the release workflow. The URLs are
+  # the release targets; the checksum digits are release-gate pins that must be
+  # replaced from packaging/checksums/SHA256SUMS (or the rendered release
+  # manifest) before submitting this formula or opening a tap PR.
+  on_macos do
+    if Hardware::CPU.arm?
+      url "https://github.com/DaniPostma/qwan/releases/download/v2.0.0/qwan-2.0.0-darwin-aarch64.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    else
+      url "https://github.com/DaniPostma/qwan/releases/download/v2.0.0/qwan-2.0.0-darwin-x86_64.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    end
+  end
+
+  on_linux do
+    if Hardware::CPU.arm?
+      url "https://github.com/DaniPostma/qwan/releases/download/v2.0.0/qwan-2.0.0-linux-aarch64.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    else
+      url "https://github.com/DaniPostma/qwan/releases/download/v2.0.0/qwan-2.0.0-linux-x86_64.tar.gz"
+      sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+    end
+  end
 
   depends_on "python@3.12"
 
-  resource "linkify-it-py" do
-    url "https://files.pythonhosted.org/packages/eb/8a/96f4a7347bf753e2b383d4b6234ad3a913549015472884c85ff3705b6663/linkify_it_py-2.2.3.tar.gz"
-    sha256 "a0b0f5a80780d0898e414976c3f1aebba64247f2cdcefaa3f9565a8e1af7a767"
-  end
-
-  resource "markdown-it-py" do
-    url "https://files.pythonhosted.org/packages/d6/42/7307c420a8571c10f5a10ecc9f5cccbb433093f4ba69e03f32efb09e05e6/markdown_it_py-4.4.0.tar.gz"
-    sha256 "fd3818d620986c906b06e15cd8d2013a55fe58c948ce1fe6f2ebf926145a0503"
-  end
-
-  resource "mdit-py-plugins" do
-    url "https://files.pythonhosted.org/packages/29/89/fdbd5e6b47375564709eacb00d1c546e5f707d2a4e834e40ba8e7f77460d/mdit_py_plugins-0.8.0.tar.gz"
-    sha256 "7a6e8cfb7e01906ea60ac6d81b2375090a06e32484fcf2f6aa55dd56b00c3c26"
-  end
-
-  resource "mdurl" do
-    url "https://files.pythonhosted.org/packages/d6/54/cfe61301667036ec958cb99bd3efefba235e65cdeb9c84d24a8293ba1d90/mdurl-0.1.2.tar.gz"
-    sha256 "bb413d29f5eea38f31dd4754dd7377d4465116fb207585f97bf925588687c1ba"
-  end
-
-  resource "platformdirs" do
-    url "https://files.pythonhosted.org/packages/b8/8d/c3b0840a40572d99481fdec63432d5c628be59b9757f1c94252c6196a8b6/platformdirs-4.16.0.tar.gz"
-    sha256 "95b650a05a7ff99a7b1dc618e19ae3fd4711431d0bd42fef3ece7d4014b6a2ef"
-  end
-
-  resource "pygments" do
-    url "https://files.pythonhosted.org/packages/79/ed/5d12f19e8ad5e6a2ba0e1e10cdb1de6ee77a266065dc893645412aeb82bc/pygments-2.21.1.tar.gz"
-    sha256 "53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d"
-  end
-
-  resource "rich" do
-    url "https://files.pythonhosted.org/packages/c0/8f/0722ca900cc807c13a6a0c696dacf35430f72e0ec571c4275d2371fca3e9/rich-15.0.0.tar.gz"
-    sha256 "edd07a4824c6b40189fb7ac9bc4c52536e9780fbbfbddf6f1e2502c31b068c36"
-  end
-
-  resource "textual" do
-    url "https://files.pythonhosted.org/packages/00/21/39a76b01bd5eea82a04baaca7580e105d8c59450df03998345bb2cfb307b/textual-8.2.8.tar.gz"
-    sha256 "3f106a9fbc73e39dd266c9712432087de78a6d644084c7c241d6a25c3169115b"
-  end
-
-  resource "typing-extensions" do
-    url "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz"
-    sha256 "dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5"
-  end
-
-  resource "uc-micro-py" do
-    url "https://files.pythonhosted.org/packages/78/67/9a363818028526e2d4579334460df777115bdec1bb77c08f9db88f6389f2/uc_micro_py-2.0.0.tar.gz"
-    sha256 "c53691e495c8db60e16ffc4861a35469b0ba0821fe409a8a7a0a71864d33a811"
-  end
-
   def install
-    virtualenv_install_with_resources
+    bin.install "bin/qwan", "bin/qwan-studio"
 
-    bash_completion.install "packaging/completions/qwan.bash" => "qwan"
-    zsh_completion.install "packaging/completions/qwan.zsh" => "_qwan"
-    fish_completion.install "packaging/completions/qwan.fish" => "qwan.fish"
-    man1.install "packaging/man/qwan.1"
+    %w[qwan-compile qwan-run].each do |helper|
+      bin.install "bin/#{helper}" if (buildpath/"bin"/helper).executable?
+    end
+
+    if (buildpath/"lib/qwan").directory?
+      (lib/"qwan").mkpath
+      (lib/"qwan").install (buildpath/"lib/qwan").children
+    end
+
+    man1.install "share/man/man1/qwan.1", "share/man/man1/qwan-studio.1"
+
+    bash_completion.install(
+      "share/bash-completion/completions/qwan" => "qwan",
+      "share/bash-completion/completions/qwan-studio" => "qwan-studio",
+    )
+    zsh_completion.install(
+      "share/zsh/site-functions/_qwan" => "_qwan",
+      "share/zsh/site-functions/_qwan-studio" => "_qwan-studio",
+    )
+    fish_completion.install(
+      "share/fish/vendor_completions.d/qwan.fish" => "qwan.fish",
+      "share/fish/vendor_completions.d/qwan-studio.fish" => "qwan-studio.fish",
+    )
+
+    if (buildpath/"share/applications/qwan-studio.desktop").exist?
+      (share/"applications").mkpath
+      (share/"applications").install "share/applications/qwan-studio.desktop"
+    end
+    if (buildpath/"share/icons/hicolor/scalable/apps/qwan-studio.svg").exist?
+      (share/"icons/hicolor/scalable/apps").mkpath
+      (share/"icons/hicolor/scalable/apps").install "share/icons/hicolor/scalable/apps/qwan-studio.svg"
+    end
+    if (buildpath/"share/metainfo/io.qwan.Studio.metainfo.xml").exist?
+      (share/"metainfo").mkpath
+      (share/"metainfo").install "share/metainfo/io.qwan.Studio.metainfo.xml"
+    end
+    if (buildpath/"share/doc/qwan").directory?
+      (share/"doc/qwan").mkpath
+      (share/"doc/qwan").install (buildpath/"share/doc/qwan").children
+    end
   end
 
   test do
     assert_match version.to_s, shell_output("#{bin}/qwan --version")
-    assert_match "Usage", shell_output("#{bin}/qwan --help")
+    assert_predicate bin/"qwan-studio", :executable?
+    assert_match(/studio/i, shell_output("#{bin}/qwan-studio --help"))
   end
 end
