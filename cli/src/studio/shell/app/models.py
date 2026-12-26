@@ -717,16 +717,16 @@ class DividerPlan:
     min_first: int
     max_first: int
     collapsible: bool = True
+    first_extent: int = 0
 
     def aria_label(self) -> str:
         if self.orientation == "horizontal":
-            width = self.rect.x
             return (
-                f"Resize {self.first_pane}, width {self.rect.x} cells, "
+                f"Resize {self.first_pane}, width {self.first_extent} cells, "
                 f"range {self.min_first} to {self.max_first}"
             )
         return (
-            f"Resize {self.first_pane}, height {self.rect.y} cells, "
+            f"Resize {self.first_pane}, height {self.first_extent} rows, "
             f"range {self.min_first} to {self.max_first}"
         )
 
