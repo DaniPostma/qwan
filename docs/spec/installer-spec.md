@@ -1170,6 +1170,71 @@ Explicit purge flags:
   human suffix only in human text, booleans `true`/`false` in JSON, paths
   verbatim (escaped for JSON), stable sorting by path.
 
+---
+
+## 11. Platform matrix and boundaries
+
+Detailed detection rules, filesystem checks, shell integration edge cases,
+WSL/Rosetta behavior, and package-manager parity are normative in
+[`installer-platforms.md`](installer-platforms.md). The supported matrix for
+the shell installer and `qwan-studio` artifacts is:
+
+| Platform | Supported architectures | Status | Notes |
+|---|---|---|---|
+| Linux (glibc, kernel ≥ 4.14 class) | `x86_64`, `arm64` | **Tier 1 supported** | Prebuilt per-arch artifacts; glibc floor declared in artifact/manifest; systemd not required. |
+| WSL2 (Ubuntu/Debian/etc.) | `x86_64`, `arm64` | **Tier 1 supported as Linux** | Install inside Linux filesystem (`$HOME` under `/home`), not `/mnt/c`; no automatic Windows PATH/terminal integration. |
+| macOS ≥ 12 | `x86_64`, `arm64` | **Tier 1 supported** | Per-arch artifacts; Rosetta shell prefers native arch when host supports it, with explicit override; no notarization guarantee claims until release pipeline signs/notarizes; Gatekeeper quarantine handling documented. |
+| Linux musl (Alpine et al.) | any | Unsupported by standard artifact | Fail exit `14` with guidance to use a matching musl artifact if published or native package; never copy glibc artifact and hope. |
+| WSL1 | — | Unsupported | Detect and fail `14`; upgrade to WSL2. |
+| Termux/Android | — | Unsupported | Fail `14`; no fake support. |
+| Native Windows (cmd/PowerShell/Git Bash) | — | **Out of scope for shell installer** | No `curl | sh` contract; PowerShell/MSI/winget packaging may be specified separately in a future revision. Git Bash/MSYS/Cygwin are not Linux and fail `14`. |
+| Containers (Linux) | `x86_64`, `arm64` | Supported with explicit prefix | Run as root with `--prefix /usr/local`, use `--no-modify-path`; no host shell rc integration. |
+| Package-manager targets (Homebrew, AUR, Docker, Nix, Debian/Ubuntu, RPM) | per recipe | Supported distributions | Must expose `qwan-studio` and parity assets per `installer-platforms.md`; package managers own install roots and removal. |
+
+Rules:
+
+- A platform/arch combination without a published artifact fails with exit
+  `14` and a message naming the platform, architecture, and available
+  artifacts. It MUST NOT attempt to build from source, run pip, or install a
+  different architecture's artifact.
+- Architecture must match the process that will execute the launcher. For
+  macOS under Rosetta (`sysctl.proc_translated == 1`), the installer follows
+  the native preference rule in `installer-platforms.md`; if an explicit
+  `--arch`/`QWAN_ARCH` is supplied it must match the artifact and payload
+  compatibility checks. The launcher probe catches remaining architecture
+  mismatches with exit `8`/`14` before activation.
+- WSL detection is advisory for messaging/prefix checks only; WSL2 uses the
+  normal Linux artifact and Linux compatibility detection. Installer must not
+  rewrite Windows PATH or invoke `cmd.exe`/PowerShell.
+- macOS quarantine: a downloaded artifact may carry `com.apple.quarantine`
+  from the browser/downloader; the installer does not run `xattr -d` by
+  default, but `doctor` reports blocked execution and docs explain
+  Gatekeeper handling. `curl` downloads typically do not set quarantine;
+  local browser downloads do.
+- Filesystem requirements: symlink support and executable permission bits are
+  required (`$HOME` on a noexec mount or FAT/NTFS mount without symlinks
+  fails validation with exit `14`/`6` and suggests a supported prefix).
+  `$LIB_DIR` and staging must be on the same filesystem.
+- Case-insensitive filesystems are allowed but the installer does not create
+  paths differing only by case. Paths containing newlines/NUL are rejected.
+- Terminal requirements: full-screen TUI requires a POSIX PTY or compatible
+  terminal with UTF-8/ANSI (or declared ASCII/reduced tier). Headless and
+  subcommands work over pipes; default `qwan-studio` without TTY exits `12`.
+
+### 11.1 Package-manager parity
+
+Package recipes are alternate distributors, not alternate products. Each
+MUST install `qwan-studio` (or a wrapper/symlink to the same bundled entry
+point), the `qwan` command, `qwan-tui` compatibility alias where practical,
+completions, and manual pages; MUST NOT run compilers or dependency
+resolvers in post-install scripts; MUST NOT edit user rc files or install
+into a user's `~/.local`; and MUST write no installer ownership manifest.
+Runtime config/data/state/cache paths remain the same XDG/platform paths so a
+user switching distribution methods keeps projects/models/config. Package
+removal leaves user data/projects intact. Exact path mappings and per
+ecosystem obligations are in [`installer-platforms.md`](installer-platforms.md).
+
+
 
 
 
