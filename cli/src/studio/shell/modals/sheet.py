@@ -405,15 +405,7 @@ class SheetController:
     def _restore(self, existing: Optional[Any] = None) -> str:
         lookup = existing if existing is not None else self.focus_lookup
         saved = self._saved_restore()
-        if callable(lookup):
-            result = saved.resolve(lookup)
-        elif lookup is not None:
-            result = saved.resolve(lookup)
-        else:
-            candidates = {saved.original, "main"}
-            candidates.update(saved.fallbacks)
-            candidates.discard("")
-            result = saved.resolve(candidates)
+        result = saved.resolve(lookup if lookup is not None else {saved.original, "main"})
         self.last_restore = result
         self.background_focus = result.target
         self.announcement = result.announced or f"{self.title} closed"
@@ -619,7 +611,7 @@ class SheetController:
     def handle_key(self, key: Any) -> KeyResult:
         normalized = normalize_key(key)
         result = KeyResult(key=normalized)
-        if not self.state.open and normalized not in ("Esc", "Escape"):
+        if not self.state.open:
             return result
         if normalized in ("Esc", "Escape", "Ctrl-C") or normalized.startswith("Ctrl-C"):
             context = self._escape_context()
@@ -657,7 +649,12 @@ class SheetController:
             result.value = str(self.state.scroll)
             result.announcement = f"Scroll {self.state.scroll}"
             return result
-        if normalized in ("Left", "Right") and self.spec.resizable and not self.state.is_busy:
+        if (
+            normalized in ("Left", "Right")
+            and self.spec.is_drawer
+            and self.spec.resizable
+            and not self.state.is_busy
+        ):
             delta = -2 if normalized == "Left" else 2
             size = self.resize(delta)
             result.handled = True
