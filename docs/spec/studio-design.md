@@ -1666,6 +1666,516 @@ with non-obvious behavior documents its keys in the help overlay and
 | Onboarding | `Everything stays on this machine. You can change these settings later.` | `Unlock the power of AI!` |
 | Quit during job | `Leave while training is running?` / `The run will be cancelled and the latest checkpoint kept.` / `[Stay] [Cancel run and leave]` | `Are you sure?` |
 
+---
+
+## 9. Neural retrieval network hero UX
+
+Studio's identity is a **local neural retrieval network**, not a generic model
+dashboard. Every screen must make the retrieval pipeline visible as a living
+system, and the Home and Query surfaces must make it the visual and functional
+hero. The network is both a navigational map and an honest instrument: it shows
+real counts, real states, real scores, and real provenance from local services;
+it never animates fabricated activity.
+
+### 9.1 Pipeline vocabulary and station order
+
+The canonical pipeline has nine stations in fixed left-to-right (wide) /
+top-to-bottom (narrow) order:
+
+```text
+source ─▶ ingest ─▶ chunk ─▶ index ─▶ query ─▶ candidates ─▶ score ─▶ RAG ─▶ explain
+  [S]       [I]      [c]      [#]      [Q]        [C]          [=]      [R]      [E]
+```
+
+- **source** — configured local folders/files/connectors feeding the corpus.
+- **ingest** — active/queued/failed ingestion work and queue controls.
+- **chunk** — produced document segments (count, size distribution, preview).
+- **index** — built local index(es), freshness, integrity, embedding model.
+- **query** — the user's query input/composer and recent queries.
+- **candidates** — retrieved passages ranked by the active retrieval mode.
+- **score** — decomposed relevance (lexical, semantic, fusion, rerank).
+- **RAG** — grounded answer generation using selected candidates (optional
+  stage; `disabled`/`off` when no generator/model is configured).
+- **explain** — trace, citations, evidence, version/reproducibility detail, and
+  feedback.
+
+Terminology is normative in UI copy: **source**, **ingest**, **chunk**,
+**index**, **query**, **candidate**, **score**, **RAG**, **explain**,
+**grounded**, **citation**, **stale**, **trace**. Earlier synonyms (`corpus`
+may label the aggregate of sources+chunks; `search`, `result`, `context`,
+`answer`) may appear in secondary copy only and MUST map to one of these
+stations.
+
+Each station has a stable id (`source`, `ingest`, `chunk`, `index`, `query`,
+`candidates`, `score`, `rag`, `explain`), a stable token
+(`retrieval.<station>` from §2.2), a shape/glyph (`stem` from §3.2/§3.3), and a
+palette action `Retrieval: Go to <station>`. Station ids are part of the view
+model and URL-like deep-link contract (`qwan studio --screen retrieval
+--station index`).
+
+### 9.2 Station contract
+
+Every station, whether rendered as a large hero node, a spine chip, a list row,
+or a trace stage, exposes the same semantic payload. Missing data is `None`
+with an explicit availability state — never coerced to `0`, `false`, or an
+empty list that looks like measured zero.
+
+| Station | Glyph Unicode / ASCII | Token | Primary metrics (visible) | States it can show | Enter/primary action |
+|---|---|---|---|---|---|
+| source | `□` / `[S]` | `retrieval.source` | source count, last scan, path count, changed files | default, focus, active, empty, error, stale | Open Ingest/Corpus source list (`g i`) |
+| ingest | `⇣` / `[I]` | `retrieval.ingest` | queued / running / done / failed counts, current doc, rate, ETA if real | default, focus, active, loading, error, empty, disabled | Open Ingest queue; pause/resume; add source |
+| chunk | `▪` / `[c]` | `retrieval.chunk` | chunk count, doc count, avg/median size, stale chunks | default, focus, active, loading, empty, stale, error | Open Index → Chunks tab, selected chunk preview |
+| index | `◈` / `[#]` | `retrieval.index` | index name, chunk count, embedding model, built age, size, integrity | default, focus, active, loading, error, empty, stale, disabled | Open Index health; verify; rebuild (confirm) |
+| query | `⌕` / `[Q]` | `retrieval.query` | last query, latency, recent count, active scope | default, focus, active, loading, error, empty, readonly | Focus Query composer (`g q` or `/`) |
+| candidates | `◇` / `[C]` | `retrieval.candidate` | candidate count, top score, top-k, filters | default, focus, active, loading, error, empty, stale | Open candidates list / focus top candidate |
+| score | `▰` / `[=]` | `retrieval.score` | score range, active mode (`lexical`, `semantic`, `hybrid`, `hybrid+rerank`), weights source | default, focus, active, error (unavailable component), empty, stale | Open ScoreBreakdown for selected candidate |
+| RAG | `✦` / `[R]` | `retrieval.rag` | grounding state (`grounded`/`partial`/`ungrounded`/`off`), citation count, generator model | default, focus, active, loading, error, empty, disabled, stale | Open answer/context; toggle citations |
+| explain | `⌂` / `[E]` | `retrieval.trace` | trace availability, stage count, total query ms, index/model versions | default, focus, active, loading, error, empty, stale | Open PipelineTrace for latest query |
+
+Station **availability** is explicit: `available`, `empty` (stage exists but
+has no data/build yet), `disabled` (stage not configured/enabled), `stale`
+(data from an older index/model/config snapshot), `error` (stage failed),
+`loading` (work in progress), `unavailable` (service cannot report metrics —
+show `— (unavailable)` with reason). The hero, spine, and station detail MUST
+use the same availability enum so a station never looks healthy in one place
+and broken in another.
+
+### 9.3 Hero surfaces
+
+#### 9.3.1 Home — large retrieval network hero
+
+Home is the product front door and the network's showcase. Layout on `Wide`
+and `Comfortable` (≥100 cols):
+
+```text
+╭─ Home ────────────────────────────────────────────── Project: atlas · profile: local ─╮
+│                                                                                        │
+│  NEURAL RETRIEVAL NETWORK                                          1,240 chunks · 84 docs │
+│                                                                                        │
+│   □ source ──▶ ⇣ ingest ──▶ ▪ chunk ──▶ ◈ index ──▶ ⌕ query                           │
+│   12 sources    3 running   1,240       fresh        4 recent                         │
+│                 ▰▰▱▱ 42%    84 docs     built 2m ago                                   │
+│                                                       │                                │
+│                                                       ▼                                │
+│   ✦ RAG ◀── ▰ score ◀── ◇ candidates ◀────────────────┘   ⌂ explain                    │
+│   ✓ grounded   hybrid+rerank   8 of 1,240     trace ready · 3 stages · 42 ms          │
+│   3 citations   lexical .38 · sem .71 · rerank +.12                                    │
+│                                                                                        │
+│  [ Run a query ]  [ Add sources ]  [ Rebuild index ]         Last activity 2m ago       │
+│                                                                                        │
+│  Next best actions                                                                      │
+│  • Review 1 failed ingest item (permission denied)      → open Ingest                  │
+│  • Verify index after corpus change                     → open Index                   │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+At `Standard` (80–99) the network renders as two compact rows of stations
+(sources→index, query→explain) with counts below each; at `Compact`/`Narrow`
+(48–79) the large graph collapses to a **station list** of 9 rows (glyph,
+station name, primary metric, state word), scrolling within the pane, with
+selection and Enter navigation preserved. The ASCII mode uses `+--+` frames,
+`->` arrows, `[S] [I] ...` labels, and `[####----] 42%` bars. Reduced motion
+freezes edge flow and keeps a `live` label; the graph never disappears.
+
+Hero content rules:
+
+- Headline block always shows the **most important network truth in one
+  sentence** above the graph, generated from station states: e.g. `Index is
+  ready · 1,240 chunks from 84 documents · last built 2m ago`, or `No index
+  yet · add sources to begin`, or `Index is stale · 4 sources changed since
+  build`.
+- Every station shows at least: name, state glyph/word, and one real metric or
+  an explicit state (`not built yet`, `disabled`, `unavailable`).
+- Active/error/stale stations float their specific next action in the hero
+  footer (e.g. `Review 1 failed ingest item`), max 2 recommended actions plus
+  the 3 primary actions (`Run a query`, `Add sources`, `Rebuild index`).
+- The hero is fully focusable: `Tab`/arrow keys walk stations in pipeline
+  order (wrapping), Enter opens the station, `o` opens the focused station's
+  primary action, `?` shows hero keys. Hovering previews the station card;
+  click selects and activates on second click or Enter.
+- The graph is deterministic for identical snapshot: node positions stable,
+  no random particle drift, no unlabeled edges. Edge labels appear on focus or
+  when space allows (`8 candidates`, `3 citations`).
+- The hero has an accessible textual equivalent (`aria_label`/summary) that
+  lists every station with its state and metrics in reading order, and
+  `GraphCanvas` always ships the station-list fallback (§9.8).
+
+If no project is open, the hero is not shown as an empty graph; Home shows the
+no-project empty state with `Initialize project` / `Open project` and an
+explanation of what the network will show. If the project has no index yet, the
+hero renders the network in `empty` states with a single clear onboarding CTA
+(`Add sources`, then `Build index`), not a fake demo graph.
+
+#### 9.3.2 Persistent retrieval spine (every screen)
+
+The **RetrievalSpine** (`shell.retrieval-spine`, §4.1) is a 1-row summary of
+the same stations, always derived from the same snapshot as the hero:
+
+```text
+[S] 12 sources  [I] 3 running  [c] 1,240  [#] index fresh  [Q] query  [C] 8  [=] .71  [R] grounded 3  [E] trace
+```
+
+- At 100–119 cols: compact labels + counts (`sources 12 · ingest 3 · chunks
+  1,240 · index fresh · candidates 8 · grounded 3`).
+- At 60–99: icon + one count/health per stage, current station highlighted,
+  truncates right-to-left with `+N` overflow; still focusable and navigable
+  with Left/Right + Enter.
+- At 48–59: collapses to a single status chip in the status bar context
+  (`◈ index fresh · 1,240 chunks` or the highest-severity station: `! index
+  stale · rebuild`), with palette/deep-link access to every station.
+- Active station is always marked with `▌`/`>` plus bold, never color alone.
+  A failed stage shows `✕`/`x` + word; stale shows `!` + `stale`.
+- Spine is read-only summary; clicking/selecting a station navigates or opens
+  that station's screen/panel. It never starts jobs directly.
+
+#### 9.3.3 Retrieval / Query screen — the working hero
+
+The Query screen is the operational heart of the network. At ≥100 cols:
+
+```text
+╭─ Retrieval › Query ──────────────────────────────── index: atlas-v3 · hybrid+rerank ─╮
+│ ⌕ Query  What changed in the indexing pipeline?                     [Run ⏎] [Clear]   │
+│          scope: atlas-v3 · top 8 · rerank on · filters: none                          │
+├──────────────────────────────────────────────┬───────────────────────────────────────┤
+│ ◇ Candidates (8 of 1,240)  sort: score ▼     │ ⌂ Explain · candidate 2 of 8          │
+│ ▌2  docs/indexing.md#L40-L58  0.84           │ score 0.84                            │
+│     ▰▰▰▰▰▰▰▰▱▱ lex .38 · sem .71 · rerank +.12 │ lexical  .38  ▰▰▰▰▱▱▱▱▱▱  0.38          │
+│     ✓ cited · passage about chunk boundaries │ semantic .71  ▰▰▰▰▰▰▰▱▱▱  0.71          │
+│ 3  docs/ingest.md#L12-L30     0.79           │ fusion   .65  ▰▰▰▰▰▰▱▱▱▱  0.65          │
+│     ▰▰▰▰▰▰▰▰▱▱ ✓ cited                       │ rerank   +.12 ▰▰▱▱▱▱▱▱▱▱  +0.12          │
+│ 4  notes/design.md#L88-L104   0.61           │ weights: lex .35 · sem .65 · rr 1.0      │
+│     ▰▰▰▰▰▰▱▱▱▱ unsupported                   │ provenance: index atlas-v3 · emb bge-m3  │
+│                                               │ built 2m ago · query 42 ms · trace [E]  │
+├──────────────────────────────────────────────┴───────────────────────────────────────┤
+│ ✦ Grounded answer  ✓ grounded (3 citations)                                          │
+│ Indexing extracts chunks at heading boundaries, then embeds each chunk [1].          │
+│ Boundary-aware chunking preserved section context [2]; see also [3].                 │
+│ Evidence: 2 claims supported · 0 unsupported · [Open citations] [Copy answer]         │
+╰───────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+Layout priorities at narrower widths: `Narrow`/`Compact` stacks Query
+composer → answer/grounding → candidates list → explain/score drawer (focus
+opens detail; Back returns). The Query screen MUST always expose: composer,
+scope + retrieval settings summary, candidate list (or empty state), selected
+candidate score breakdown, grounding badge, citation access, trace access, and
+rerun/cancel. It MUST NOT hide the score breakdown behind a mode the keyboard
+cannot reach; `e` toggles explain, `d` toggles debug score detail, `c` toggles
+citations.
+
+While a query is running, prior results remain visible but dimmed only via a
+small inline indicator (never body-text dimming): `Querying… · 42 ms` with
+Cancel; if a new query supersedes an old one, the old results are labeled
+`results for "previous query"` until replaced. Never show stale results as if
+they answered the new query.
+
+### 9.4 Per-screen retrieval visibility matrix
+
+Legend: **Hero** = full `RetrievalNetworkHero`; **Spine** = persistent
+retrieval spine; **Panel** = retrieval section/widget in context panel or
+secondary pane; **Link** = retrieval status/stations accessible via palette or
+a labeled link; **—** = not required.
+
+| Screen | Large hero | Spine | Retrieval content required | Minimum at narrow | Retrieval actions available |
+|---|---|---|---|---|---|
+| Home / Workspace | ✓ | ✓ | Hero + next actions + recent queries/ingest | Hero station list + primary actions | Query, add source, rebuild, open any station |
+| Retrieval / Query | Working hero (query+network) | ✓ | Composer, candidates, score, RAG, explain, citations | Stacked query/answer/list + detail drawer | Run/cancel/rerun, explain, citations, copy, feedback, open source |
+| Ingest / Corpus | — | ✓ | IngestQueue, source list, corpus/chunk stats, chunk preview, failures | Queue state + add source + failure detail | Add source, pause/resume, cancel queued, retry failed, inspect chunk, rebuild |
+| Index | — | ✓ | IndexHealthCard, index list, chunks/docs browser, integrity, build controls | Index health + rebuild/verify | Verify, rebuild (confirm), inspect chunk, filter stale |
+| Chat | — | ✓ | Grounded answer/citations per turn, retrieval scope selector, open trace | Citations list + grounding badge + rerun retriever | Toggle retrieval, open source, copy citation, explain turn |
+| Run | — | ✓ | Retrieval context panel: top candidates, grounding badge, trace link, RAG toggle | Context strip + top candidate + trace link | Toggle retrieval, inspect context, open trace, rerun with/without RAG |
+| Inspect / Explorer | — | ✓ | Index tab: IndexHealthCard, chunk/document browser, embedding metadata, score preview | Index summary + table/detail drawer | Open chunk, verify index, jump to Query with chunk as context |
+| Graph | — | ✓ | Retrieval network graph mode/lens: pipeline topology, node counts, edge health; list fallback | Network list + inspector | Open station, highlight failed/stale, zoom/reset, inspect node |
+| Compiler | — | Optional | Output summary states whether retrieval artifacts (chunks/embeddings/index) were produced/failed; link to Index | One-line index artifact status + link | Open Index, retry embedding compile step |
+| Train | — | Optional | Run context shows retrieval/RAG attachment when training from grounded data; otherwise `retrieval not used` | One-line context note | Open retrieval settings |
+| Doctor | — | Optional | Retrieval health checks: index integrity, embedding model present, ingest queue, stale sources, RAG generator status | Check list includes retrieval group | Run check, safe fix (confirm if mutating), open Index/Ingest |
+| Settings | — | Optional | Retrieval section: top-k, hybrid weights, reranker, embedding model, index path, RAG generator, citations display; `RetrievalSettingsStrip` preview | Searchable retrieval knobs + current effective summary | Edit/save/revert, test query, reset defaults |
+| Plugins | — | — | Plugin detail shows retrieval permissions/capabilities (sources, embedders, rerankers, generators) and trust state | Permission capability list | Enable/disable (confirm), inspect manifest/digest |
+| Onboarding | — | — | Retrieval preset + explanation of source→index→query→answer; ready summary shows chosen retrieval defaults | One-line retrieval setup summary | Choose preset, edit top-k/RAG, skip optional theme preview |
+| Notifications / overlays | — | — | Retrieval job events (ingest complete/failed, index built/stale) carry station + action link | Toast/notification row + open station | Open Ingest/Index/Query |
+
+Any screen listed with **Panel**/**Hero** MUST populate the same station state
+model from the shared retrieval snapshot; a screen MUST NOT maintain a
+divergent copy of index health. If the retrieval service is unavailable, the
+spine shows `[E] retrieval unavailable · see Doctor` and every screen's
+retrieval widget renders an explicit unavailable error state with retry/doctor
+link — never fabricated zeros.
+
+### 9.5 Explainability requirements
+
+Explainability is not an afterthought panel; it is a required view of every
+retrieval result. Studio MUST be able to answer, for any answer or candidate:
+
+1. **What was asked, and against what?** Exact normalized query, active
+   scope/filters, index name/version, embedding model/version, reranker
+   model/version, top-k, hybrid weights, generated-query settings if any.
+2. **Which candidates were considered, and why ranked?** Ranked list with
+   raw and normalized scores per component (`lexical`, `semantic`, `fusion`,
+   `rerank`), component values, weights, and missing-component flags. If a
+   component was unavailable (e.g. no reranker), show `unavailable (not
+   configured)` — never invent 0.0 and never silently omit. If only fused
+   scores are available from a backend, mark the decomposition `partial` and
+   list which components are known vs unknown.
+3. **Where did each passage come from?** Provenance: source path (relative to
+   project when possible), document id, chunk id, char/line span, chunk
+   index/offset, content hash prefix, and snippet. `DocumentPreview` opens the
+   passage highlighted; missing/changed files are labeled (`source changed
+   since indexing`, `source missing`) rather than failing silently.
+4. **How did the answer become grounded?** Per-claim mapping claim → citation
+   numbers → candidate/chunk span; support status for each claim (`supported`,
+   `unsupported`, `contradicted`, `not checked`); overall `GroundingBadge`.
+   Unsupported claims are visible inline, not hidden in a debug mode. If RAG is
+   off, the UI says `RAG is off · showing candidates only` and does not show a
+   grounding badge that implies an answer.
+5. **What happened at each stage?** `PipelineTrace` lists stages (query
+   normalize → lexical search → semantic search → fusion → rerank → context
+   pack → answer) with duration, input/output counts, parameters, warnings,
+   errors, and expandable raw events (sanitized, local-only). Stages skipped or
+   not configured say `skipped (disabled)`, not 0 ms silently.
+6. **Is this reproducible?** Show a **retrieval record** summary: index
+   checksum/id, model ids, config snapshot hash, query normalization params,
+   timestamp, and sorted tie-break rule. Provide `Copy retrieval record` (JSON)
+   and `Export trace` (local file) from the Explain view and palette. Ties are
+   broken deterministically (score desc, then stable document id, chunk offset)
+   and the rule is stated. If nondeterministic backend behavior exists, label
+   it (`rank order may vary`).
+
+Explain views never expose hidden chain-of-thought or model internals the
+backend does not provide; they expose only observable inputs, scores, spans,
+evidence status, timings, versions, and configuration — the "why" Studio can
+honestly verify.
+
+### 9.6 Controllability by stage
+
+Every stage has first-class, keyboard-accessible controls (and matching mouse
+controls/palette commands). Controls that mutate local artifacts require
+confirmation and show scope/counts.
+
+| Stage | Controls | Where | Confirm/guardrails |
+|---|---|---|---|
+| source | Add source (local path/picker), remove source (keeps existing chunks until reindex? state clearly), rescan source, open source folder, inspect changed files | Ingest/Corpus, palette, Onboarding | Remove confirms and states whether index stays stale until rebuild; no network picker |
+| ingest | Start/pause/resume queue, retry failed, cancel queued item, clear completed, inspect failure reason, adjust chunking preset? (via Settings link) | IngestQueue, status/toast, palette | Cancel running item is graceful and labeled; failed items retain error + partial state; retry preserves idempotency |
+| chunk | Browse/filter chunks, preview chunk span, open source passage, filter outliers, inspect chunking config | Index → Chunks, hero station, palette | Chunk edits are never in place — changing chunking requires rebuild (confirm + estimate) |
+| index | Build index (choose sources, chunking, embedding model), verify integrity, rebuild (confirm, states cost/staleness), rename/select active index, delete index (destructive confirm + count), export index metadata | IndexHealthCard, Doctor, palette, spine action | Build/rebuild disables conflicting actions, shows progress/cancel; delete states index name + chunks and cannot be undone; verify reports checksum/sections |
+| query | Type query, run/cancel, rerun, clear, choose scope/index, adjust top-k/weights via quick controls (session or Settings with scope choice), history select/delete | QueryComposer, RetrievalSettingsStrip, palette | Changing weights marks results `settings changed · rerun`; never auto-runs expensive queries on each keystroke; cancel keeps prior results |
+| candidates | Sort, filter, select/multi-select, open passage, copy citation/path, compare scores, request RAG on selected subset | CandidateTable, context panel, palette | Actions state target count; generating answer from subset shows scope (`RAG over 3 selected candidates`) |
+| score | Inspect decomposition, toggle debug raw scores, toggle component visibility, copy score breakdown, learn weights source; change weights only through settings flow with preview/rerun notice | ScoreBreakdown, debug toggle `d` | Weights shown with source (default/project/user); applying changes requires save/revert; never edit a displayed score here |
+| RAG | Toggle RAG on/off for current/next query, choose generator model locally if configured, regenerate answer, stop generation, copy answer, open citations | Query screen, Run/Chat context, Settings | Regenerate states what changes (new generation, same evidence); generation cancel keeps partial labeled `partial answer (cancelled)`; RAG off is clearly stated |
+| explain | Open trace, expands stage details, open source span, copy retrieval record, export trace, mark feedback (helpful/useful/irrelevant + reason), view grounding claims | PipelineTrace, EvidencePanel, FeedbackControl, palette | Feedback is local-only and states where it was stored; no automatic network send |
+
+Global guarantees: every mutating action is in the command palette with stable
+id; all inputs are local paths/artifacts; long-running actions have progress +
+cancel; changing settings never silently mutates an existing index (rebuild
+diff is explicit); and every stage's state can be refreshed with `Ctrl-R`
+preserving focus/selection.
+
+### 9.7 End-to-end workflows (normative flows)
+
+1. **First successful query (cold start)** — Onboarding or Home shows `No
+   index yet`. User adds a source → sees ingest queue progress → chunk count
+   appears → index builds with progress and cancel → hero updates `index
+   fresh` → Query screen prefilled hint examples; running a query shows
+   candidates and scores; `e` opens explain; citations open the source span.
+2. **Explain a low-confidence answer** — Query results show `! partial` or
+   `✕ ungrounded`; user selects the grounding badge/EvidencePanel, sees the
+   unsupported claim, opens the candidate score breakdown, checks component
+   contributions and trace, adjusts top-k or rerank via settings link (with
+   rerun notice), reruns, and sees the new grounding state. The previous query
+   stays in history with its own recorded evidence.
+3. **Fix stale index** — Anywhere the spine/hero shows `! index stale · 4
+   sources changed`; Index screen lists changed sources and rebuild estimate;
+   rebuild requires confirm, shows progress + cancel, and invalidates in-flight
+   query results with a clear `index rebuilt · rerun query` notice.
+4. **Recover failed ingest** — Failed item shows error code/reason and a
+   `Retry` action; retry only re-processes failed items; success updates
+   counts and clears the failed badge; persistent failure offers `Copy
+   details` and `Open logs`.
+5. **Local feedback** — User marks a candidate/answer helpful or irrelevant
+   with a reason; UI confirms `Saved locally to …` and never contacts a
+   network service; feedback does not covertly change the index or model.
+6. **Inspect provenance of a citation** — `[2]` opens `DocumentPreview` at the
+   cited span; if the source changed since indexing, preview shows both the
+   indexed snippet and current file state with `stale` labeling and a rebuild
+   action.
+
+Every workflow must be completable with keyboard only, with mouse only (except
+text entry), and in mono/ASCII/reduced-motion at 80×24. Each ends in an
+explicit state (success with counts/duration, error with code+action, or
+cancelled with preserved state).
+
+### 9.8 Accessibility and degradation of the hero
+
+- **Keyboard**: stations are a roving-focus list/graph; arrows/`Tab` move,
+  Home/End jump to first/last station, Enter opens, `o` primary action, `e`
+  explain, `?` hero help. Focus ring + label always visible; no focus trapped
+  in canvas coordinates.
+- **Screen reader / accessible summary**: `RetrievalNetworkHero` exposes a
+  single accessible name (`Neural retrieval network: 12 sources, ingest 3
+  running, 1,240 chunks, index fresh built 2m ago, …`) plus per-station roles
+  and status announcements on meaningful state changes (index built/stale,
+  ingest done/failed, query complete). Status announcements are throttled (no
+  per-percent spam; percent at most every 2 s via accessible text). State
+  changes are announced even under reduced motion.
+- **List fallback**: every graph/hero has an equivalent linear station list
+  with identical metrics/actions toggled by `L`/palette `Retrieval: Toggle
+  list view`, auto-selected for screen-reader mode, `--plain`-like capture,
+  terminals narrower than 60 cols, and on `GraphCanvas` render errors.
+- **ASCII / mono**: all station labels, edges, counts, and state words survive
+  with `[S] [I] [c] [#] [Q] [C] [=] [R] [E]`; arrows become `->`; bars use
+  `[####----]`; no information lives only in color or in a Unicode box shape.
+- **Color independence**: every station state carries glyph + word; score
+  components labeled with text values; grounding carries `✓/!/✕` + word;
+  citations carry numbers.
+- **Reduced motion**: network edges static with `live`/`idle` state text,
+  running indicator static `● running`, no flowing pulses; progress updates on
+  stage change; graph remains identical in layout.
+- **Size**: at 48×16, Query screen shows composer + answer/grounding summary
+  + candidate list access; Home shows station list scrollable with primary
+  action; no hero text overlaps or truncates state words.
+
+### 9.9 Data and service contracts
+
+The retrieval screen layer consumes a typed, local, side-effect-free view
+model; services are injected so views render from fixtures in galleries and
+gates.
+
+```python
+class Availability(str, Enum):
+    AVAILABLE = "available"; EMPTY = "empty"; DISABLED = "disabled"
+    STALE = "stale"; ERROR = "error"; LOADING = "loading"
+    UNAVAILABLE = "unavailable"
+
+@dataclass(frozen=True)
+class StationSnapshot:
+    id: str                      # source|ingest|chunk|index|query|candidates|score|rag|explain
+    availability: Availability
+    metrics: Mapping[str, float | int | str | None]   # None = unavailable, never fake 0
+    headline: str                # sentence-case truthful summary, no color
+    state_word: str              # e.g. "fresh", "stale", "3 failed", "grounded"
+    age_s: int | None            # seconds since data time, for stale/fresh labels
+    primary_action: ActionSpec | None
+    error: ErrorInfo | None      # code, headline, detail, retryable
+    aria_label: str
+
+@dataclass(frozen=True)
+class RetrievalSnapshot:
+    generated_at: str            # ISO-8601
+    index_id: str | None
+    index_version: str | None
+    embedding_model: str | None
+    reranker_model: str | None
+    generator_model: str | None
+    rag_enabled: bool
+    stale_reasons: tuple[str, ...]
+    stations: Mapping[str, StationSnapshot]
+    recent_queries: tuple[QueryRecord, ...]
+
+@dataclass(frozen=True)
+class ScoreComponent:
+    name: Literal["lexical", "semantic", "fusion", "rerank"]
+    raw: float | None
+    normalized: float | None
+    weight: float | None
+    available: bool
+    note: str | None
+
+@dataclass(frozen=True)
+class Candidate:
+    rank: int
+    document_id: str
+    chunk_id: str
+    source_path: str
+    span: tuple[int, int]
+    snippet: str
+    score: float
+    components: tuple[ScoreComponent, ...]
+    cited: bool
+    evidence: Literal["supported", "unsupported", "contradicted", "not_checked"]
+    stale: bool
+
+@dataclass(frozen=True)
+class GroundingClaim:
+    text: str
+    citation_numbers: tuple[int, ...]
+    status: Literal["supported", "unsupported", "contradicted", "not_checked"]
+
+@dataclass(frozen=True)
+class QueryRecord:
+    query_id: str                # stable local id, not random per render
+    query: str
+    scope: str
+    top_k: int
+    latency_ms: int | None
+    answer: str | None
+    grounding: Literal["grounded", "partial", "ungrounded", "off", "check_failed"]
+    claims: tuple[GroundingClaim, ...]
+    candidates: tuple[Candidate, ...]
+    trace: tuple[TraceStage, ...]
+    record_hash: str | None      # retrieval record for reproducibility
+    stale: bool
+
+class RetrievalService(Protocol):
+    def snapshot(self) -> RetrievalSnapshot: ...
+    def query(self, text: str, scope: QueryOptions) -> QueryRecord: ...
+    def run_query_async(self, text: str, scope: QueryOptions) -> QueryHandle: ...
+    def cancel_query(self, handle: QueryHandle) -> None: ...
+    def rerun(self, query_id: str, overrides: QueryOptions | None = None) -> QueryHandle: ...
+    def explain(self, query_id: str, candidate_id: str) -> ExplainView: ...
+    def add_sources(self, paths: Sequence[Path]) -> JobHandle: ...
+    def ingest_action(self, action: IngestAction, target: str | None = None) -> JobHandle: ...
+    def rebuild_index(self, options: IndexOptions) -> JobHandle: ...
+    def verify_index(self) -> VerifyResult: ...
+    def feedback(self, query_id: str, target: str, verdict: str, reason: str | None) -> FeedbackResult: ...
+    def export_trace(self, query_id: str, dest: Path) -> Path: ...
+    def subscribe(self, callback: Callable[[RetrievalSnapshot], None]) -> Unsubscribe: ...
+```
+
+Contract rules:
+
+- `snapshot()` is cheap and cacheable; views render never block on IO; async
+  updates call subscribers on the UI loop without stealing focus.
+- Every `None`/missing metric has a matching `unavailable`/`disabled`/error
+  rationale in `headline`/`note`; widgets MUST NOT format `None` as `0`.
+- `stale_reasons` is the single source of staleness; hero/spine/Query/Index
+  all derive `stale` from it.
+- Query results from an older `index_id` are tagged `stale` and cannot be
+  presented as fresh.
+- `QueryHandle` supports cancellation; a cancelled query yields a terminal
+  state, not an error toast.
+- Error objects carry stable codes and plain copy; services never return raw
+  tracebacks for display.
+- All services are local: no network fetch, no telemetry, no automatic upload
+  of queries, feedback, traces, or documents.
+
+### 9.10 Metric semantics (anti-lying rules)
+
+- Counts are exact local counts at `generated_at`; if a count is an estimate
+  (e.g. rebuild ETA), it is worded `estimated`.
+- Score values label their scale (`0.84` normalized, raw values marked `raw`).
+  Bars always accompany numeric values; bar length never substitutes for the
+  number and must not imply cross-query comparability without labels.
+- Latency is measured wall-clock for the query service and labeled
+  `query 42 ms`; breakdown durations may sum to less than wall time and the
+  trace labels what it measures.
+- Grounding labels are derived from the evidence mapping; `not_checked` is
+  distinct from `supported` and from failure. An answer with retrieval off has
+  no grounding badge.
+- Demo/fixture data in galleries/marketing is stamped `DEMO DATA`; live Studio
+  never renders fixture values unless a demo mode is explicitly enabled and
+  labeled.
+
+### 9.11 Hero acceptance checklist (A49/A50)
+
+A retrieval hero passes only if: all nine stations exist with truthful state
+and metrics; Home and Query satisfy the layout rules at 48×16 through 120×36;
+every station is keyboard- and mouse-operable; scores show decompositions or
+explicit partial/unavailable flags; citations resolve to source spans; grounding
+distinguishes supported/unsupported/failed/off; trace exposes stages,
+timings, versions, and reproducible record; staleness propagates from one
+source; ASCII/mono/reduced-motion/screen-reader list fallback preserve all
+information and actions; and no fabricated/mock/zero-filled metric appears for
+unavailable data. Missing any of these fails the §13 gate.
+
 
 
 
