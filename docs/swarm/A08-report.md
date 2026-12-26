@@ -1,275 +1,205 @@
-# A08 Report — Compiler Frontend
+# A08 Report — Design Glyphs / Icon Set (Run 2)
 
 ## Scope
 
-Implemented a self-contained C++17 compiler frontend for the declarative QWAN
-model specification language under `src/compiler/frontend/`. The frontend
-covers source locations and diagnostics, a lexer, an AST, a recursive-descent
-plus Pratt parser, import resolution, a symbol table, constant evaluation,
-type/shape/dtype checking, built-in op schemas and shape inference, graph and
-training validation, and a driver API for files and in-memory sources.
+Delivered a self-contained Python glyph/icon package for the QWAN CLI under
+`cli/src/design/glyphs/`. It provides the custom glyph catalog, ASCII fallback
+for every glyph, opt-in nerd-font mappings, Unicode width tables, terminal
+capability detection, sanitization, rendering helpers with gradients, a QWAN
+brand mark, spinner frames, progress blocks and sparklines.
 
-Constraints respected: standard library only, no third-party or external
-model/runtime dependencies, no TODO stubs, and no compile/build/run/test/
-check/lint or git commands were executed.
-
-### A01 spec status
-
-`docs/spec/model-spec-language.md` was not present when the frontend design
-started, so this implementation defines and documents its own canonical
-grammar (below). A01's `.qms` document landed later and uses a different
-surface syntax (for example `qms 2.0;`, tensors inside `model`, and `node`
-graph bindings). The data model and validation pipeline here are complete and
-self-consistent, but the surface grammar should be reconciled with A01 (or
-wrapped by an adapter) before A09/A10 end-to-end integration. The checked
-metadata exposed by this frontend is directly bridgeable to A09's
-`qwan::ir::LoweringInput` / `ModuleBridge`.
+Constraints respected: only files under `cli/src/design/glyphs/` and this report
+were written. No compile/build/run/test/check/lint or git commands were
+executed, and there are no TODO stubs.
 
 ## Files
 
 | File | Contents |
 |------|----------|
-| `source.hpp` | `Position`, `Span`, `Severity`, `Diagnostic`, caret-formatted `DiagnosticBag`, optional detail note. |
-| `lexer.hpp` / `lexer.cpp` | Token kinds, `Token`, `LexResult`, keyword/identifier/number/string/operator lexing, comments, newline suppression inside `()`/`[]`, numeric suffixes, UTF-8 string escapes, locations. |
-| `ast.hpp` | AST nodes for imports, models, tensors, composite ops, graphs, statements, training, plus expression/type helpers. |
-| `parser.hpp` / `parser.cpp` | Recursive-descent top-level/declaration parsing and Pratt expression parsing with recovery. |
-| `sema.hpp` / `sema.cpp` | Constant values/dims/shapes/types, symbol table, built-in op/function registries, semantic analyzer, checked module metadata. |
-| `driver.hpp` / `driver.cpp` | `parse_string`, `parse_file`, import resolution/cycle detection, `analyze_module`, diagnostic formatting, path helpers. |
+| `__init__.py` | Public API re-exports, `glyph()`/`icon()`/`get_glyphset()`/`all_glyphs()` convenience functions, `__version__`. |
+| `catalog.py` | `Glyph` dataclass and 284 catalog entries across 13 categories; `GLYPHS`, `ALIASES`, `get_glyph`, `glyph_names`, `glyphs_in_category`, `ascii_fallback_map`, `unicode_map`, `nerd_font_map`, `char_to_ascii_map`, `char_to_nerd_map`, `validate_catalog`. |
+| `unicode_width.py` | East Asian Wide/Fullwidth ranges, Ambiguous ranges (box drawing, blocks, arrows, geometric shapes, symbols), zero-width/combining ranges; `char_width`, `text_width`, `display_slice`, `truncate_text`, `truncate_ansi`, `pad_text`, `width_table`, `is_wide`, `is_ambiguous`, `is_private_use`. |
+| `capabilities.py` | `TerminalCapabilities`, `detect_capabilities`, `normalize_mode`, `color_mode`, `terminal_size`; env handling for `QWAN_GLYPH_MODE`/`QWAN_GLYPHS`, `QWAN_NERD_FONT`, `NO_COLOR`, `FORCE_COLOR`, `COLORTERM`, `TERM`, `LANG`/`LC_*`, `QWAN_AMBIGUOUS_WIDTH`. |
+| `glyphset.py` | `GlyphSet` mode-aware lookup, `BoxChars`, `box_chars`, `box()` renderer, horizontal/vertical separators, `progress_bar`, `sparkline`, `partial_block`, `block_bar`, `default_glyphset`. |
+| `gradient.py` | `parse_color` (hex/named/rgb), `rgb_to_256`, `rgb_to_16`, `color_at`, `sample_palette`, `gradient_text`, `gradient_blocks`, `to_rich_text`, `GRADIENT_PRESETS`, `fg_escape`, `RESET`. |
+| `logo.py` | QWAN 5-row block-letter wordmark, emblem, compact/tiny variants, ASCII equivalents, `render_logo`, `render_logo_mark`, `render_wordmark`, `logo_lines`, `logo_plain`. |
+| `spinners.py` | `SpinnerSpec`, `SPINNERS` (16 named spinners), `get_spinner`, `spinner_frames`, `spinner_frame`, `spinner_interval`, `spinner_sequence`. |
+| `progress.py` | Standalone `progress_bar`, `sparkline`, `sparkline_samples`, `density_ramp`, eighth blocks, quadrant blocks, shade/sparkline/ramp tables. |
+| `sanitizer.py` | `sanitize_text`, `sanitize`, `strip_unavailable`, `sanitize_glyph`, `sanitize_lines`, `to_ascii`, `strip_ansi`; preserves SGR when color is enabled, strips SGR when disabled. |
+| `render.py` | `render_glyph`, `render_label`, `render_status`, `render_spinner`, `render_progress`, `render_sparkline`, `render_box`, `render_separator`, `render_banner`, stateful `Renderer`, `STATUS_GLYPHS`. |
 
-## Language summary
+## Glyph catalog
 
-### Lexical structure
+Categories and representative entries (284 canonical entries, aliases resolved
+on lookup):
 
-- Comments: `# ...`, `// ...`, non-nesting `/* ... */`.
-- Identifiers: ASCII letters, digits, `_`; keywords are reserved.
-- Numbers: decimal integers and floats; suffixes are interpreted semantically:
-  `d` (dimension marker), `k/m/g`, `kb/mb/gb`, `ki/mi/gi`, `kib/mib/gib`.
-- Strings: double-quoted with `\n`, `\r`, `\t`, `\\`, `\"`, `\0`, `\xHH`,
-  `\u{...}` escapes.
-- Newlines separate statements/declarations and are suppressed inside
-  parentheses and square brackets.
-- Operators: `+ - * / % ! == != < <= > >= && || = ? :` and punctuation
-  `, ; . ( ) [ ] { } @ ->`.
+- **box** — light, rounded corners, heavy, double, mixed light/heavy; all
+  corners, tees and crosses (`box_tl`, `box_rounded_tl`, `box_heavy_cross`, …).
+- **arrows** — cardinals, diagonals, fat/double, return/cycle/exchange,
+  chevrons, small triangles, prompt caret.
+- **status** — `check`, `cross`, `warn`, `info`, `question`, success/error
+  dots, pending/running/blocked, star/heart/fire/lightning/clock/lock/shield/
+  bell/eye/wifi/signal/battery/bug/flag, plus/minus/close/ellipsis.
+- **files** — file variants, folder/open folder, symlink, trash, save, copy,
+  edit, download/upload, link, attachment.
+- **git** — `git`, branch, merge, commit, pull/push, PR, diff, tag, stash,
+  compare, conflict.
+- **hardware** — chip, cpu, gpu, memory, disk, database, server, cloud,
+  terminal, keyboard, monitor, network, plug, temperature, fan.
+- **graph** — node/filled node, edge variants, graph, tensor, matrix, vector,
+  layer, branch/merge, input/output, weight, gradient, loss, optimizer,
+  checkpoint.
+- **control** — play/stop/pause/record, skip/seek, volume, refresh/sync.
+- **ui** — search, palette, settings/gear, menu, home, user/users, external,
+  filter/sort, list/grid/table, bookmark/tag, calendar/mail/message/chat,
+  help, history, command, QWAN mark.
+- **bullet** — filled/open/square/triangle/arrow/diamond/check/cross/star/
+  ring bullets.
+- **separator** — vertical, light/heavy/double/dashed/dotted/wave, arrow,
+  bullet, slash, diamond, dashed/dotted vertical.
+- **blocks** — eighth blocks, shades, half blocks, quadrants, sparkline levels
+  1–8, progress full/empty.
+- **spinner** — braille, line, arc, dots, circle, toggle, box, clock glyphs.
 
-### Top-level grammar
+Every entry carries a non-empty printable-ASCII fallback; `validate_catalog()`
+checks this invariant plus PUA nerd-mapping shape and alias targets.
 
-```ebnf
-program      = version { decl } EOF ;
-version      = ("version" | "@version" | "@" "version") version_literal ";" ;
-decl         = import | model | tensor | op | graph | train ;
+### Modes
 
-import       = "import" STRING [ "as" IDENT ] ";" ;
-model        = "model" IDENT "{" { attr } "}" ;
-tensor       = "tensor" IDENT ( ":" type )? ( "{" { attr } "}" | { inline_attr } ) ";" ;
-op           = "op" IDENT "(" [ params ] ")" [ "->" type ] ( "{" { op_attr } "}" )? [ ";" ] ;
-graph        = "graph" IDENT "{" { input | output | node } "}" ;
-train        = "train" [ IDENT ] "{" { attr | stmt } "}" ;
+- **unicode** (default when UTF-8/locale and TERM are usable): Unicode glyphs.
+- **ascii** (fallback when not UTF-8, `TERM=dumb`, or explicit): pure ASCII
+  glyphs (`+ - |`, `->`, `[v]`, `[d]`, `#`, etc.).
+- **nerd** (opt-in only via `QWAN_NERD_FONT=1`, `QWAN_GLYPH_MODE=nerd`, or
+  explicit mode): private-use nerd glyphs where mapped, Unicode otherwise.
 
-attr         = IDENT ( "=" | ":" ) expr ( "," | ";" | NEWLINE ) ;
-inline_attr  = IDENT ( "=" | ":" ) expr ( "," | ";" | NEWLINE ) ;
-op_attr      = "attr" IDENT [ ":" type ] [ "=" expr ] ";"
-             | IDENT "=" expr ";" ;
+`GlyphSet().glyph(name)`, `glyph(name, mode)`, and
+`render_label(name, text, mode)` all honor the resolved mode. Terminal
+capability detection and sanitization never turn on nerd fonts implicitly.
+
+## Key contracts / usage
+
+```python
+from design.glyphs import GlyphSet, Renderer, render_status, render_logo
+
+gs = GlyphSet()                          # auto-detect mode/capabilities
+gs.glyph("check")                        # ✓ / v / nerd
+gs.glyph("folder")                       # 📁 / [d] / nerd
+gs.separator(40, "double")               # ═════...
+gs.separator(40, "line", label="Sections")
+
+box = gs.box(["hello", "world"], style="rounded", title="QWAN", width=30)
+bar = gs.progress_bar(0.62, width=20, style="block", show_percent=True)
+spark = gs.sparkline([1, 4, 2, 8, 5], width=20, palette="qwan")
+
+r = Renderer(gs, palette="qwan")
+print(r.status("success", "compiled"))
+print(r.logo("full"))
+print(r.label("git_branch", "main"))
+print(render_logo(mode=gs.mode, palette="qwan", shade=False))
+
+# Sanitizer: downgrade/strip glyphs and ANSI per terminal capability
+from design.glyphs import sanitize_text, strip_unavailable, to_ascii
+plain = sanitize_text("✓ done \uf07b", mode="ascii")   # "v done [d]"
+clean = strip_unavailable("✓ \uf07b", mode="unicode")  # "✓ "
+ascii_only = to_ascii("→ ● ⚠")
 ```
 
-Version directives accept `1.x` (the native dialect). The parser emits
-`PARSE004` when the directive is missing and semantic analysis emits
-`SEMA001` for unsupported versions.
+### Boxes and separators
 
-### Tensors
+`BOX_STYLES = ("light", "rounded", "heavy", "double", "mixed", "dashed",
+"ascii")`. `GlyphSet.box(lines, width=None, style="rounded", title=None,
+padding=1, align="left")` returns a list of border lines, fits/truncates
+content using cell widths, centers titles of the form `─ title ─`, and
+degrades to `+ - | =` in ASCII mode. `separator(width, style, label=None)`
+supports `line/heavy/double/dashed/dotted/wave/arrow/bullet/diamond/ascii/
+equals/dots/star/space`; multi-cell patterns (arrow/bullet/diamond) are
+truncated to the exact requested cell width.
 
-- Forms: `tensor name: [dims] dtype=f16 init=...;`,
-  `tensor name: f16[dims] { ... }`, or brace attribute blocks.
-- Shape sources: type shape `[d1, d2]`, `shape[...]`, `shape = [...]`, and
-  `dtype` in type or attribute position.
-- Supported dtypes include `f32/f16/bf16/fp*`, `i8/i16/i32/i64`, `u*`, and
-  quantized/ternary aliases.
-- Attributes: `dtype`, `shape`, `init`, `trainable`, `requires_grad`,
-  `frozen`, `tied_to`, `quant`, `group_size`, `layout`, `scale`, `axis`,
-  `data`, `description`, `min_value`, `max_value`, `device`.
-- Initializers: `zeros`, `ones`, `empty`, `eye/identity`, `normal`, `uniform`,
-  `xavier*`, `kaiming*`, `he`, `orthogonal`, `default/random/rand` (identifier
-  or call).
-- Shapes/dims must be positive constants (unless `-1` wildcard where allowed);
-  tensor shapes must be resolvable at compile time.
+### Progress and sparklines
 
-### Composite ops
+- `progress_bar(ratio, width, style="block"|"shade"|"solid"|"line"|"ascii",
+  show_percent=False, palette=None)` — eighth-block partial fill in Unicode,
+  `#`/`.` or `=`/`-` in ASCII; optional gradient when capabilities allow color.
+- `sparkline(values, width=None, min_value=None, max_value=None,
+  palette=None)` — levels `▁▂▃▄▅▆▇█`, ASCII `_.-~+*#`, linear resampling.
+- `sparkline_samples(values, buckets)` and `density_ramp(text)` helpers in
+  `progress.py`; `block_bar(ratio, height)` vertical meters on `GlyphSet`.
 
-```qwan
-op name(a: tensor, b?: tensor = default) -> tensor {
-  attr axis: int = -1;
-}
-```
+### Spinners
 
-- Parameters may be positional/optional/defaulted; required parameters cannot
-  follow optional ones.
-- Attributes with types/defaults, optional defaults are type-checked.
-- User ops extend the built-in op registry; duplicates and clashes with
-  built-ins are rejected.
+16 spinners: `braille` (default), `dots`, `line`, `arc`, `circle`, `toggle`,
+`box`, `bounce`, `grow`, `pulse`, `arrow`, `clock`, `moon`, `weather`,
+`grow_ascii`, `pipe`. Each has `frames`, `ascii_frames`, `nerd_frames`
+(optional), `interval_ms`. `spinner_frame(name, tick, mode)` wraps by frame
+count; `render_spinner` applies optional gradient.
 
-### Graphs
+### Brand mark and gradient
 
-```qwan
-graph main {
-  input x: [batch, 128] dtype=f16;
-  output y: [batch, 10] = linear(x, w, b);
-  let h = gelu(x);
-  h2 = linear(h, w2);
-}
-```
+- `QWAN_LOGO_BLOCK` / `QWAN_LOGO_ASCII`: 23×5 block/ASCII wordmark rows.
+- `QWAN_LOGO_MARK_BLOCK` / `_ASCII`: 6×4 emblem.
+- Variants: `full`, `mark`, `compact` (`◆ QWAN` / `* QWAN` / nerd glyph),
+  `tiny`.
+- `render_logo(mode, palette="qwan", color_mode=None, variant="full",
+  bold=True, shade=False, capabilities=None)` returns a plain string when
+  color is disabled or ANSI-styled gradient text otherwise; `shade=True`
+  replaces block fills with the ` ░▒▓█` density ramp.
+- Simple gradient helper: `gradient_text(text, palette, mode="truecolor"|
+  "256"|"16"|"none", bold=False, skip_spaces=True)` and alias
+  `render_gradient`; `gradient_blocks(text, palette, mode, ramp=...)`;
+  `to_rich_text(...)` returns `rich.text.Text` with per-character spans (or
+  ANSI text if Rich is unavailable).
+- Presets: `qwan`, `aurora`, `sunset`, `fire`, `ocean`, `forest`, `mono`,
+  `rainbow`; arbitrary palette = sequence of `#rgb`, `#rrggbb`, named colors,
+  RGB tuples or `rgb(r,g,b)` strings.
 
-- Inputs are declared first. Nodes are checked in declaration order;
-  forward/use-before-definition references are rejected.
-- Node values are arbitrary expressions but must yield tensor/scalar values.
-- Outputs may wire explicitly with `= expr` or implicitly to a same-named
-  input/node. Declared output types are checked against wired values.
-- Symbolic dims are allowed in op signatures and graph I/O; tensor dims are
-  concrete.
+### Width and sanitizer behavior
 
-### Training section
-
-```qwan
-train {
-  dataset = "path";
-  epochs = 10;
-  batch_size = 32;
-  lr = 3e-4;
-  optimizer = adamw;
-  ...
-  let step = ...;
-  for i in range(epochs) { ... }
-}
-```
-
-Required attributes: `dataset`, `epochs`, `batch_size`, `lr` (or
-`learning_rate`). Validated keys include dataset/checkpoint/output/device
-strings, epoch/batch/seed/worker/schedule integers, optimizer/schedule/loss/
-precision enums, numeric hyperparameters and ranges, booleans, `freeze`/
-`frozen_tensors`/`trainable` tensor lists, and `train_graph`/`graph`.
-Statements support `let`/`const`, assignment, expression, `return`, `if`/
-`else`, `for ... in ...`, `while`, and blocks.
-
-### Expressions and precedence
-
-Lowest to highest: conditional `?:`; `||`; `&&`; equality; relational;
-additive; multiplicative; unary `+ - !`; postfix calls/member/index. Literals
-include ints/floats with suffixes, strings, booleans, `null`, lists, tuples,
-`shape[...]`, and list/shape indexing. Constant evaluation supports arithmetic,
-comparisons, logic, strings, lists/lookup and built-ins `abs`, `min`, `max`,
-`sqrt`, `exp`, `log`, `pow`, `clamp`, `floor`, `ceil`, `round`, `int`,
-`float`, `bool`, `str` with overflow/divide-by-zero diagnostics.
-
-## Semantic checking
-
-- Modules require a `version` directive and (for the entry module) a `model`
-  section; imported modules may omit `model`.
-- Imports may be aliased; aliased symbols are accessed as `alias.member`.
-  Imported ops/tensors/attributes/graphs merge into the module; nested imports
-  are resolved recursively and imported semantic errors are surfaced.
-- Duplicate declarations, aliases, attributes, parameters, nodes, inputs and
-  outputs produce diagnostics.
-- Built-in op registry: `identity`, `matmul`, `linear`, `embedding`,
-  `layernorm`, `rmsnorm`, `softmax`, `gelu`, `silu`, `relu`, `tanh`,
-  `sigmoid`, `exp`, `log`, `sqrt`, `neg`, `abs`, `dropout`, `add`, `sub`,
-  `mul`, `div`, `max`, `min`, `pow`, `attention`, `rope`, `reshape`,
-  `transpose`, `permute`, `flatten`, `concat`, `slice`, `reduce_sum`,
-  `reduce_mean`, `reduce_max`, `cast`, `cross_entropy`, `mse_loss`,
-  `nll_loss`, `conv1d`, `conv2d`, `argmax`, `gather`.
-- Op calls support positional and named parameters/attributes, arity and
-  type checks, attribute defaults/ranges/enums, and shape inference for
-  same-as-first, scalar, broadcast, matmul (incl. transpose flags, batching),
-  linear (weight/bias checks), embedding, attention, reshape (wildcard `-1`
-  and element-count check), concat (rank/non-axis/axis-sum), transpose,
-  permute, reductions, and cast.
-- Built-in function calls: `len`, `range`, `min`, `max`, `abs`, `sqrt`,
-  `exp`, `log`, `pow`, `clamp`, `int`, `float`, `bool`, `str`, `floor`,
-  `ceil`, `round`, `shape`, `size`.
-- Warnings: unused tensors (`SEMA101`), unknown model/tensor/training
-  attributes (`SEMA102`, `SEMA103`, `SEMA104`), graph with no outputs
-  (`SEMA105`).
-
-## Diagnostics
-
-Diagnostics carry severity, stable code, message, file, 1-based line/column,
-underline length, span, and optional detail. `formatDiagnostic` renders a
-source excerpt with caret underline.
-
-| Range | Meaning |
-|-------|---------|
-| `LEX001`–`LEX006` | lexical errors (bad characters/escapes/numbers, unterminated strings/comments, invalid literals). |
-| `PARSE001`–`PARSE010` | syntax errors (unexpected token, missing delimiter/attribute/parameter, duplicate/missing version/model/train, invalid version token, bad shape/argument list). |
-| `SEMA001` | version directive missing or unsupported. |
-| `SEMA002` | duplicate declaration / name collision / duplicate parameter, attribute, input, output, node, alias. |
-| `SEMA003` | unresolved identifier, dimension, namespace member, or tensor reference. |
-| `SEMA004` | type mismatch, invalid operand/assignment/condition, non-constant expression. |
-| `SEMA005` | numeric literal/suffix overflow or divide-by-zero in constant folding. |
-| `SEMA006` | duplicate/missing-specifier arguments or attributes. |
-| `SEMA007` | unknown argument/attribute for built-in or user op. |
-| `SEMA008` | missing required op attribute. |
-| `SEMA009` | invalid attribute/init value, enum, or range. |
-| `SEMA010` | shape/rank/dimension/broadcast/reshape/concat mismatch or invalid dim. |
-| `SEMA011` | unknown op/function or non-callable expression. |
-| `SEMA012` | wrong op/function arity. |
-| `SEMA013` | unknown dtype or type name. |
-| `SEMA014` | tensor missing a shape. |
-| `SEMA015` | invalid graph node/output value, missing output source, output type mismatch. |
-| `SEMA016` | reserved (not currently emitted). |
-| `SEMA017` | invalid/const assignment target. |
-| `SEMA018` | invalid training plan attribute/value. |
-| `SEMA019` | duplicate import alias. |
-| `SEMA020` | invalid member access. |
-| `SEMA021` | missing required `model` section. |
-| `SEMA101`–`SEMA105` | warnings: unused tensor, unknown model/tensor/train attribute, graph without outputs. |
-| `DRIVER001` | import cannot be resolved. |
-| `DRIVER002` | import cycle detected. |
-| `DRIVER003` | invalid import path (empty, URL, disallowed absolute). |
-| `DRIVER004` | import depth limit exceeded. |
-| `DRIVER005` | source file unreadable. |
-
-## Driver / API
-
-Namespace `qwan::compiler::frontend`.
-
-- `ParsedModule parse_string(source, fileName = "<input>", options = {})`
-- `ParsedModule parse_file(path, options = {})`
-- `CheckedModule analyze_module(const ParsedModule&)`
-- `std::string formatModuleDiagnostics(const ParsedModule&)`
-- `CheckedModule analyze(const Program&, const SemanticOptions&)`
-- `const std::map<std::string, OpSignature>& builtinOpRegistry()`
-- `const std::map<std::string, TypeInfo>& builtinFunctionRegistry()`
-- Path helpers: `normalizePath`, `directoryOf`, `joinPaths`,
-  `isAbsolutePath`.
-
-`ParseOptions` supports `includeDirs`, `resolveImports`,
-`allowAbsolutePaths`, `maxImportDepth`, and an optional host `FileReader`
-callback for in-memory resolution. Import lookup is relative to the importing
-file first, then `includeDirs`, plus a `.qms` extension fallback when the
-leaf has no extension. Cycles are detected on lexically normalized paths;
-shared imports are cached per parse operation. `ParsedModule` owns its import
-tree via `std::shared_ptr` and records each `ParsedImport` (requested/resolved
-path, alias, span, module, cycle flag). `parse_file` emits `DRIVER005` when
-the root file cannot be read.
-
-`analyze_module` merges parse/import diagnostics from the whole module tree
-with semantic diagnostics. If parse errors exist, it returns early with the
-parse diagnostics and basic program metadata; otherwise it forwards the full
-import tree to `SemanticOptions` and returns the `CheckedModule` with
-version, model/training flags, symbols, tensors, ops, graph info, and model/
-training configs.
+- `char_width` returns 0 for combining/format/control characters, 2 for
+  Wide/Fullwidth, and 1 (or 2 when `ambiguous_width=2`) for Ambiguous chars.
+- `text_width`, `truncate_text`, `truncate_ansi`, `pad_text` and
+  `display_slice` use the same table; ANSI-aware truncation preserves SGR
+  sequences.
+- `sanitize_text(text, capabilities=None, mode=None, fallback="replace",
+  preserve_ansi=True, upgrade_nerd=False)`: maps known glyphs to ASCII when
+  Unicode is unavailable, removes PUA nerd glyphs when nerd fonts are off,
+  drops other control characters, strips ANSI when color is disabled. Unknown
+  non-ASCII fallback: `replace` (`?`), `remove`, `space`, or `keep`.
+- `strip_unavailable(...)` removes unsupported glyphs instead of replacing
+  them.
 
 ## Integration notes
 
-- **A09 (IR/passes):** `CheckedModule.tensors`, `.ops`, `.graphs` provide
-  names, types/shapes/dtypes, trainability/frozen flags, attributes, graph
-  inputs/outputs/nodes and op names suitable for populating
-  `qwan::ir::LoweringInput` or `ModuleBridge`. Built-in op schemas live in
-  `builtinOpRegistry()` and can be shared or converted.
-- **A10/A19:** use `parse_file` + `analyze_module`; report diagnostics via
-  `CheckedModule::formattedDiagnostics(source)` or
-  `ParsedModule::diagnostics`/`formatModuleDiagnostics`. Machine-readable
-  fields are available on each `Diagnostic` (`code`, `severity`, `file`,
-  `line`, `column`).
-- **Limitations:** no byte serialization, no network/URL imports, no
-  symlink-realpath canonicalization (lexical normalization only), no
-  macro/preprocessor, and composite op bodies are attribute declarations
-  rather than executable statement bodies. Reconciliation with A01's later
-  `.qms` surface grammar is the main remaining integration task.
+- Package import root is `cli/src`, so consumers import
+  `from design.glyphs import ...`. No imports from A02–A07 modules are
+  required, which keeps Wave 1 glyph work independent of token/theme names.
+  Palettes can be passed explicitly by shell components from theme tokens.
+- `design.glyphs` currently has no dependency on Textual; Rich is imported
+  lazily and only inside `to_rich_text` (and gracefully falls back).
+- `Renderer` accepts a shared `GlyphSet`; shell components should construct
+  one `GlyphSet()` per process and pass it down to keep capability decisions
+  consistent.
+- ANSI colors are only emitted when capabilities report color enabled; when
+  `NO_COLOR` or non-TTY without `FORCE_COLOR`, `color_mode` is `none` and all
+  render helpers return plain text.
+
+## Open items / caveats
+
+- Width tables are a compact hand-maintained subset of UAX #11 (covering all
+  glyphs in this catalog, ASCII, common CJK/emoji ranges and combining marks),
+  not the full Unicode database. Unlisted symbols default to width 1.
+- Spinner/status palette defaults are generic brand gradients, not theme
+  tokens; A03/A07/shell components should pass theme-derived palettes where
+  strict token compliance is required.
+- Nerd-font codepoints follow common Nerd Fonts v3 mappings (Font Awesome /
+  Devicons / Octicons ranges) but cannot be visually verified in this
+  environment; because nerd mode falls back to Unicode for unmapped entries,
+  institutions without those fonts degrade safely.
+- Per swarm rules, no runtime execution or lint pass was performed; files were
+  verified by reading only. Integration QA (A44/A45) should import
+  `design.glyphs` and run `validate_catalog()` once the package is executed.
+
+## Run 1 note
+
+This file previously documented the Run 1 compiler frontend (A08). That work
+lives under `src/compiler/frontend/` and is unchanged by this Run 2 task; this
+report now describes the Run 2 design-glyphs deliverable claimed for A08.
