@@ -2370,4 +2370,194 @@ install_from_archive() {
     install_archive_payload
 }
 
-# __QWAN_APPEND_8__
+cleanup_stale_from_old_manifest() {
+    _st_old_bin=""
+    _st_old_data=""
+    _st_old_config=""
+    while IFS="$TAB" read -r _st_key _st_val; do
+        [ -n "${_st_key:-}" ] || continue
+        case "$_st_key" in
+            bin_dir) _st_old_bin="$_st_val" ;;
+            data_dir) _st_old_data="$_st_val" ;;
+            config_dir) _st_old_config="$_st_val" ;;
+        esac
+    done < "$OLD_MANIFEST"
+
+    _st_roots="$TMP_DIR/stale-roots"
+    : > "$_st_roots"
+    for _st_r in "$_st_old_bin" "$_st_old_data" "$_st_old_config" "$BIN_DIR" "$DATA_DIR" "$CONFIG_DIR"; do
+        [ -n "$_st_r" ] && printf '%s\n' "$_st_r" >> "$_st_roots"
+    done
+    while IFS="$TAB" read -r _st_kind _st_val; do
+        if [ "$_st_kind" = "completion_dir" ] && [ -n "${_st_val:-}" ]; then
+            printf '%s\n' "$_st_val" >> "$_st_roots"
+        fi
+    done < "$OLD_MANIFEST"
+    while IFS="$TAB" read -r _st_kind _st_val; do
+        if [ "$_st_kind" = "completion_dir" ] && [ -n "${_st_val:-}" ]; then
+            printf '%s\n' "$_st_val" >> "$_st_roots"
+        fi
+    done < "$INSTALLED_MANIFEST_TMP"
+
+    while IFS="$TAB" read -r _st_kind _st_path; do
+        [ -n "${_st_kind:-}" ] || continue
+        case "$_st_kind" in
+            file|tree) ;;
+            *) continue ;;
+        esac
+        [ -n "${_st_path:-}" ] || continue
+        if awk -F "$TAB" -v k="$_st_kind" -v p="$_st_path" '
+            $1 == k && $2 == p { found = 1; exit 0 }
+            END { exit(found ? 0 : 1) }
+        ' "$INSTALLED_MANIFEST_TMP"; then
+            continue
+        fi
+        _st_allowed=0
+        while IFS= read -r _st_root; do
+            [ -n "$_st_root" ] || continue
+            if is_within "$_st_path" "$_st_root"; then
+                _st_allowed=1
+                break
+            fi
+        done < "$_st_roots"
+        if [ "$_st_allowed" -ne 1 ]; then
+            warn "skipping stale path outside managed directories: $_st_path"
+            continue
+        fi
+        if [ "$_st_kind" = "tree" ]; then
+            if [ -e "$_st_path" ] || [ -L "$_st_path" ]; then
+                rm -rf -- "$_st_path" 2>/dev/null && verbose "removed stale tree $_st_path" || warn "could not remove stale tree: $_st_path"
+            fi
+        else
+            if [ -e "$_st_path" ] || [ -L "$_st_path" ]; then
+                rm -f -- "$_st_path" 2>/dev/null && verbose "removed stale file $_st_path" || warn "could not remove stale file: $_st_path"
+            fi
+        fi
+    done < "$OLD_MANIFEST"
+
+    while IFS="$TAB" read -r _st_key _st_rc; do
+        [ "$_st_key" = "rc" ] || continue
+        [ -n "${_st_rc:-}" ] || continue
+        if awk -F "$TAB" -v p="$_st_rc" '$1 == "rc" && $2 == p { found = 1; exit 0 } END { exit(found ? 0 : 1) }' "$INSTALLED_MANIFEST_TMP"; then
+            continue
+        fi
+        remove_rc_path_block "$_st_rc"
+    done < "$OLD_MANIFEST"
+
+    while IFS="$TAB" read -r _st_kind _st_dir; do
+        [ "$_st_kind" = "completion_dir" ] || continue
+        [ -n "${_st_dir:-}" ] || continue
+        if awk -F "$TAB" -v p="$_st_dir" '$1 == "completion_dir" && $2 == p { found = 1; exit 0 } END { exit(found ? 0 : 1) }' "$INSTALLED_MANIFEST_TMP"; then
+            continue
+        fi
+        rmdir "$_st_dir" 2>/dev/null || true
+    done < "$OLD_MANIFEST"
+}
+
+plan_dry_run() {
+    banner
+    log "QWAN install plan (dry run; target files will not be changed)"
+    info "installer version: $SCRIPT_VERSION"
+    info "target release:    $VERSION ($TAG)"
+    info "platform:          $PLATFORM_LABEL/$ARCH (artifact: $ARTIFACT_OS/$ARCH)"
+    if [ "$ACTION" = "uninstall" ]; then
+        info "action:            uninstall"
+    elif [ "$UPGRADE_FLAG" -eq 1 ]; then
+        info "action:            upgrade/reinstall"
+    else
+        info "action:            install"
+    fi
+    info "prefix:            ${PREFIX:-<user default>}"
+    info "bin dir:           $BIN_DIR"
+    info "data dir:          $DATA_DIR"
+    info "config dir:        $CONFIG_DIR"
+    info "manifest:          $MANIFEST"
+    if [ "$FORCE" -eq 1 ]; then
+        info "force:             enabled (unmanaged files may be replaced)"
+    fi
+
+    if [ "$ACTION" = "uninstall" ]; then
+        if [ -f "$MANIFEST" ]; then
+            info "manifest found:    $MANIFEST"
+            _dr_bin=""
+            _dr_data=""
+            _dr_config=""
+            _dr_created="0"
+            _dr_comp=""
+            while IFS="$TAB" read -r _dr_key _dr_val; do
+                case "$_dr_key" in
+                    \#*|"") continue ;;
+                    bin_dir) _dr_bin="$_dr_val" ;;
+                    data_dir) _dr_data="$_dr_val" ;;
+                    config_dir) _dr_config="$_dr_val" ;;
+                    created_config_dir) _dr_created="$_dr_val" ;;
+                    completion_dir)
+                        if [ -z "$_dr_comp" ]; then _dr_comp="$_dr_val"; else _dr_comp="$_dr_comp, $_dr_val"; fi
+                        ;;
+                esac
+            done < "$MANIFEST"
+            info "would remove files recorded in manifest under:"
+            info "  bin:         ${_dr_bin:-$BIN_DIR}"
+            info "  data:        ${_dr_data:-$DATA_DIR}"
+            info "  completions: ${_dr_comp:-none recorded}"
+            info "  config:      ${_dr_config:-$CONFIG_DIR} (created=$_dr_created; user config is kept)"
+            info "would remove QWAN PATH blocks from recorded shell rc files"
+        else
+            info "no manifest at $MANIFEST"
+            info "would remove known launchers from $BIN_DIR: qwan, qwan-studio, qwan-compile, qwan-run"
+            info "would remove known completion files and QWAN PATH blocks"
+        fi
+        info "dry run complete"
+        return 0
+    fi
+
+    info "release base:      $RELEASE_URL"
+    info "archive URL:       $ARTIFACT_URL"
+    info "expected SHA-256:  ${EXPECTED_SHA:-from $CHECKSUM_URL}"
+    if [ -n "$SIGNATURE_URL" ]; then
+        info "signature:         $SIGNATURE_URL"
+    elif [ -n "$SIGNATURE_HOOK" ]; then
+        info "signature:         hook $SIGNATURE_HOOK"
+    elif [ "$REQUIRE_SIGNATURE" -eq 1 ]; then
+        info "signature:         required (no source configured yet)"
+    else
+        info "signature:         optional (not configured)"
+    fi
+    if [ -f "$MANIFEST" ]; then
+        _old_ver="$(awk -F "$TAB" '$1 == "version" { print $2; exit }' "$MANIFEST" 2>/dev/null || true)"
+        info "existing install:  ${_old_ver:-unknown} (will be upgraded/replaced)"
+    else
+        info "existing install:  none"
+    fi
+    if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+        info "PATH handling:     --no-modify-path (instructions only)"
+    else
+        collect_rc_targets
+        if [ -s "$RC_LIST" ]; then
+            _dr_targets=""
+            while IFS="$TAB" read -r _dr_type _dr_rc; do
+                if [ -z "$_dr_targets" ]; then _dr_targets="$_dr_rc"; else _dr_targets="$_dr_targets, $_dr_rc"; fi
+            done < "$RC_LIST"
+            info "PATH handling:     would update: $_dr_targets"
+        else
+            info "PATH handling:     no supported shell rc detected; instructions only"
+        fi
+    fi
+    if [ "$NO_COMPLETIONS" -eq 1 ]; then
+        info "completions:       disabled (--no-completions)"
+    elif [ "$PREFIX_ACTIVE" -eq 1 ]; then
+        info "completions:       $COMP_BASH_DIR, $COMP_ZSH_DIR, $COMP_FISH_DIR"
+    else
+        info "completions:       $COMP_BASH_FILE"
+        info "                   $COMP_ZSH_FILE"
+        info "                   $COMP_FISH_FILE"
+    fi
+    info "would install:     qwan and qwan-studio shims in $BIN_DIR"
+    info "                   prebuilt runtime or bundled Python CLI in $DATA_DIR"
+    info "                   manifest $MANIFEST"
+    info "would never:       compile/build code, download models, or invoke sudo"
+    info "dry run complete"
+    return 0
+}
+
+# __QWAN_APPEND_9__
