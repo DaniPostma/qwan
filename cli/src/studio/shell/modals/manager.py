@@ -223,7 +223,10 @@ class ModalManager:
         if controller is not None and hasattr(controller, "attach"):
             attach = getattr(controller, "attach")
             if callable(attach):
-                attach(state)
+                try:
+                    attach(state, self)
+                except TypeError:
+                    attach(state)
         frame = self.stack.push(
             state,
             saved=saved,
@@ -291,7 +294,10 @@ class ModalManager:
         if controller is not None and hasattr(controller, "attach"):
             attach = getattr(controller, "attach")
             if callable(attach):
-                attach(state)
+                try:
+                    attach(state, self)
+                except TypeError:
+                    attach(state)
         frame = self.stack.push(
             state,
             saved=old.saved,
@@ -305,12 +311,16 @@ class ModalManager:
     def set_controller(self, controller: Any, *, attach: bool = True) -> None:
         frame = self.stack.top
         if frame is None:
-            return
+            return None
         frame.controller = controller
         if attach and controller is not None and hasattr(controller, "attach"):
             method = getattr(controller, "attach")
             if callable(method):
-                method(frame.state)
+                try:
+                    method(frame.state, self)
+                except TypeError:
+                    method(frame.state)
+        self._refresh_frame(frame)
 
     def finish(self, outcome: ModalOutcome) -> Optional[ModalOutcome]:
         """Close the top frame recording a caller-supplied outcome."""
@@ -529,13 +539,22 @@ class ModalManager:
 
     # -- busy / error / help ----------------------------------------------
 
-    def _refresh_frame(self, frame: ModalFrame) -> None:
+    def _refresh_frame(self, frame: ModalFrame) -> str:
         focus = frame.trap.current or frame.state.focus
         frame.trap.set_targets(targets_for_spec(frame.state.spec), initial=focus or None)
         if frame.trap.current:
             frame.state.focus = frame.trap.current
         elif frame.state.focus and not frame.trap.has_enabled:
             frame.state.focus = ""
+        return frame.state.focus
+
+    def refresh(self) -> str:
+        """Recompute focus targets after a controller updates the live spec."""
+
+        frame = self.stack.top
+        if frame is None:
+            return ""
+        return self._refresh_frame(frame)
 
     def set_busy(self, busy: bool = True, text: str = "") -> bool:
         frame = self.stack.top
@@ -620,6 +639,15 @@ class ModalManager:
             self.announcement = state.loading_text or spec.busy_label
             return None
         focus = state.focus
+        validate_hook = getattr(frame.controller, "validate_activation", None)
+        if callable(validate_hook):
+            try:
+                hook_error = validate_hook(state, focus)
+            except Exception:
+                hook_error = None
+            if hook_error:
+                self.announcement = str(hook_error)
+                return None
         if spec.has_input and focus in ("input", "submit"):
             value = state.input_value
             error = self._validate_input(spec, value)
