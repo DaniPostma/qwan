@@ -1,0 +1,104 @@
+# QWAN label catalog. Keep synchronized with docs/swarm/labels.md.
+# Format: name, color (hex without '#'), description.
+- name: area/core
+  color: "1f6feb"
+  description: "C++17 engine: qbin v2, compiler, runtime, tokenizer, training"
+- name: area/studio
+  color: "8250df"
+  description: "Static TypeScript/HTML studio and CLI studio views"
+- name: area/design
+  color: "d876e3"
+  description: "CLI design system: tokens, widgets, layout, motion, input, themes, glyphs"
+- name: area/shell
+  color: "bfd4f2"
+  description: "CLI shell: palette, toasts, splash, help, errors, completion"
+- name: area/commands
+  color: "0e8a16"
+  description: "qwan command modules under cli/src/commands/"
+- name: area/platform
+  color: "5319e7"
+  description: "Platform abstraction, config/state paths, OS integration"
+- name: area/install
+  color: "fbca04"
+  description: "Install/uninstall scripts and packaging"
+- name: area/docs
+  color: "0075ca"
+  description: "README, docs, docs assets, swarm ledgers, QA docs"
+- name: area/site
+  color: "c5def5"
+  description: "Project website under site/"
+- name: area/examples
+  color: "d4c5f9"
+  description: "Examples under examples/"
+- name: area/ci
+  color: "ededed"
+  description: "GitHub workflows, templates, labels, repository plumbing"
+- name: type/bug
+  color: "d73a4a"
+  description: "Something is broken or incorrect"
+- name: type/feature
+  color: "a2eeef"
+  description: "New capability or enhancement"
+- name: type/docs
+  color: "0075ca"
+  description: "Documentation-only change"
+- name: type/chore
+  color: "cfd3d7"
+  description: "Maintenance, plumbing, or tooling"
+- name: type/security
+  color: "b60205"
+  description: "Security issue or hardening (do not file public exploit details)"
+- name: type/spec
+  color: "1d76db"
+  description: "Specification change under docs/spec/"
+- name: type/qa
+  color: "f9d0c4"
+  description: "QA checklist, verification, or test planning"
+- name: question
+  color: "d876e3"
+  description: "Usage question or support request"
+- name: good first issue
+  color: "7057ff"
+  description: "Good entry point for new contributors"
+- name: help wanted
+  color: "008672"
+  description: "Maintainers welcome community help"
+- name: status/claimed
+  color: "0e8a16"
+  description: "Path or task claimed by a swarm agent"
+- name: status/blocked
+  color: "b60205"
+  description: "Waiting on a dependency or stack gate"
+- name: status/needs-review
+  color: "fbca04"
+  description: "Ready for integrator or maintainer review"
+- name: status/ready
+  color: "006b75"
+  description: "Verified and ready to merge or release"
+- name: status/wontfix
+  color: "ffffff"
+  description: "Out of scope or intentionally not planned"
+- name: priority/p0
+  color: "b60205"
+  description: "Release blocker or security-critical"
+- name: priority/p1
+  color: "d93f0b"
+  description: "High priority for the current milestone"
+- name: priority/p2
+  color: "fbca04"
+  description: "Normal priority"
+- name: priority/p3
+  color: "cfd3d7"
+  description: "Nice to have"
+- name: size/s
+  color: "c2e0c6"
+  description: "Small change (roughly 1 module or < 150 lines)"
+- name: size/m
+  color: "bfdadc"
+  description: "Medium change (a small package or 150-600 lines)"
+- name: size/l
+  color: "fef2c0"
+  description: "Large change (multiple modules or > 600 lines)"
+- name: size/xl
+  color: "f9d0c4"
+  description: "Extra large change (cross-cutting or new subsystem)"

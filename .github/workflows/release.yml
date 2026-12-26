@@ -1,0 +1,95 @@
+# QWAN release workflow.
+# Authored as YAML; not executed by the swarm. Triggered by v* tags or manual
+# dispatch for a dry-run build. Publishing requires a human-reviewed run.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build distributions, but do not create a GitHub release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-dist:
+    name: Build Python distributions
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install build tooling
+        run: python -m pip install --upgrade pip build
+      - name: Build sdist and wheel
+        run: python -m build
+      - name: Check distributions metadata
+        run: python -m pip install --upgrade twine && twine check dist/*
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwan-dist
+          path: dist/
+          if-no-files-found: error
+
+  build-core-bundle:
+    name: Build core release bundle
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Build C++17 core
+        run: make -j"$(nproc)"
+      - name: Stage core binaries and headers
+        run: |
+          mkdir -p bundle/bin bundle/include
+          cp build/qwan-compile build/qwan-run bundle/bin/
+          cp -R include/qbin bundle/include/
+          cp README.md ROADMAP.md CHANGELOG.md bundle/
+      - name: Upload core bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: qwan-core-bundle
+          path: bundle/
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub release
+    needs:
+      - build-dist
+      - build-core-bundle
+    if: startsWith(github.ref, 'refs/tags/v') && github.event.inputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Download distribution artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: qwan-dist
+          path: dist
+      - name: Download core bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: qwan-core-bundle
+          path: bundle
+      - name: Archive core bundle
+        run: tar -czf dist/qwan-core-${{ github.ref_name }}-linux-x86_64.tar.gz -C bundle .
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "QWAN ${GITHUB_REF_NAME}" \
+            --generate-notes

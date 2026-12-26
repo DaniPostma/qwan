@@ -1,0 +1,63 @@
+name: Feature request
+description: Propose a new capability or improvement for the QWAN engine, CLI, studio, or docs.
+title: "feat: "
+labels:
+  - type/feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement. QWAN is self-contained and does not
+        use external AI/model services, so proposals that depend on hosted AI,
+        model downloads, or third-party inference runtimes are out of scope.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part of QWAN would this affect?
+      options:
+        - core (qbin v2, compiler, runtime, tokenizer, training)
+        - CLI design system / shell
+        - CLI command
+        - CLI studio
+        - platform / config
+        - install / packaging / scripts
+        - studio (static TypeScript/HTML)
+        - docs / examples / site
+        - other / unsure
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem are you trying to solve? Who benefits?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior, commands, flags, UI, or API.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches or workarounds you considered.
+  - type: textarea
+    id: scope
+    attributes:
+      label: Compatibility and scope notes
+      description: Note any impact on qbin v2 format, specs under docs/spec/, CLI stack, or existing commands. Confirm the proposal is local/self-contained.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues, docs, and the roadmap.
+          required: true
+        - label: This request does not require external AI/model services or hosted inference.
+          required: true
+        - label: I can help with implementation, docs, or testing if needed (optional).

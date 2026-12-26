@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Support and usage help
+    url: https://github.com/qwan/qwan/blob/main/SUPPORT.md
+    about: Read the support guide and documentation before opening an issue.
+  - name: Security vulnerability
+    url: https://github.com/qwan/qwan/security/policy
+    about: Report vulnerabilities privately; do not open a public issue.
+  - name: Contributing guide
+    url: https://github.com/qwan/qwan/blob/main/CONTRIBUTING.md
+    about: Review contribution rules, path ownership, and verification expectations.
