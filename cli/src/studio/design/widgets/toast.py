@@ -180,10 +180,9 @@ class Toast(Widget):
         if self.dismissed or self.remaining_ms is None or self.state == "disabled":
             return False
         if self.timer_paused or self.resolver.reduced_motion:
-            # Reduced motion freezes animated affordances; timers still
-            # advance only when a host explicitly opts in via tick.
-            if self.timer_paused:
-                return False
+            # Hover/pause and reduced motion freeze transient timers; hosts
+            # can still dismiss manually or re-enable motion explicitly.
+            return False
         delta = max(0.0, float(dt_ms))
         if delta <= 0:
             return False
