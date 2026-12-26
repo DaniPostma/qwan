@@ -2458,6 +2458,195 @@ mapping in its report.
   descriptions, disabled reasons) so docs never drift; `qwan-studio --help`
   and in-app shortcuts come from the same route/keymap definitions.
 
+---
+
+## 11. Accessibility requirements
+
+Studio targets WCAG 2.2 **AA** behavior for terminal TUIs, with **AAA**
+contrast on primary text where the token palette allows, and it is complete
+without color, motion, or a pointing device. Minimum supported viewport is
+48×16; 80×24 is the primary acceptance target. This section defines the
+thresholds referenced by §2.10 and §7.3.
+
+### 11.1 Contrast thresholds (normative for theme validation and gates)
+
+Contrast is computed from the theme's truecolor luminance (WCAG relative
+luminance); for 256-color and 16-color outputs the builder validates the
+nearest palette color actually rendered, never the truecolor source when the
+tier substitutes a different value. Gradients are evaluated at both end stops
+against the text placed on them (no body text sits on gradients).
+
+| Pair | Minimum | Target | Notes |
+|---|---|---|---|
+| Primary/body text (`ink.strong`, `ink.default`, `ink.muted`) on `surface.canvas`, `surface.default`, `surface.raised`, `surface.elevated` | ≥4.5:1 | ≥7:1 | `muted` is secondary but must still meet 4.5:1 for metadata that conveys required info |
+| `ink.subtle` on same surfaces | ≥3:1 | ≥4.5:1 | Non-essential captions only; MUST NOT carry required status/error/help |
+| Text on `accent`/`signal.*_soft`/selected/active/error fills (`ink.on_accent`, `ink.strong`, `ink.inverse`) | ≥4.5:1 | ≥7:1 | `ink.on_accent` on `accent.default` must pass; selected text stays readable when focus ring overlaps |
+| Status/semantic foregrounds (`signal.info/success/warning/danger`, `accent.default`) on canvas/default/raised | ≥4.5:1 | ≥7:1 | Always paired with glyph+word regardless |
+| Focus indicator (`focus.ring`) against adjacent surface and against the focused control's own fill | ≥3:1 | ≥4.5:1 | Must remain visible on selected/active/error fills (ring + bold/marker) |
+| Interactive component boundaries (`border.default`, input/button/checkbox edges) and non-text graphic indicators needed to understand state (chart lines, selection bars, progress fills, retrieval nodes/edges) | ≥3:1 | ≥4.5:1 | Decorative dividers excluded |
+| Disabled text/control (`ink.disabled`) | exempt from 4.5:1 | ≥3:1 recommended | Inactive controls only; MUST retain readable label + `(disabled)`/reason context |
+| `qwan-high-contrast` | primary/body ≥7:1, secondary/large ≥4.5:1, focus/interactive ≥4.5:1 | — | High-contrast theme fails validation below these values |
+| `qwan-light` | same as dark defaults | — | Overrides in §7.2 validated with the same rules; focus ring `#078672` on `#ffffff`/`#f7f9fc` exceeds 3:1 |
+
+Additional contrast rules: never place text directly over a pattern/gradient/
+chart fill; modal scrim darkens content behind but modal text sits on
+`surface.elevated` and is validated against it; syntax colors are validated on
+`code.bg` for ≥4.5:1 where they carry code semantics (comments may be 3:1
+non-essential but must not be the only place a value appears); `qwan-mono`
+requires no contrast beyond foreground/background terminal defaults but MUST
+preserve structure/readability. Theme validation errors are
+`E_THEME_CONTRAST` with token pair, computed ratios, and required threshold;
+a theme with a failing required pair is rejected (never auto-darkened).
+
+### 11.2 Keyboard-only operation
+
+- Every function is operable through keyboard alone: navigation, forms,
+  palette, filter/search, tabs, dividers, scrollbars, graph stations, hero
+  actions, policy confirmations, onboarding, theme/density selection, live
+  preview apply/revert, notifications, dialogs, help, onboarding skip/back,
+  and error retry/copy. There is no keyboard trap; `Tab`/`Shift-Tab` and
+  `Esc` exits are documented and tested in every container.
+- Focus order follows visual reading order (§4.5); modal focus is trapped with
+  escape and restored on close; disabled controls are skipped with reasons
+  discoverable in the same pane; screen changes restore sensible focus;
+  content unmount fallback is predictable.
+- **Focus visible** is always present (ring + non-color cue); no `outline:
+  none` equivalent exists. Resizing/collapsing the focused pane moves focus to
+  a defined target rather than losing it.
+- Keyboard shortcuts are never the only access route: every key action has a
+  palette entry and a help listing with current effective binding; remapped
+  keys update all hints/help. Bare-letter shortcuts never fire while text
+  entry is focused except protected globals (§4.6).
+- Vim mode is optional; all vim actions have default-mode and palette
+  equivalents; entering/leaving vim is session-explicit and cannot strand a
+  user in Normal mode without a visible mode label and help.
+- Columns/tables remain operable without horizontal pointer dragging: keyboard
+  horizontal scroll, wrap toggle, and detail views expose truncated content.
+
+### 11.3 Screen-reader and assistive-technology semantics
+
+Studio's Textual layer MUST attach accessible metadata to every interactive and
+meaningful display element, and the non-Textual view models MUST carry the same
+strings for linear/plain output.
+
+| Requirement | Contract |
+|---|---|
+| Accessible name | `aria_label` on every control: visible label first; icon-only controls get a name from their spec (e.g. `Refresh index health`); decorative glyphs are excluded from the name. |
+| Role | `aria_role` matches behavior: `button`, `checkbox`, `radio`, `switch`, `tab`, `tablist`, `textbox`, `searchbox`, `list`, `listitem`, `table`, `row`, `columnheader`, `tree`, `treeitem`, `dialog`, `alertdialog`, `status`, `alert`, `progressbar`, `slider`, `spinbutton`, `link`, `separator`. |
+| Description/state | Accessible description gives purpose/units/range (`top-k, 1 to 50, currently 8`); state includes checked/expanded/selected/disabled/stale/loading/error in words; `aria-live` used for status/toasts/errors, not for every cell update. |
+| Summaries | Data widgets expose `accessible_summary()`: tables announce name, row/column count, sort, selection count; charts announce title, series, units, min/max/latest, missing points; progress announces percent/count/stage/indeterminate; hero/spine announce all stations with counts/states. |
+| Live announcements | Announce: screen change (title + primary state), job/ingest/index transitions (started/completed/failed/stale), query completion (count/latency/grounding), error toasts (code + headline), save/apply success/failure, modal open/close and initial focus. Throttle high-frequency progress to at most once per 2 s in accessible text; never announce every spinner/shimmer frame. |
+| Tables/lists/trees | Expose row/column headers and position (`row 3 of 8`, `column 2 of 5`); selection state separate from focus; expandable nodes include expanded/collapsed. Provide the linear list fallback for `GraphCanvas`/`RetrievalNetworkHero` (`L`/palette) and default to it in `--screen-reader` mode. |
+| Dialogs/overlays | Dialog role + label from title, description of consequence; initial focus on first input (or Cancel for destructive); Esc cancels; focus returns to trigger; background marked inert/blocked. Alerts use alert role for errors that need immediate attention; toasts also enter notification history. |
+| Form errors | Field gets invalid state + error message in accessible description; error summary is focusable and links fields; focus moves to first invalid field after submit. |
+| Text alternatives | No information conveyed only by glyph, color, chart shape, or spatial graph position. Decorative glyphs ignored; required semantic glyphs paired with words in accessible name/summary. |
+| Screen-reader mode | `--screen-reader` (or `ui.screen_reader=true`) forces linear list fallback for graphs/hero, announces changes, disables decorative motion, prefers ASCII when the environment lacks UTF-8, and keeps dense mode off unless explicitly requested. |
+
+### 11.4 Motion, flashing, and time limits
+
+- No content flashes more than 3 times per second; no full-screen strobe.
+  Running indicators pulse/step ≤1.2 s cycles and stop after 3 loops; static
+  glyph/word remains.
+- Reduced motion (§6.6) is honored automatically from flag/config/env/OS hint
+  and toggles live without restart; all state info and controls remain when
+  motion is off.
+- Time limits: no transient UI (toast, hint, undo window) is the sole access
+  path to an action; toasts enter notification history; status messages remain
+  in logs/notifications. Error toasts never auto-dismiss. Default info/success
+  dwell 4 s and warning 6 s are content timers; users can retrieve all content
+  in NotificationCenter. If a timeout/cancellation deadline exists on an
+  operation, it is shown in words with remaining time and can be extended or
+  restarted where the backend allows; no auto-submit or silent session expiry.
+- Focus never moves automatically due to timers/background events; only
+  explicit user action changes focus.
+
+### 11.5 Color, shape, and visual independence
+
+- Color is never the only cue: status always glyph + word; focus always
+  ring/marker + weight; selection always marker/reverse + fill; errors always
+  `✕ error[CODE]` + text; chart series use marker/pattern/legend labels;
+  heatmaps include patterns or values in accessible detail; links underlined
+  where not otherwise obvious; disabled paired with reason/`(disabled)`.
+- All screens render completely in `qwan-mono`, 16-color fallback,
+  `NO_COLOR`, and ASCII; tests inspect the resolved cell output for text
+  presence, not just color codes.
+- Density/compact/narrow modes never remove state words, focus cues, error
+  text, or required actions; truncation never removes the error code or state
+  word (truncate middle on paths/hashes; wrap prose; state labels have
+  priority).
+- Line spacing/row rhythm follows §2.4; body prose wraps ≤100 cells; no
+  terminal blink attributes are emitted by Studio.
+
+### 11.6 Pointer and target requirements
+
+- Every pointer action has a keyboard and palette equivalent (§4.7).
+- Click targets are full row/control height, at least 3 rows for standalone
+  buttons; no glyph-only 1-cell hit target. Hover never exposes unique info or
+  mutates state; tooltips have keyboard-reachable equivalents (Help/detail/
+  palette description) and 500 ms delay.
+- Drag interactions (dividers, scrollbars) have keyboard alternatives and
+  commit/cancel behavior; double-click activation always has Enter.
+- Mouse capture can be disabled (`ui.mouse=false` / `--no-mouse`), restoring
+  native terminal selection with no loss of function.
+
+### 11.7 Forms, dialogs, and error recovery
+
+- Every field has a persistent visible label (placeholder is not a label),
+  helper text where format/units matter, visible caret, and inline error.
+- Required/optional/read-only/disabled states are written in text; constraints
+  shown before submission; validation happens on blur/submit and never
+  clears entered data.
+- Destructive confirmations default to Cancel, state consequence and
+  reversibility, and do not use timed auto-confirm. Typing-to-confirm only for
+  catastrophic actions and never pre-filled.
+- Error messages follow §8.4 and identify the field/object, cause, and fix;
+  the user can always copy details and retry/return without losing work.
+- Saved state: unsaved changes guard covers navigation, close, Esc, and quit;
+  saving failures preserve input and focus.
+
+### 11.8 Data visualization and tables
+
+- Every chart has a title, units, and textual summary/table equivalent
+  (accessible summary or toggleable data table); axes have labels and ticks;
+  series are distinguishable without color; missing/estimated/stale data is
+  labeled rather than interpolated silently.
+- Tables have semantic headers, sort indicators with direction words in
+  accessible text, row counts, and keyboard cell/row navigation; numeric
+  alignment is consistent; truncated cells expose full values in detail/copy.
+- Color-only heatmaps/graphs fail the gate.
+- Retrieval-specific displays follow §9.5/§9.8: score decomposition numeric
+  values alongside bars, grounding badge with textual claim status, trace
+  stages with durations in text, and hero/spine linear equivalents.
+
+### 11.9 Help, documentation, and error prevention
+
+- Help is reachable via `?`/`F1` on every screen and via palette; help
+  includes keys, commands, mouse alternatives, and screen summary, reflecting
+  active keymap/theme mode.
+- Onboarding/help define domain terms on first use (qbin, chunk, embedding,
+  hybrid retrieval, RAG, trace) in plain language; help never depends on
+  external URLs or network AI.
+- Confirmation before destructive actions, reversible operations where
+  practical, safe defaults, and explicit scope/count labels prevent errors.
+  Undo or clear recovery paths are labeled where offered.
+
+### 11.10 Accessibility verification and waivers
+
+- A49/A50 verify by static inspection of fixture outputs (resolved cells at
+  each tier/theme/size), widget specs/metadata, and keymap/palette parity
+  checks — no build/test commands are required for the spec gate. Evidence
+  records ratio calculations for every text/surface token pair in `qwan-dark`,
+  `qwan-light`, `qwan-high-contrast`, and for 256/16 fallback outputs, and
+  lists keyboard/palette/mouse parity for every interactive widget id.
+- Any SHOULD-level deviation (e.g. target contrast below target but above
+  minimum, or a missing optional aria description) requires a written waiver
+  in the implementing agent's report naming the item, reason, and follow-up
+  owner. MUST-level items have no waiver.
+- Accessibility regressions are functional failures: a screen that only works
+  at ≥100 cols, only in truecolor, only with a mouse, or only with motion is
+  not accepted as "polish follow-up".
+
+
 
 
 
