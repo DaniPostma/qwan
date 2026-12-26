@@ -13,7 +13,8 @@ from typing import Any, Optional
 from ..glyphs import ShellGlyphs
 from ..models import Rect
 from .help import center_help_lines
-from .models import ActionResult, Severity, Toast, ToastQueue, short_timestamp
+from .models import Severity, Toast, short_timestamp
+from .queue import ActionResult, ToastQueue
 
 
 SEVERITY_FILTER_ORDER: tuple[Optional[Severity], ...] = (
