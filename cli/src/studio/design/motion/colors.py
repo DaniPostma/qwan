@@ -20,6 +20,7 @@ __all__ = [
     "ANSI_COLOR_NAMES",
     "XTERM_PALETTE",
     "parse_color",
+    "is_color_like",
     "mix_colors",
     "interpolate_color",
     "blend_hex",
@@ -446,6 +447,16 @@ def parse_color(value: ColorLike) -> Color:
     if _HEX_RE.match(text) and len(text) in (6, 8):
         return Color.from_hex(text)
     raise ValueError(f"unrecognised colour value {value!r}")
+
+
+def is_color_like(value: object) -> bool:
+    """Return ``True`` when ``parse_color`` accepts ``value``."""
+
+    try:
+        parse_color(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return True
 
 
 def _parse_palette_index(text: str) -> int:
