@@ -1797,4 +1797,210 @@ stage_completions() {
     done
 }
 
-# __QWAN_APPEND_5__
+# ---------------------------------------------------------------------------
+# Shell rc PATH and completion configuration
+# ---------------------------------------------------------------------------
+
+rc_list_add() {
+    _rla_type="$1"
+    _rla_path="$2"
+    if [ -f "$RC_LIST" ] && awk -F "$TAB" -v t="$_rla_type" -v p="$_rla_path" \
+        '$1 == t && $2 == p { found = 1; exit 0 } END { exit(found ? 0 : 1) }' "$RC_LIST" 2>/dev/null; then
+        return 0
+    fi
+    printf '%s\t%s\n' "$_rla_type" "$_rla_path" >> "$RC_LIST"
+}
+
+collect_rc_targets() {
+    : > "$RC_LIST"
+    _ct_shell=""
+    if [ -n "${SHELL:-}" ]; then
+        _ct_shell="${SHELL##*/}"
+    fi
+
+    # bash
+    if [ -f "$HOME/.bashrc" ] || [ "$_ct_shell" = "bash" ] || command -v bash >/dev/null 2>&1; then
+        if [ "$OS" = "darwin" ] && [ ! -f "$HOME/.bashrc" ] && [ -f "$HOME/.bash_profile" ]; then
+            rc_list_add "bash" "$HOME/.bash_profile"
+        else
+            rc_list_add "bash" "$HOME/.bashrc"
+        fi
+    elif [ -f "$HOME/.bash_profile" ]; then
+        rc_list_add "bash" "$HOME/.bash_profile"
+    fi
+
+    # zsh
+    if [ -f "$HOME/.zshrc" ] || [ "$_ct_shell" = "zsh" ] || command -v zsh >/dev/null 2>&1; then
+        rc_list_add "zsh" "$HOME/.zshrc"
+    fi
+
+    # fish
+    _ct_fish_rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+    if [ -f "$_ct_fish_rc" ] || command -v fish >/dev/null 2>&1 || [ "$_ct_shell" = "fish" ]; then
+        rc_list_add "fish" "$_ct_fish_rc"
+    fi
+}
+
+rc_file_has_marker() {
+    [ -f "$1" ] || return 1
+    grep -q '^# >>> qwan initialize >>>$' "$1" 2>/dev/null
+}
+
+strip_rc_block_to() {
+    _sr_rc="$1"
+    _sr_out="$2"
+    if [ -f "$_sr_rc" ]; then
+        awk '
+            /^# >>> qwan initialize >>>$/ { skip = 1; next }
+            /^# <<< qwan initialize <<<$/ { skip = 0; next }
+            !skip { print }
+        ' "$_sr_rc" > "$_sr_out" || die "failed to process shell rc file: $_sr_rc"
+    else
+        : > "$_sr_out" || die "failed to create temporary rc file"
+    fi
+}
+
+write_rc_path_block() {
+    _wr_type="$1"
+    _wr_rc="$2"
+    _wr_dir="$3"
+    _wr_tmp="$TMP_DIR/rc.new"
+    _wr_cleaned="$TMP_DIR/rc.clean"
+
+    strip_rc_block_to "$_wr_rc" "$_wr_cleaned"
+    cp "$_wr_cleaned" "$_wr_tmp" || die "failed to prepare shell rc update"
+
+    {
+        printf '# >>> qwan initialize >>>\n'
+        printf '# Managed by the QWAN installer; remove this block manually or\n'
+        printf '# rerun the installer with --uninstall.\n'
+        case "$_wr_type" in
+            bash|zsh)
+                _wr_esc="$(double_quote_escape "$_wr_dir")"
+                printf 'case ":${PATH}:" in\n'
+                printf '  *:"%s":*) ;;\n' "$_wr_esc"
+                printf '  *) PATH="%s:${PATH}"; export PATH ;;\n' "$_wr_esc"
+                printf 'esac\n'
+                if [ "$_wr_type" = "zsh" ] && [ "$NO_COMPLETIONS" -eq 0 ]; then
+                    _wr_cdir="$(double_quote_escape "$COMP_ZSH_DIR")"
+                    printf 'if [ -d "%s" ]; then\n' "$_wr_cdir"
+                    printf '  case ":${fpath}:" in\n'
+                    printf '    *:"%s":*) ;;\n' "$_wr_cdir"
+                    printf '    *) fpath=("%s" $fpath) ;;\n' "$_wr_cdir"
+                    printf '  esac\n'
+                    printf 'fi\n'
+                fi
+                if [ "$_wr_type" = "bash" ] && [ "$NO_COMPLETIONS" -eq 0 ]; then
+                    _wr_cfile="$(double_quote_escape "$COMP_BASH_FILE")"
+                    printf 'if [ -r "%s" ] && [ -n "${BASH_VERSION:-}" ]; then\n' "$_wr_cfile"
+                    printf '  case $- in *i*) . "%s" ;; esac\n' "$_wr_cfile"
+                    printf 'fi\n'
+                fi
+                ;;
+            fish)
+                _wr_fq="$(fish_quote "$_wr_dir")"
+                printf 'if not contains -- %s $PATH\n' "$_wr_fq"
+                printf '    set -gx PATH %s $PATH\n' "$_wr_fq"
+                printf 'end\n'
+                if [ "$NO_COMPLETIONS" -eq 0 ]; then
+                    _wr_fcdir="$(fish_quote "$COMP_FISH_DIR")"
+                    printf 'if test -d %s\n' "$_wr_fcdir"
+                    printf '    if not contains -- %s $fish_complete_path\n' "$_wr_fcdir"
+                    printf '        set -gx fish_complete_path %s $fish_complete_path\n' "$_wr_fcdir"
+                    printf '    end\n'
+                    printf 'end\n'
+                fi
+                ;;
+            *)
+                die "internal error: unsupported shell rc type '$_wr_type'"
+                ;;
+        esac
+        printf '# <<< qwan initialize <<<\n'
+    } >> "$_wr_tmp" || die "failed to write shell rc block"
+
+    if [ -f "$_wr_rc" ] && cmp -s "$_wr_tmp" "$_wr_rc" 2>/dev/null; then
+        verbose "shell rc already up to date: $_wr_rc"
+        return 0
+    fi
+
+    _wr_parent="${_wr_rc%/*}"
+    [ -n "$_wr_parent" ] || _wr_parent="/"
+    ensure_dir "$_wr_parent"
+    backup_target "$_wr_rc"
+    if [ -L "$_wr_rc" ]; then
+        cat "$_wr_tmp" > "$_wr_rc" || die "failed to update shell rc file: $_wr_rc"
+    else
+        _wr_stage="$_wr_parent/.qwan-rc.$$.tmp"
+        cp "$_wr_tmp" "$_wr_stage" || die "failed to stage shell rc update: $_wr_rc"
+        mv -f -- "$_wr_stage" "$_wr_rc" || { rm -f -- "$_wr_stage" 2>/dev/null || true; die "failed to update shell rc file: $_wr_rc"; }
+    fi
+    verbose "updated PATH block in $_wr_rc"
+}
+
+remove_rc_path_block() {
+    _rr_rc="$1"
+    [ -f "$_rr_rc" ] || return 0
+    rc_file_has_marker "$_rr_rc" || return 0
+    _rr_tmp="$TMP_DIR/rc.remove.$$"
+    strip_rc_block_to "$_rr_rc" "$_rr_tmp"
+    if [ -L "$_rr_rc" ]; then
+        cat "$_rr_tmp" > "$_rr_rc" || warn "could not update shell rc file: $_rr_rc"
+    else
+        _rr_stage="${_rr_rc%/*}/.qwan-rc.$$.tmp"
+        cp "$_rr_tmp" "$_rr_stage" && mv -f -- "$_rr_stage" "$_rr_rc" || {
+            rm -f -- "$_rr_stage" 2>/dev/null || true
+            warn "could not update shell rc file: $_rr_rc"
+        }
+    fi
+    rm -f -- "$_rr_tmp" 2>/dev/null || true
+    verbose "removed PATH block from $_rr_rc"
+}
+
+apply_path_configuration() {
+    if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+        verbose "skipping shell rc edits (--no-modify-path)"
+        return 0
+    fi
+    if path_has_dir "$BIN_DIR" && { [ "$NO_COMPLETIONS" -eq 1 ] || [ "$NO_COMPLETIONS" -eq 0 ]; }; then
+        # Still update completions wiring when needed; block writes are idempotent.
+        :
+    fi
+    collect_rc_targets
+    if [ ! -s "$RC_LIST" ]; then
+        verbose "no supported shell rc files detected; printing PATH instructions only"
+        return 0
+    fi
+    while IFS="$TAB" read -r _ap_type _ap_rc; do
+        [ -n "${_ap_type:-}" ] || continue
+        [ -n "${_ap_rc:-}" ] || continue
+        _ap_existed=0
+        if [ -e "$_ap_rc" ] || [ -L "$_ap_rc" ]; then
+            _ap_existed=1
+        fi
+        write_rc_path_block "$_ap_type" "$_ap_rc" "$BIN_DIR"
+        manifest_add "rc" "$_ap_rc"
+        if [ "$_ap_existed" -eq 0 ]; then
+            manifest_add "rc_created" "$_ap_rc"
+        fi
+    done < "$RC_LIST"
+}
+
+print_path_instructions() {
+    if path_has_dir "$BIN_DIR"; then
+        return 0
+    fi
+    log ""
+    if [ "$NO_MODIFY_PATH" -eq 1 ]; then
+        log "Add the QWAN executable directory to your PATH:"
+        log "  export PATH=\"$BIN_DIR:\$PATH\""
+        case "${SHELL:-}" in
+            *fish) log "  fish: fish_add_path \"$BIN_DIR\"" ;;
+        esac
+    else
+        log "The installer updated your shell rc file(s) to add:"
+        log "  export PATH=\"$BIN_DIR:\$PATH\""
+        log "Open a new terminal or run the export above in this shell."
+    fi
+}
+
+# __QWAN_APPEND_6__
