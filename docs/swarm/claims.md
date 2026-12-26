@@ -268,3 +268,16 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
   links resolve to local repository docs paths and `qwan help` topics.
 - No agent compiles, builds, runs, tests, checks, or lints during this pass;
   verification is by inspection only.
+
+## Run 4 — Hybrid Search UI (Retrieval Hero)
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A23 | Hybrid Search UI (Retrieval Hero) | `cli/src/studio/views/retrieval/search/`, `docs/swarm/A23-report.md` | in progress — implementing lexical + neural side-by-side search, score breakdown, rank fusion controls, filters/facets, query builder, live results, result detail pane, saved queries, keyboard+mouse, empty/loading/error/help states, plain/16-color fallback |
+
+### Run 4 A23 conventions
+
+- `cli/src/studio/views/retrieval/search/` is self-contained: standard library only at import time; Rich/Textual remain lazy optional layers. It reads the Run 4 shell app retrieval snapshot models, shell canvas/theme/glyph modules, and design tokens read-only and MUST NOT edit them.
+- Hybrid search renders lexical and neural result lanes side by side with a fused ranking lane; every score exposes raw/normalized/weight/availability components and never turns unavailable components into zero.
+- All search data comes from an injected local search service or explicit deterministic fixture marked `DEMO DATA`; no network, telemetry, model download, or third-party AI dependency.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass; verification is by inspection only.
