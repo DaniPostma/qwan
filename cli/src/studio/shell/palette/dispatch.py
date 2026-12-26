@@ -217,6 +217,32 @@ class PaletteDispatcher:
             )
         if command is None and entry is not None:
             command = entry.command
+        if command is None and entry is not None:
+            # Shell/legacy adapter entries still flow through hooks and safety.
+            command = PaletteCommand(
+                id=entry.id,
+                title=entry.title,
+                group=entry.group,
+                description=entry.subtitle,
+                keys=entry.keys,
+                keywords=entry.keywords,
+                aliases=entry.aliases,
+                enabled=entry.enabled,
+                disabled_reason=entry.disabled_reason,
+                route=entry.route,
+                destructive=entry.dangerous or entry.destructive,
+                confirm=(
+                    f"Run {entry.title}? This action changes local project state."
+                    if (entry.dangerous or entry.destructive)
+                    else None
+                ),
+                arguments=entry.arguments,
+                execute=None,
+                source=entry.source,
+                plugin=entry.plugin,
+                icon=entry.icon,
+                cli_hint=entry.cli_hint,
+            )
         command_id = command.id if command is not None else entry.id  # type: ignore[union-attr]
 
         if entry is not None and not entry.enabled:

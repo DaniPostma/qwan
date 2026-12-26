@@ -181,6 +181,18 @@ if TEXTUAL_AVAILABLE:
             self.refresh()
 
 
+else:
+
+    class CommandPaletteModal:  # type: ignore[no-redef]
+        """Placeholder raised when Textual is unavailable."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            raise RuntimeError(
+                "Textual is not installed; use PaletteSession or the plain renderer. "
+                f"Import error: {TEXTUAL_IMPORT_ERROR}"
+            )
+
+
 def _normalize_textual_key(key: str) -> str:
     aliases = {
         "escape": "Esc",
