@@ -1,85 +1,157 @@
-# A20 Report — Integration Captain (Legacy Purge + Docs/Build Rewrite)
+# A20 Report — Run 2 qbin v2 Tensor Viewer TUI
 
-## What shipped
+## Scope
 
-- Rewrote `README.md` for the self-based QWAN architecture: qbin v2, neural IR,
-  declarative compiler, C++ runtime, self-based tokenizer/training, and rebuilt
-  studio. Status is explicitly honest: swarm build-out, no end-to-end build or
-  test claimed.
-- Created root `ROADMAP.md` with design goals, wave plan, milestones, and
-  explicit non-goals. Kept `docs/ROADMAP.md` as a pointer to the root roadmap.
-- Added `docs/ARCHITECTURE.md` describing components, data flow, and design
-  invariants (self-contained, C++17 + pthreads only, no external inference
-  runtime/model dependency).
-- Rewrote `docs/DEPENDENCY.md` and `docs/STRUCTURE.md` for the new tree, install
-  layout (`include/qbin/`, `qwan-compile`, `qwan-run`, `libqwan.a`), and build
-  targets.
-- Rewrote root `Makefile` and `CMakeLists.txt`:
-  - C++17 + pthreads only; removed all legacy runtime/dependency references.
-  - Wildcard discovery over `src/qbin/**`, `src/tokenizer/**`,
-    `src/compiler/{frontend,ir,backend}/**`,
-    `src/runtime/{dense,ops,attention,loader}/**`, and `src/train/**`.
-  - Builds `build/libqwan.a`, `build/qwan-compile`, `build/qwan-run`.
-  - Targets: `all`, `lib`, `compiler`, `run`, `qbin`, `test`, `clean`,
-    `install-sys`, `uninstall-sys`, `example`.
-- Updated `qwan.pc.in` (description + `-pthread`), `cmake/qwanConfig.cmake.in`
-  (`Threads::Threads` instead of legacy link deps), `VERSION` to `2.0.0`, and
-  `.gitignore` (removed external-model file patterns, added studio ignores).
-- Updated `docs/swarm/claims.md` and `docs/swarm/coordination.md` with wave
-  status, handoff notes, and legacy-purge record.
+Delivered the qbin v2 tensor descriptor parser, full-screen Textual tensor
+viewer, and plain Rich inspection CLI entirely under
+`cli/src/commands/inspect/tensors/`. No sibling packages (including
+`cli/src/commands/inspect/model/`) were modified. The authoritative format
+reference was `docs/spec/qbin-v2.md`; older provisional tensor codec layouts
+were not used where they conflict with the spec.
 
-## Removals
+## Shipped files
 
-- Legacy v1 headers: `include/qwan/` (all files).
-- Legacy v1 C++ sources: `src/qwan_runtime.cpp`, `src/qwan_neural.cpp`.
-- Legacy compiler/bridge/verifier tools: `tools/qwan_compile.cpp`,
-  `tools/qwan_compile_cli.cpp`, `tools/qwan_engine_bridge.cpp`,
-  `tools/verify_witness.py`.
-- Experimental app: `apps/qwan-llm/`.
-- Old Python TUI studio: `cli/src/qwan_studio/`, `cli/tests/`, `cli/schemas/`,
-  `cli/data/`, `cli/pyproject.toml`, `cli/SHARED_CONTEXT.md` (empty
-  `cli/docs/` removed as well).
-- Old examples/tests: `examples/embed.cpp`, `examples/consumer/`,
-  `tests/gen_diversity.sh`, `tests/smoke.sh`.
-- Obsolete v1 docs: `docs/QBIN_FORMAT.md` and the old external-gateway doc.
-- Legacy external-gateway example config under `config/`.
-- All external-AI model/runtime references and dependency patterns were removed
-  from code, build files, docs, comments, and ignores; names are intentionally
-  not reproduced here in line with the no-external-AI rule.
-- Ignored/local untracked directories (`dataset/`, `models/`, `third_party/`,
-  `compiled/`, `build/`, `cli/.qwan`, caches, local notes/journal, etc.) were
-  left untouched.
+| File | Purpose |
+|---|---|
+| `cli/src/commands/inspect/tensors/__init__.py` | Public API re-exports; lazy `TensorInspectorApp`/`run_tui` so plain/Rich imports never import Textual. |
+| `cli/src/commands/inspect/tensors/__main__.py` | `python -m commands.inspect.tensors` entry point. |
+| `cli/src/commands/inspect/tensors/errors.py` | `QbinError` (stable machine codes, section/offset), `TensorSelectionError`, plain error renderer, `KNOWN_ERROR_CODES`. |
+| `cli/src/commands/inspect/tensors/crc.py` | Table-driven CRC32C (Castagnoli `0x82F63B78`) and CRC32 (IEEE, `zlib.crc32` with table fallback), test-vector helper. |
+| `cli/src/commands/inspect/tensors/dtype.py` | Dtype table (f32/f16/i8/i4/i32/u8), layout/quant flags, row/column-major linear indexing, raw decoding, dequantization, raw bit/hex element extraction, scale validation. |
+| `cli/src/commands/inspect/tensors/qbin.py` | Complete little-endian qbin v2 header/footer/directory/string-pool/metadata/tensor-directory/tensor-data parser and validator; dataclasses `Header`, `Footer`, `SectionEntry`, `StringPool`, `MetaValue`, `TensorDescriptor`, `TensorView`, `QbinFile`. |
+| `cli/src/commands/inspect/tensors/stats.py` | Streaming stats with NaN/Inf separation, bounded sample budgets, histograms + text bars, sparklines, cool-to-warm heatmap palette and 2D matrix preview, sample/bit/hex rows, JSON/CSV export, tensor comparison. |
+| `cli/src/commands/inspect/tensors/render.py` | Plain Rich tables/panels for overview, header/footer, sections, metadata, tensor list/detail, stats, histogram, color heatmap, samples, bits, hexdump, comparison, and structured error panels; graceful no-Rich fallbacks. |
+| `cli/src/commands/inspect/tensors/app.py` | Textual `TensorInspectorApp` with searchable/filterable tensor table, detail panels, slice/sample/hex paging, bits/hex toggles, compare, JSON/CSV export, reload, and key bindings. |
+| `cli/src/commands/inspect/tensors/cli.py` | Argparse CLI for overview, sections, header/footer, metadata, list/filter, tensor detail/inspection, compare, export, JSON output, and `--tui`. |
 
-## Verification
+## Parser and validation coverage
 
-- Per swarm rules, no compiler, build system, test, check, linter, or git
-  command was run. Verification was limited to file inspection and writes.
-- A grep sweep was used after edits to check for remaining legacy/external-AI
-  strings in tracked-ish paths; re-run during final integration (see open
-  items).
+Implemented explicit `struct.Struct` layouts with compile-time size assertions:
 
-## Open items / integrator notes
+- 128-byte header, 64-byte directory entries, 64-byte footer.
+- 40-byte `StringPoolHeader`, 16-byte `StringEntry`.
+- 32-byte `MetaRec`.
+- 32-byte `TensorDirHeader`, 128-byte `TensorDesc`.
 
-1. `docs/spec/` was not present during this pass; README/ROADMAP/ARCHITECTURE
-   reference it as the design authority. Confirm it lands before final review.
-2. New source modules (`include/qbin/`, `src/qbin/`, `src/tokenizer/`,
-   `src/compiler/`, `src/runtime/`, `src/train/`, `studio/`) are still being
-   produced by A02–A19. Build files are scaffolding until they land.
-3. Entry-point names assumed by build globs:
-   - `qwan-compile`: `src/compiler/main.cpp`, `src/compiler/*_main.cpp`, or
-     nested `src/compiler/*/main.cpp`.
-   - `qwan-run`: `src/runtime/main.cpp`, `src/runtime/*_main.cpp`,
-     `src/runtime/*/main.cpp`, or `src/runtime/{cli,bridge}/*.cpp`.
-   Adjust globs if agents choose other locations.
-4. `qbin`/`compile_smoke` assume `qwan-compile --dataset <dir> --out <file>`;
-   update if A10/A14 fix different CLI flags.
-5. CMake warns if library sources are absent, but `add_library` still requires
-   at least one source file; configure will succeed only once A02–A15 sources
-   exist.
-6. `examples/` and `tests/` are currently empty/absent; `make example` and
-   `make test` no-op cleanly until integration adds real files.
-7. Local ignored `third_party/`/`models/` directories may still exist on disk
-   from the old setup; ensure they remain untracked and are not packaged.
-8. Final integration pass should run a plain string sweep across the repo
-   (excluding ignored local dirs) and confirm zero external-AI references after
-   all agents finish.
+Validation includes:
+
+- magic, version 2.0, header size, section count limit, known header flags,
+  required LE + ZERO_COPY_CLEAN flags, checksum algorithm, reserved zeros,
+  feature-bit range, directory size/offset, first-section alignment, file size
+  and footer placement;
+- header/footer/directory CRCs (unless `--no-crc`), file CRC, per-known-section
+  CRC32C and CRC32, per-tensor data CRC32C, string-entry CRC32C hashes;
+- sorted non-overlapping section payloads in bounds below footer, alignment
+  (`max(64, alignment)`), zero outer gaps, footer = `align64(last_section_end)`;
+- required Meta (1) and Strings (2), paired TensorDirectory (32) and
+  TensorData (33), known section kinds/payload versions, unknown required
+  sections rejected;
+- string pool ID 0 empty, strictly ascending unique byte strings, offsets in
+  `data_size`, non-overlapping string data, CRC hashes;
+- metadata record size, sorted unique keys, reserved zeros, value type decoding
+  (`u64`, `i64`, `f64`, `bool`, string ID, bytes file-offset range);
+- tensor count/descriptor size, dtype/layout/rank, dims > 0 for rank and zero
+  beyond rank, element-count limit, unique non-empty names, tied flag rejected,
+  dtype/scheme compatibility, quant group/axis/scale-count rules, scale
+  positive-normal f32 validation, zero-point ranges, i4 trailing high-nibble
+  zero, expected data byte-size formula, 64-byte region alignment, containment,
+  global non-overlap and zero padding across all TensorData regions, and data
+  CRC32C.
+
+Tensor names are sorted-checked with a warning (deterministic-build rule, not a
+hard rejection). `--no-crc` skips heavy checksum verification (header, file,
+directory, section, string-hash, tensor payload); structural field checks still
+run. `--no-gaps` skips zero-padding checks.
+
+## Public API highlights
+
+```python
+from commands.inspect.tensors import (
+    load_qbin, parse_qbin_bytes, parse_qbin_file, QbinFile,
+    QbinError, TensorSelectionError,
+    tensor_stats, tensor_histogram, sparkline,
+    heatmap_preview, heatmap_color, gradient_char,
+    export_tensor_json, export_tensor_csv, compare_tensors,
+)
+```
+
+- `load_qbin(path_or_bytes, verify_crc=True, verify_gaps=True)`
+- `QbinFile.from_bytes(...)`, `QbinFile.from_file(...)`
+- `QbinFile.search_tensors(query, dtype, quant, min_rank, max_rank)`
+- `QbinFile.resolve_tensor(name_or_index)`
+- `TensorView.samples(start, count)` (dequantized floats for f32/f16/i8/i4;
+  ints for i32/u8), `.raw_bits(index)`, `.raw_bytes(start, count)`
+- `tensor_stats(view, start=0, count=None, max_elements=50_000)`; budget `0`
+  means full scan. (`TensorInspectorApp` defaults to a 20k stats budget.)
+- Heatmap palette stops: `#1e3a8a → #0891b2 → #22c55e → #eab308 → #dc2626`;
+  NaN gray; ±Inf use distinct colors. ASCII fallback uses ` ░▒▓█`.
+
+## CLI usage
+
+```bash
+python -m commands.inspect.tensors model.qbin
+python -m commands.inspect.tensors model.qbin --overview --json
+python -m commands.inspect.tensors model.qbin --sections
+python -m commands.inspect.tensors model.qbin --header
+python -m commands.inspect.tensors model.qbin --metadata --json
+python -m commands.inspect.tensors model.qbin --list
+python -m commands.inspect.tensors model.qbin --list --query weight --dtype i4 --quant per-group
+python -m commands.inspect.tensors model.qbin --tensor weight.lm_head --samples 32
+python -m commands.inspect.tensors model.qbin --index 3 --bits --hex-offset 0x40 --hex-length 64
+python -m commands.inspect.tensors model.qbin --tensor w --slice 2 --max-rows 16 --max-cols 32 --bins 24
+python -m commands.inspect.tensors model.qbin --compare 0 3 --tolerance 1e-5
+python -m commands.inspect.tensors model.qbin --compare a b --compare-file other.qbin
+python -m commands.inspect.tensors model.qbin --tensor w --export-json out.json
+python -m commands.inspect.tensors model.qbin --tensor w --export-csv out.csv --start 100 --samples 1000
+python -m commands.inspect.tensors model.qbin --tui
+python -m commands.inspect.tensors model.qbin --no-crc
+```
+
+Default view prints the overview then tensor list. Detail mode prints
+descriptor info, statistics, sparkline, histogram, heatmap, samples, and
+optional bits/hexdump. Invalid selections/slices/ranges produce structured
+errors with nonzero exit codes.
+
+### Textual TUI key bindings
+
+| Key | Action |
+|---|---|
+| `q` | Quit |
+| `f` | Focus search |
+| `a` / `d` | Previous / next leading-dimension slice |
+| `w` / `s` | Previous / next sample page |
+| `p` / `n` | Previous / next hexdump page |
+| `b` | Toggle raw bits panel |
+| `x` | Toggle hexdump panel |
+| `c` | Focus compare input |
+| `e` | Export selected tensor as JSON |
+| `r` | Reload file |
+
+The TUI also provides dtype/quant Select filters, Compare / Export JSON /
+Export CSV buttons, and in-app error panels for load/selection/compare/export
+failures. Hex pages default to 128 bytes; sample pages default to 12 elements.
+
+## Verification statement
+
+Per Run 2 swarm hard rules, no compile, build, run, test, check, lint, or git
+command was executed, and the implementation was not imported at runtime.
+Verification was limited to careful source inspection, static cross-checking of
+every struct format and field offset against `docs/spec/qbin-v2.md`, checking
+imports/exports and function call signatures across modules, and reviewing
+bounds checks and control flow manually. No test pass is claimed.
+
+## Open items / integration notes
+
+1. Parent `cli/src/commands/inspect/__init__.py` and `commands/__init__.py` are
+   outside this agent's ownership and were not created; the package relies on
+   Python namespace packages (or parent wiring by the CLI owner). The intended
+   command name is `inspect tensors <file>`.
+2. Other qbin sections (tokenizer, graph, index, patterns, reasoning) are
+   section-level validated (directory kind/version/bounds/CRC) but their inner
+   payload schemas are not decoded by this tensor-focused viewer; files with
+   those sections should still open as long as section-level checks pass.
+3. Full validation of feature-group presence beyond Meta/Strings/Tensors is
+   left to the broader qbin validator/CLI integration.
+4. Runtime behavior of the Textual widgets under the project's pinned Textual
+   version, and Rich rendering in a real terminal, still need a smoke test by
+   the integrator once running commands is permitted.
