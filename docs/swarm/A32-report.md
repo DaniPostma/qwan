@@ -1,172 +1,151 @@
-# A32 Report — Model Explorer TUI (`studio.explorer`)
+# A32 — Run 3 Knowledge Ingestion / Hybrid Retrieval Index Report
 
-Owner: A32 (Run 2). Owned paths written: `cli/src/studio/explorer/`,
-`docs/swarm/A32-report.md`. No compile, build, run, test, check, lint, or git
-command was executed against project code in this pass. Verification was limited
-to file inspection and read-only dependency API inspection (Textual 8.2.8
-signatures in site-packages). Runtime behavior in a real terminal was not
-exercised and should be covered during QA.
+## Scope and constraints
 
-## What shipped
+This run implements the self-contained C++17 knowledge ingestion and hybrid
+retrieval index module under `src/scrape/ingest/`. It has no dependency on the
+existing `qbin::index` code, no third-party AI/inference/networking dependency,
+and no external model runtime. All artifacts are complete `.hpp/.cpp` files with
+no TODO or stub implementations.
 
-A self-contained qbin v2 model explorer for QWAN Studio: a pure-stdlib binary
-reader, Rich renderables, A↔B comparison, Markdown/JSON report export, a
-standalone Textual app/CLI, a reusable `ExplorerScreen`, and an embeddable
-`ExplorerView` factory that plugs into A30's studio view loader.
+Per the Run 3 hard rules, this run performed **static authoring and inspection
+only**: no compile, build, run, test, check, lint, or git command was invoked.
+Verification is therefore limited to code/layout inspection against
+`docs/spec/qbin-v3.md` and `docs/spec/qbin-v2.md`; compilation and runtime
+validation remain unverified in this environment.
 
-| File | Purpose |
-|------|---------|
-| `cli/src/studio/explorer/qbin_reader.py` | Pure-Python qbin v2 reader using `mmap` read-only access. Parses/validates header, footer, directory, string pool, metadata, tensors (dtypes/layout/quant/dims/data regions/names), graph (meta/nodes/attrs/edges), and optional TokenizerConfig/IndexConfig summaries. Provides section/tensor/string byte access, hex dumps, tensor statistics/histograms, grouped tensor names, and search. |
-| `cli/src/studio/explorer/compare.py` | `compare_readers(a, b, include_stats=...)` producing `BankComparison` with header/section/metadata/tensor/graph/string diffs (`FieldChange`, `SectionDiff`, `TensorDiff`, `MetaDiff`). |
-| `cli/src/studio/explorer/render.py` | Rich renderables (Panels/Tables/Text) for overview, sections, metadata, strings, tensors/stats/histograms, tensor groups, graph overview/nodes/edges, tokenizer, index, comparison views, hex preview, structured errors with hints, help, and status line. No Textual dependency. |
-| `cli/src/studio/explorer/report.py` | `build_report`, `report_to_json`, `report_to_markdown`, `write_report` (format auto-detected from `.json`, else Markdown). Includes sections, metadata, strings sample, tensors (optional stats), graph, tokenizer/index configs, checksum status, and optional comparison. |
-| `cli/src/studio/explorer/screen.py` | `_ExplorerContent` shared UI logic + reusable `ExplorerScreen(_ExplorerContent, Screen)` with tree navigation, detail pane, hex preview paging, search/jump, optional compare input, report export, reload, and graceful error/empty states. |
-| `cli/src/studio/explorer/view.py` | `ExplorerView(_ExplorerContent, Vertical)` embeddable widget (no Header/Footer, no `q` binding, `close_mode="none"`) and `create_view(context)` factory for A30's `ViewHost`. Resolves `context.model`, or discovers a workspace `.qbin` when no model is selected. `refresh_data()` reacts to model changes / reloads. |
-| `cli/src/studio/explorer/app.py` | `ExplorerApp(App)` standalone Textual application pushing `ExplorerScreen(..., standalone=True, close_mode="exit")`. |
-| `cli/src/studio/explorer/cli.py` | `build_parser()` / `main(argv)` CLI: positional bank path, `--compare`, `--export FILE`, `--format markdown|json`, `--plain`, `--no-stats`, `--samples N`, `--no-verify`, `--version`. Non-TTY (or `--plain`) prints a Markdown report instead of starting Textual; `--export` writes a report headlessly. |
-| `cli/src/studio/explorer/__main__.py` | `python -m studio.explorer` entry point. |
-| `cli/src/studio/explorer/__init__.py` | Public exports; reader/compare/report symbols import with stdlib only; Textual-dependent symbols (`ExplorerScreen`, `ExplorerView`, `create_view`, `ExplorerApp`, `main`) are lazily resolved via module `__getattr__`. |
+## Files delivered
 
-## Reader contract and validation (`qbin_reader.py`)
+All module files live in `src/scrape/ingest/` in namespace `qwan::ingest`:
 
-- **Stable errors:** `QbinError(code, message, section_id=None, offset=None)` with
-  stable string codes (`bad_magic`, `legacy_v1`, `truncated`, `io_error`,
-  `bad_header_crc`, `bad_footer`, `bad_file_crc`, `bad_directory_crc`,
-  `bad_section_crc`, `bad_section_bounds`, `section_overlap`,
-  `misaligned_section`, `duplicate_section`, `unknown_required_section`,
-  `bad_directory`, `bad_record_size`, `bad_string_pool`, `bad_meta`,
-  `bad_tensor`, `bad_quant`, `bad_graph`, `bad_attr`, `bad_tokenizer`,
-  `bad_index`, `unsupported_feature`, `unsupported_version`, `limit_exceeded`).
-- **Defaults:** `QbinReader(path, verify_checksums=True,
-  verify_tensor_data=False, strict=True)`. Header/footer/directory/file/section
-  CRC32C checks are verified by default (`--no-verify` skips checksum checks but
-  structural validation still runs). Per-tensor data CRC32C validation is
-  opt-in via `verify_tensor_data=True` because it hashes every tensor payload.
-  `strict=True` accepts qbin 2.0 only; reserved flags/features/versions fail
-  explicitly.
-- **Safety limits:** section count (4096), alignment (≤1 MiB), defensive bounds
-  checks on every region/slice, and bounded stats sampling (default 16,384
-  elements, configurable) so malformed/huge files fail cleanly instead of
-  copying payloads wholesale.
-- **Tensor stats:** min/max/abs-max/mean/std, zeros, NaN/Inf counts, scale
-  min/max for quantized tensors, and a fixed-bin histogram; reports clearly mark
-  when values are sampled/dequantized. i4 packed values are decoded as
-  low-nibble-even. Stats are cached per tensor.
-- **Search:** substring/prefix matching across sections, metadata, tensors,
-  graph nodes, edges (prefix `edge:` or `graph:`), and string pool, with optional
-  prefixes `tensor:`, `meta:`, `section:`, `string:`, `node:`, `edge:`, `graph:`;
-  ranked, bounded results (`SearchHit(kind, key, label, score, detail)`).
-- **Hex:** section-aware offsets; `section_hex`/`tensor_hex` return paged lines
-  with absolute offsets, and `hex_dump`/`hex_dump_lines` helpers are exported.
+| File | Responsibility |
+|---|---|
+| `common.hpp` / `common.cpp` | Status/error codes, byte-order writer/reader, bounds-checked varints, FNV-1a 64, CRC32C and CRC32, deterministic mixers, shared constants, `ByteLess` unsigned byte ordering |
+| `chunker.hpp` / `chunker.cpp` | Deterministic analyzer (`AnalyzerConfig`), lowercasing/ASCII folding, optional stopwords/bigrams/min length, term-frequency maps, deterministic character-span chunker |
+| `embedding.hpp` / `embedding.cpp` | `EmbeddingEncoder` interface, deterministic `HashingEmbeddingEncoder` and `ProjectionEmbeddingEncoder`, `EmbeddingStore`, cosine similarity/search, encoder factory/parsing |
+| `hybrid_index.hpp` / `hybrid_index.cpp` | `HybridIndex` with chunk-level lexical BM25 postings + neural embedding store, add/update/remove/upsert, compaction, budget accounting, stats, state hash, restore validation, version/generation tracking |
+| `retrieval.hpp` / `retrieval.cpp` | Lexical, neural and hybrid retrieval, metadata/document filters, weighted and reciprocal-rank fusion, scores, citations, top-k, retrieval statistics |
+| `rag.hpp` / `rag.cpp` | Model-agnostic RAG wiring: prompt/context assembly, citations, token-budget clipping, pluggable `TokenEstimator` and model invoker interface |
+| `ingest.hpp` / `ingest.cpp` | Corpus ingestion pipeline with deterministic file/directory scanning, change detection via content hashes, upsert/delete/prune, counters and error reporting |
+| `qbin_codec.hpp` / `qbin_codec.cpp` | qbin-v3 container writer/reader, CRC/integrity checks, section directory/graph validation, standard index sections 64–70, extension sections 256–261, manifest parsing, canonical export/import, atomic snapshot save/load |
 
-## TUI / reusable screen
+## Hybrid index model
 
-`ExplorerScreen(path=None, *, compare_path=None, standalone=False,
-show_chrome=True, verify_checksums=True, stats_samples=16384,
-close_mode=None, export_path=None)`:
+- Documents carry a stable non-empty `external_id`, source metadata, content,
+  flags and an analyzed full-content token count.
+- Documents are chunked deterministically by character spans. Each live chunk
+  has an ID, document ID, ordinal, `[char_start, char_end)`, token count, flags,
+  content CRC32C and embedding.
+- The lexical index is a chunk-level inverted index with term frequencies and
+  BM25 scoring (`k1`, `b`, `avgdl`). Terms are ordered by unsigned byte order.
+- The neural index stores one fixed-dimension embedding per chunk using a
+  caller-supplied `EmbeddingEncoder` or a built-in deterministic encoder.
+- Fusion supports weighted lexical/neural scoring and reciprocal-rank fusion.
+- Mutations preserve deterministic ordering and increment the generation.
+  Removal tombstones chunks; `compact()` removes tombstones, renumbers documents
+  and chunks deterministically, rebuilds postings/embeddings, and bumps the
+  generation only when tombstones were actually removed.
+- Update ordering writes new embeddings before removing old chunks so failed
+  embedding insertion does not leave a partially mutated document.
+- Budget limits cover documents, chunks, tokens and estimated index bytes.
+  Update accounting subtracts old-document contributions exactly, including
+  terms and postings that disappear with the replaced chunks.
+- `restore_state()` validates document uniqueness, chunk ownership/bounds,
+  embedding presence and orphan embeddings, rebuilds postings from content, and
+  restores generation. Snapshots additionally verify the manifest state hash.
 
-- **Tree:** Overview, Sections (each section + Hex preview child), Metadata,
-  Strings (bucketed, capped at 1000 tree entries; full data remains searchable),
-  Tensors grouped by layer/name prefix (with Summary), Graph (summary, nodes up
-  to 1000, edges up to 500), Tokenizer, Retrieval Index, and optional Compare
-  branch. Large lists cap tree rows and direct users to search.
-- **Detail + hex panes:** selecting a node updates the Rich detail panel and a
-  paged hex preview (512 bytes/page) for sections, section sub-nodes, strings,
-  and tensors. `z`/`x` page previous/next with status feedback and clamping.
-- **Search/jump:** `s`/`/` focuses search; Enter searches and selects the match,
-  pressing Enter again cycles hits; expands ancestors and scrolls/selects the
-  tree node when it is materialized, otherwise still opens the detail view.
-- **Compare:** `c` focuses the compare-path input; Enter loads bank B (or clears
-  comparison if empty), builds comparison diff nodes, and updates status. Failed
-  compare loads are shown as a structured error while keeping bank A usable.
-- **Export:** `e` writes `<bank>.report.md` (or `export_path`, which may end in
-  `.json`) using the same report builder and current comparison.
-- **Reload:** `r` re-opens the current bank and compare bank from disk.
-- **Close:** `q` pops the screen by default, exits the app when
-  `standalone=True`, does nothing for `close_mode="none"`, or follows explicit
-  `close_mode="pop"|"exit"|"none"`. `ExplorerView` omits the `q` binding so the
-  studio shell keeps its own quit handling.
-- **Lifecycle:** readers are closed on reload and on `on_unmount`; missing/corrupt
-  files render structured error panels instead of tracebacks; no model shows a
-  helpful placeholder.
-- **Public methods:** `load_path(path, compare_path=None)` / `set_path`,
-  `set_compare_path(path)`, `reload()` (safe before or after mount).
+## qbin-v3 codec
 
-## A30 studio integration
+`QbinCodec` writes and reads full qbin-v3 containers:
 
-`cli/src/studio/explorer/__init__.py` exposes `create_view(context)`. A30's
-`commands/studio/views.py` probes mount names, then factory names
-(`create_view` etc.), then widget classes; `create_view` returns an
-`ExplorerView` widget (`Vertical` subclass) suitable for mounting inside
-`ViewHost`. It:
+- Header: `"QWBIN3\0\0"`, v3.0, 128 bytes, deterministic `created_unix = 0`,
+  CRC32C header checksum with the checksum field zeroed, feature bits derived
+  from section groups.
+- Footer: 64 bytes with `"QWFTR3\0\0"`/`"QEND3\0\0\0"`, duplicated directory
+  fields, footer CRC32C and file CRC32C over `[0, footer_offset)`.
+- Directory: 64-byte entries, aligned section payloads, zero-filled gaps,
+  deterministic ascending-ID/offset layout, per-section CRC32C and CRC32,
+  reserved-field checks, bounds/overlap/padding validation.
+- Required sections: section 2 Strings and section 5 SectionGraph. Section 5
+  is REQUIRED, nodes cover every directory entry, dependency slices are
+  contiguous/sorted/acyclic, references are sorted/validated, and padding
+  between tables must be zero.
+- Decoder verifies header/footer agreement, all checksums, directory
+  invariants, string-pool ordering/CRCs, section graph invariants, and
+  required-section presence. Signed files (`SIGNED` flag or section 7) are
+  rejected as unsupported because signature authentication is not implemented.
+- File writes are atomic: write sibling `.tmp`, flush/check, then rename.
 
-- uses `context.model` when set (even if missing, so the user sees a clear
-  load error rather than a stale/unrelated bank);
-- otherwise uses A30's `discover_models(workspace, recent)` if importable, then
-  falls back to a deterministic workspace `.qbin` scan;
-- implements `refresh_data()`: reloads when the selected model changes, clears
-  to placeholder when selection is cleared, and re-reads the same bank when
-  refreshed; mounts with `show_chrome=False` and `close_mode="none"`.
+### Standard index sections (v2 layouts, payload_version 1)
 
-`ExplorerScreen` can also be pushed onto any Textual app via
-`app.push_screen(ExplorerScreen(path, standalone=False, show_chrome=False))`.
+The bundle includes qbin-v2-compatible document-level index sections:
 
-## Standalone usage
+- 64 IndexConfig (`QIDX`, 64 bytes; BM25 flags, counts, k1/b/avgdl, sizes,
+  block size)
+- 65 IndexDocs (`DocRec[doc_count]`, 64 bytes each)
+- 66 IndexDocContent (raw concatenated content; document metadata is not stored
+  here)
+- 67 IndexTerms (`TermRec[term_count]`, 40 bytes each)
+- 68 IndexPostings (block-encoded postings; first posting `uvarint(tf)`, later
+  `uvarint(doc_delta)` + `uvarint(tf)`; terms sorted by hash/bytes; blocks
+  padded to 8-byte alignment for aligned skip offsets)
+- 69 IndexSkip (`SkipRec[total_skips]`, 16 bytes each)
+- 70 IndexDocMap (`QDIM` header + `DocIdEntry[doc_count]`, sorted by
+  external hash then bytes)
 
-```bash
-python -m studio.explorer path/to/model.qbin
-python -m studio.explorer path/to/model.qbin --compare old.qbin
-python -m studio.explorer path/to/model.qbin --export out.md
-python -m studio.explorer path/to/model.qbin --compare old.qbin --export diff.json
-python -m studio.explorer path/to/model.qbin --plain --no-stats
-```
+Document-level `token_count` is the full-content analyzer count; `avgdl` falls
+back to `1.0` for an empty/all-zero corpus. Section 71 (`IndexBinding`) and
+tokenizer sections are intentionally not emitted because this module does not
+build or bind a tokenizer model; `tokenizer_crc` is written as zero.
 
-`ExplorerApp(path, compare_path=..., export_path=...)` is the programmatic app
-entry. In `--export` and non-TTY/`--plain` paths the CLI never imports Textual's
-app; it reports reader errors as `error [code]: ...` on stderr with exit code 1.
+### Extension sections 256–261
 
-## Review fixes applied before handoff
+Experimental extension sections use kind `19`, payload_version `1`, and do not
+set `REQUIRED`, so generic qbin-v3 readers can skip them while the hybrid
+loader requires them together with the standard index sections:
 
-- Replaced `@on` decorators with naming-convention handlers
-  (`on_tree_node_selected`, `on_input_submitted`) because Textual's metaclass
-  only scans concrete class dictionaries, not non-DOMNode mixins.
-- Explicitly copied `DEFAULT_CSS`/`BINDINGS` on `ExplorerScreen` and
-  `ExplorerView`/`DEFAULT_CSS` on the widget so Textual collects them from the
-  concrete DOMNode subclass.
-- Confirmed against Textual 8.2.8 that `TreeNode.add`/`add_leaf`,
-  `Tree.clear`/`select_node`/`scroll_to_node`, `TreeNode.label` setter,
-  `TreeNode.expand`, `Input.Submitted`, `Tree.NodeSelected`, `is_mounted`, and
-  `VerticalScroll.scroll_home/scroll_end` have the signatures used.
-- Reset cached search results on reload so repeating the same query re-searches
-  the newly loaded bank.
-- Close mmap/file handles on unmount and handle model clear/change/missing paths
-  in `ExplorerView.refresh_data()`/`_resolve_context_path()`.
-- Added error hints for directory/section structural codes and corrected help
-  text for export/close key behavior.
+| ID | Name | Layout |
+|---:|---|---|
+| 256 | ChunkTable | 32-byte header (`QCHK`) + 48-byte `ChunkRec` entries |
+| 257 | EmbeddingHeader | 48-byte header (`QEMB`): dimension, encoder kind/seed, vector/data byte counts, CRC32C |
+| 258 | EmbeddingData | raw little-endian `f32` values, one embedding per chunk in chunk order |
+| 259 | HybridManifest | 160-byte `QHYM` record with config, budget limits, generation, state hash, counts, auxiliary CRCs; trailing CRC32C covers bytes with the CRC field zeroed |
+| 260 | DocMetaTable | 32-byte header (`QMET`) + 24-byte metadata slice entries |
+| 261 | DocMetaData | raw document metadata byte blob |
 
-## Limitations / open items
+The loader validates extension kind/payload versions, manifest CRC, matching
+manifest/standard counts and BM25/block settings, chunk table density/sorting
+and text CRCs, recomputed chunk token counts, embedding dimensions/finiteness,
+metadata slice bounds/CRCs/non-overlap, all auxiliary section CRCs, and finally
+the restored `HybridIndex` state hash.
 
-1. **No runtime verification:** No build/test/lint/run was permitted, so actual
-   terminal rendering, Textual CSS parsing, event dispatch, file writes, and
-   qbin fixtures were not exercised. API compatibility was checked only by
-   reading installed Textual 8.2.8 source/signatures.
-2. **Checksum policy:** full header/footer/directory/file/section CRC32C checks
-   run by default. Per-tensor data CRC verification is opt-in
-   (`verify_tensor_data=True`; not exposed as a TUI toggle, available on
-   `QbinReader`). `--no-verify` keeps structural validation but skips checksums.
-3. **Parser scope:** tokenizer/index sections are summarized from their config
-   records; vocab/merge/score/posting payloads are shown via section metadata
-   and hex preview rather than fully decoded. Pattern/reasoning tables are listed
-   as sections and previewable as bytes.
-4. **Tree caps:** very large string/graph lists are capped in the navigation
-   tree (1000 strings, 1000 nodes, 500 edges) for responsiveness; search and
-   detail views still reach beyond the tree cap when selected/rendered.
-5. **Comparison identity:** `BankComparison.identical` ignores `created_unix`
-   and `file_size` header differences (semantic identity), while header change
-   entries and `total_differences` still report them.
-6. **Dependency pins:** implementation targets Python 3.10+ and current
-   Textual + Rich APIs (verified against Textual 8.2.8); older Textual releases
-   may lack some methods/properties used here. Reconcile with the project's
-   eventual dependency pin during integration.
-7. **CLI entry wiring:** module entry is `python -m studio.explorer`; linking a
-   top-level `qwan explore` command is left to the CLI integrator (A44).
+### Canonical export ordering and snapshots
+
+`hybrid_index_to_sections()` exports a deterministic canonical form:
+
+- live documents sorted by unsigned `external_id` bytes, assigned dense
+  document IDs;
+- chunks ordered by `(new_doc_id, ordinal, old_chunk_id)` with dense chunk IDs;
+- embeddings copied in exported chunk order;
+- postings/terms rebuilt from document content in deterministic hash/byte order;
+- extension and standard index sections derived solely from canonical state.
+
+Snapshot APIs (`save_snapshot`, `load_snapshot`, byte variants,
+`export_sections`/`import_sections`) serialize through this canonical section
+bundle and qbin-v3 container. The manifest preserves the in-memory generation
+and state hash, and load rejects mismatches.
+
+## Build integration note
+
+The repository’s root `CMakeLists.txt` / `Makefile` globs do not currently
+include `src/scrape/**`; build files were outside this run’s allowed write
+scope and were not modified. The module is self-contained and ready to be
+included by a build target once build-file ownership is assigned.
+
+## Verification status
+
+- Static inspection completed for all delivered source files against the v3
+  container/header/footer/directory/graph rules and v2 index section layouts.
+- No TODO/FIXME/stub markers remain in the delivered module.
+- No compilation, build, execution, test, check, lint, or git command was run,
+  per Run 3 constraints.
