@@ -1266,6 +1266,231 @@ effect immediately with no restart and no replay of missed animations.
   frame budget instrumentation exists in debug mode; no infinite loops except
   the bounded signal (max 3) and active spinner (stops on completion).
 
+---
+
+## 7. Theme specification
+
+### 7.1 Built-in themes
+
+Studio ships four built-in themes. `qwan-dark` is the default for human TTY
+sessions when no preference is set. All built-ins define every canonical
+token in §2.2 with truecolor, 256-color, and 16-color fallbacks; missing-token
+inheritance is an error for built-ins.
+
+| Theme | Mode | Intent | Color behavior | Motion/gradients |
+|---|---|---|---|---|
+| `qwan-dark` | dark | Calm lab default | Deep blue-black surfaces, mint-teal accent, semantic signals, retrieval palette | Gradients allow-listed; motion enabled unless reduced |
+| `qwan-light` | light | Daylight paper | Light surfaces, deep teal accent, dark ink, light-specific viz/retrieval values | No gradients; chart series use light-specific colors |
+| `qwan-high-contrast` | high-contrast | Low-vision / low-light accessibility | Black canvas/surface, pure white bold text, yellow accent, cyan info, green success, red danger; white borders; focus ring white reverse | No gradients, no animation, no dim styles; 16-color-first |
+| `qwan-mono` | mono | No-color terminals / capture | No color at all: bold/reverse/underline + glyphs only | No gradients; markers/patterns for charts; motion honors reduced-motion rules |
+
+Legacy names from earlier Studio iterations MUST normalize as aliases:
+`dark`/`midnight`→`qwan-dark`, `light`/`dawn`→`qwan-light`,
+`high-contrast`/`contrast`→`qwan-high-contrast`, `mono`/`monochrome`→
+`qwan-mono`. Unknown theme keys are rejected (no silent fallback).
+
+### 7.2 `qwan-light` token overrides
+
+Tokens not listed inherit the dark values' structural role with the light
+values below (all required tokens must be defined; this table is the canonical
+light override set).
+
+| Token | Truecolor | 256 | 16 fallback |
+|---|---|---|---|
+| `surface.canvas` | `#eef2f6` | 255 | default bg |
+| `surface.canvas_alt` | `#e7edf3` | 254 | default bg |
+| `surface.default` | `#ffffff` | 231 | default bg |
+| `surface.raised` | `#f7f9fc` | 255 | default bg |
+| `surface.elevated` | `#ffffff` | 231 | default bg |
+| `surface.inset` | `#eef2f7` | 255 | default bg |
+| `surface.hover` | `#e6eef8` | 255 | reverse video |
+| `surface.active` | `#d7f2ec` | 195 | reverse + marker |
+| `surface.selected` | `#cdeae4` | 195 | reverse + marker |
+| `surface.overlay` | `#182331` @ 40% | 236 | modal border; default bg |
+| `ink.strong` | `#12202f` | 235 | black (30) |
+| `ink.default` | `#1e3044` | 235 | black (30) |
+| `ink.muted` | `#4f6176` | 240 | bright black (90) |
+| `ink.subtle` | `#718197` | 244 | bright black (90) |
+| `ink.disabled` | `#8b99aa` | 248 | bright black (90) bold |
+| `ink.inverse` | `#ffffff` | 231 | white (97) on green |
+| `ink.on_accent` | `#ffffff` | 231 | white (97) on green |
+| `border.subtle` | `#dbe4ef` | 254 | bright black (90) |
+| `border.default` | `#c5d0dc` | 251 | bright black (90) |
+| `border.strong` | `#8fa1b5` | 247 | bright black (90) bold |
+| `border.accent` | `#078672` | 29 | green (32) bold |
+| `focus.ring` | `#078672` | 29 | green (32) bold |
+| `selection.bg` | `#cdeae4` | 195 | reverse + marker |
+| `accent.default` | `#078672` | 29 | green (32) bold |
+| `accent.hover` | `#0a9a83` | 36 | green (32) bold |
+| `accent.pressed` | `#066c5c` | 29 | green (32) |
+| `accent.soft` | `#d9efeb` | 194 | reverse video |
+| `signal.info` | `#1668c7` | 26 | blue (34) |
+| `signal.success` | `#0f8a5f` | 29 | green (32) |
+| `signal.warning` | `#a8620a` | 130 | yellow (33) |
+| `signal.danger` | `#c72f45` | 161 | red (31) |
+| `signal.info_soft` | `#e0efff` | 189 | reverse video |
+| `signal.success_soft` | `#dff5e9` | 194 | reverse video |
+| `signal.warning_soft` | `#fff1d6` | 230 | reverse video |
+| `signal.danger_soft` | `#ffe2e7` | 224 | reverse video |
+| `code.bg` | `#f1f5fb` | 255 | default bg |
+| `code.text` | `#1c2b3d` | 235 | black (30) |
+| `code.muted` | `#6a7c91` | 243 | bright black (90) |
+| `code.keyword` | `#8a2a86` | 127 | magenta (35) |
+| `code.string` | `#1d6b3a` | 28 | green (32) |
+| `code.number` | `#9a5a04` | 130 | yellow (33) |
+| `viz.input` / `viz.series3` | `#1b7fd0` | 32 | blue (34) |
+| `viz.op` / `viz.series2` | `#6b4fd8` | 62 | magenta (35) |
+| `viz.weights` | `#a86b08` | 136 | yellow (33) |
+| `viz.attention` | `#c73b74` | 161 | magenta (35) |
+| `viz.activation` | `#078672` | 29 | green (32) |
+| `viz.output` | `#c2521a` | 166 | red (31) |
+| `viz.lexical` | `#1b7fd0` | 32 | blue (34) |
+| `viz.semantic` | `#6b4fd8` | 62 | magenta (35) |
+| `viz.fusion` | `#078672` | 29 | green (32) |
+| `viz.rerank` | `#c73b74` | 161 | magenta (35) |
+| `viz.negative` | `#c72f45` | 161 | red (31) |
+| `retrieval.source` | `#2a6fa3` | 25 | blue (34) |
+| `retrieval.ingest` | `#1668c7` | 26 | blue (34) |
+| `retrieval.chunk` | `#4d7ea8` | 67 | blue (34) |
+| `retrieval.index` | `#078672` | 29 | green (32) |
+| `retrieval.index_stale` | `#a8620a` | 130 | yellow (33) |
+| `retrieval.query` | `#12202f` | 235 | black (30) |
+| `retrieval.candidate` | `#6b4fd8` | 62 | magenta (35) |
+| `retrieval.score` | `#078672` | 29 | green (32) |
+| `retrieval.rag` | `#c2521a` | 166 | red (31) |
+| `retrieval.citation` | `#0f8a5f` | 29 | green (32) |
+| `retrieval.unsupported` | `#c72f45` | 161 | red (31) |
+| `retrieval.trace` | `#4f6176` | 240 | bright black (90) |
+
+Gradients are never rendered in light theme; the top-bar rule is solid accent.
+
+### 7.3 `qwan-high-contrast` and `qwan-mono`
+
+**High contrast** (16-color-first, truecolor aliases): canvas/surface
+`#000000`, raised/elevated `#0a0a0a`/`#0d0d0d`, text `#ffffff` bold, muted
+`#e6e6e6`, subtle `#b8b8b8`, borders `#ffffff` (subtle `#8a8a8a`), accent
+`#ffff00`, info `#00ffff`, success `#00ff00`, warning `#ffff00`, danger
+`#ff5555`, focus ring `#00ffff` reverse + `▸` marker, selection reverse video
++ `>` marker. No dim styles, no gradients, no animation, no low-contrast tonal
+fills (soft fills use `#1a1a1a`/reverse). Status always includes words; charts
+use markers and line patterns. Every contrast target in §11 must be ≥7:1 for
+body text and ≥4.5:1 for secondary/large text; focus/interactive ≥4.5:1
+against adjacent surfaces.
+
+**Mono** (no-color semantics, compatible with `--color=never`/`NO_COLOR`):
+zero SGR color codes. Hierarchy uses bold, reverse, underline, and glyphs.
+`accent`-equivalent = bold + `▌`/`>`; selected = reverse + marker; error =
+bold `✕` + word; status uses `✓ ! ✕ ● ○ •` (ASCII `+ ! x * o .`) plus words.
+Charts use markers/line patterns; progress uses `[####----] 42%`. Mono keeps
+the same layout as dark/light; theme switch from color to mono never moves
+elements.
+
+### 7.4 Custom themes
+
+Custom themes are local-only TOML files; no remote theme download and no
+telemetry. Discovery locations (lowest to highest priority for same name):
+packaged built-ins (read-only; names reserved), trusted plugin themes
+(registered via plugin API and manifest permission `themes`), user themes
+`$XDG_CONFIG_HOME/qwan/themes/*.toml`, project themes
+`<project>/.qwan/themes/*.toml`. Duplicate names across user/project/plugin:
+project overrides user, user overrides plugin; built-in names MUST NOT be
+redefined (validation error naming the reserved name). A loaded theme is
+validated as a whole; invalid themes are listed as errors in Settings/doctor
+and never half-applied.
+
+```toml
+schema = "qwan-studio-theme/1"
+name = "acme-lab"                 # required, slug ^[a-z0-9][a-z0-9-]{1,39}$
+label = "Acme Lab"
+mode = "dark"                     # dark | light | high-contrast | mono
+base = "qwan-dark"                # required inheritance for omitted tokens
+description = "Local team palette"
+author = "local"                  # optional free text, never a URL requirement
+applies_to = "user"               # informational: user | project | plugin
+
+[palette]
+# Every interactive-critical token should be overridden for a complete theme;
+# omitted tokens inherit from `base`. Each entry is either a full triple:
+"surface.canvas" = { hex = "#0b0d10", x256 = 233, ansi16 = "default" }
+"accent.default" = { hex = "#7fd4ff", x256 = 117, ansi16 = "bright_cyan" }
+# or a hex string (fallbacks derived from base then validated):
+"ink.muted" = "#9fb0c4"
+
+[motion]
+# Optional bounded overrides; omitted = base. 0..450 ms; reduced motion still
+# collapses to 0 regardless of theme value.
+fast = 120
+base = 180
+
+[glyphs]
+# Optional semantic overrides; must be single-cell or declared-width strings
+# with a non-empty ASCII fallback table entry; no Nerd Font private-use glyphs.
+brand = "◆"
+```
+
+Validation rules (all mandatory): `schema` exact match, unique slug name, mode
+valid, `base` must exist and not cycle, `applies_to` informational, token names
+must be canonical (unknown token = error with nearest match), `hex` `#rrggbb`
+lowercase, `x256` 0..255, `ansi16` from the supported named ANSI set, text on
+each used surface meets contrast thresholds in §11, focus/accent distinguish
+from danger by hue+luminance+glyph, gradients only on allow-listed surfaces and
+valid stop count (2–3), durations within range and non-negative, glyph
+overrides ASCII-safe and no private-use/emoji. Theme files >64 KiB are
+rejected. Error reporting: `E_THEME_INVALID` with file, token/key, expected vs
+actual, and nearest valid name; invalid theme never changes the active theme.
+
+### 7.5 Theme resolution, switching, and persistence
+
+Precedence for the active theme at launch: `--theme NAME` > `QWAN_THEME` >
+project config `ui.theme` > user config `ui.theme` > `qwan-dark` (or
+`qwan-light` if `ui.theme = "auto"` and the terminal reports light background,
+otherwise `qwan-dark`). Persisted Studio shell state MAY remember the last
+session theme only as a cache; it MUST NOT override explicit config/env/flag.
+An unknown theme name exits with code 3 (`E_CONFIG_INVALID`) naming the
+available themes (built-in + trusted plugin/custom) and never silently falls
+back.
+
+`F2` cycles built-in + trusted plugin/custom themes for the **session only**
+(built-ins in canonical order then custom/plugin alphabetically); a toast/status
+names the new theme. It is not persisted to config. To persist, use
+`qwan config set ui.theme <name>` or Settings save. Theme switches repaint
+immediately with no motion, preserve focus/selection/scroll, and require no
+re-layout; widgets consume tokens so no hardcoded color survives the switch.
+`--color never`/`NO_COLOR` suppress actual color while keeping the active
+theme's glyphs/weights/layout (effectively mono presentation), and `--ascii`
+switches glyph set independent of theme.
+
+### 7.6 Live preview
+
+Settings → Appearance and onboarding theme/preset steps MUST provide live
+preview before commit:
+
+- **Preview scope**: a representative preview panel (top bar, sidebar row,
+  status bar, table row, score bar, error/success/warning toasts, primary
+  button, focused input, retrieval hero strip) updates immediately with the
+  candidate theme/tier/density. Optionally a "Preview full Studio" mode may
+  apply to the whole shell temporarily with a persistent banner `Previewing
+  <theme> · Esc to revert · Enter to apply`.
+- **No side effects before confirm**: preview never writes config, state,
+  plugin trust, or project files. Edits to individual token fields preview in
+  the panel; validation errors appear inline and block Apply while previewing
+  the last valid state.
+- **Commit/Cancel**: explicit `Apply` (or Enter in preview mode) persists to
+  the chosen scope through the normal config writer (atomic; reports
+  restart-required if any runtime key needs it); `Esc`/`Cancel`/navigating away
+  with unsaved changes reverts preview after the standard unsaved-change
+  confirm. Preview state is discarded on modal close or crash (never written
+  to disk).
+- **Accessibility**: preview changes announce the theme name and contrast
+  status via status/accessible label; preview respects reduced-motion (no
+  transition anyway); preview must render in the current tier fallback table
+  so 16-color users see the actual fallback, not a truecolor approximation.
+- **Onboarding**: preset/theme choice may preview the shell look in the Ready
+  step summary; skipping preview never blocks onboarding. Choosing a theme in
+  onboarding writes `ui.theme` to project config only if the user did not pick
+  "keep default".
+
+
 
 
 
