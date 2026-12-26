@@ -30,7 +30,7 @@ DEFAULT_RELEASE_BASE="https://github.com/${DEFAULT_REPO}/releases/download"
 DEFAULT_CHECKSUMS_NAME="SHA256SUMS"
 DEFAULT_BIN_DIR="${HOME:-}/.local/bin"
 DEFAULT_DATA_DIR="${HOME:-}/.local/share/qwan"
-DEFAULT_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME:-/.config}}/qwan"
+DEFAULT_CONFIG_DIR="${XDG_CONFIG_HOME:-${HOME:-}/.config}/qwan"
 TAB="$(printf '\t')"
 NL="
 "
@@ -229,4 +229,518 @@ die_signature() {
     exit 4
 }
 
-# __QWAN_APPEND_1__
+# ---------------------------------------------------------------------------
+# Usage
+# ---------------------------------------------------------------------------
+
+usage() {
+    cat <<'EOF'
+QWAN installer — prebuilt local AI workbench (no compile, no sudo)
+
+Usage:
+  install.sh [options]
+
+Install options:
+  --version              Print the installer version and default release, then exit.
+  --version VER          Install release VER (also --version=VER, --target-version).
+  --prefix DIR           Install under DIR (bin/, share/qwan/, share completions).
+  --system               Install system-wide under /usr/local (must be writable;
+                         the installer never invokes sudo).
+  --dir DIR              Override executable directory (default: ~/.local/bin).
+  --data-dir DIR         Override shared data directory (default: ~/.local/share/qwan).
+  --config-dir DIR       Override config directory (default: $XDG_CONFIG_HOME/qwan).
+  --release-url URL      Base URL or local directory for release assets.
+  --artifact-url URL     Complete archive URL or local path (overrides release URL).
+  --asset NAME           Archive name inside the release base.
+  --checksum-url URL     SHA256SUMS URL or local path (default: <release-base>/SHA256SUMS).
+  --sha256 HEX           Expected SHA-256 of the archive (64 hex characters).
+  --signature-url URL    Optional detached signature URL or local path (.sig / .asc).
+  --signature-key PATH   Optional public key (or key URL) for signature verification.
+  --require-signature    Fail unless a signature source/hook is configured and verifies.
+  --no-completions       Do not install bash, zsh, or fish completions.
+  --no-modify-path       Do not edit shell rc files; print PATH instructions instead.
+  --force, -f            Overwrite existing unmanaged files and force reinstall.
+  --upgrade, --update    Alias for the default idempotent install/upgrade behavior.
+  --dry-run, -n          Print the plan without downloading or modifying target files.
+  --uninstall            Remove files recorded in the install manifest and managed
+                         shell rc blocks/completions.
+
+General options:
+  --yes, -y              Non-interactive mode (accepted; installer never prompts).
+  --quiet, -q            Suppress normal output; warnings and errors still appear.
+  --verbose, -v          Verbose output (paths, checksums, commands).
+  --debug                Debug output (implies verbose and shell tracing).
+  --color MODE           auto (default), always, or never.
+  --no-color             Same as --color never; NO_COLOR is honored in auto mode.
+  --ascii                Use ASCII glyphs and rules only.
+  --help, -h             Show this help and exit.
+
+Environment:
+  QWAN_VERSION           Target release version.
+  QWAN_PREFIX            Same as --prefix.
+  QWAN_SYSTEM=1          Same as --system.
+  QWAN_RELEASE_URL       Override release base URL or directory.
+  QWAN_ARTIFACT_URL      Override complete archive URL or local path.
+  QWAN_ASSET_NAME        Override archive asset file name.
+  QWAN_CHECKSUMS_URL     Override checksum file URL or path.
+  QWAN_SHA256            Expected archive SHA-256 (64 hex characters).
+  QWAN_SIGNATURE_URL     Optional detached signature URL or path.
+  QWAN_SIGNATURE_KEY     Optional public key path/URL for gpg verification.
+  QWAN_SIGNATURE_HOOK    Optional executable invoked as: HOOK ARCHIVE SIGNATURE
+                         (signature path may be empty); non-zero fails installation.
+  QWAN_REQUIRE_SIGNATURE=1  Require signature verification.
+  QWAN_BIN_DIR           Override executable install directory.
+  QWAN_DATA_DIR          Override shared data directory.
+  QWAN_CONFIG_DIR        Override config directory.
+  QWAN_NO_MODIFY_PATH=1  Same as --no-modify-path.
+  QWAN_NO_COMPLETIONS=1  Same as --no-completions.
+  QWAN_DOWNLOADER        Force "curl" or "wget" for HTTP(S) downloads.
+  QWAN_OS, QWAN_ARCH     Override detected platform (linux|wsl|darwin,
+                         x86_64|aarch64); intended for packaging/tests.
+  QWAN_COLOR             auto|always|never; QWAN_NO_COLOR=1 disables color.
+  NO_COLOR               Disable color in auto mode.
+  QWAN_ASCII=1           Force ASCII fallback glyphs.
+  QWAN_PYTHON            Python 3.10+ interpreter used by the qwan CLI shim.
+
+Platforms:
+  Linux, WSL (detected automatically and treated as Linux), and macOS on
+  x86_64 or aarch64. Unsupported platforms fail before any changes.
+
+Release archive contract:
+  A .tar.gz containing (at archive root or one top-level directory):
+    qwan or bin/qwan             Prebuilt CLI executable or launcher (optional
+                                 when a Python bundle is present). Installed as
+                                 a private libexec app behind the qwan shim.
+    bin/qwan-studio              Optional Studio launcher; installed behind
+                                 the qwan-studio shim.
+    bin/qwan-compile, bin/qwan-run  Optional native tools installed to BIN_DIR.
+    python/                      Optional bundled Python CLI tree (qwan_cli and
+                                 packages), invoked by the qwan shim with
+                                 Python 3.10+. No build step is ever run.
+    share/, lib/, libexec/, include/  Optional payload trees copied to DATA_DIR.
+    completions/qwan.{bash,zsh,fish} or share/completions/*  Optional shell
+                                 completions; embedded copies are used if absent.
+
+  The archive must contain either a qwan executable or a Python bundle. It is
+  inspected for absolute paths, `..` traversal, and escaping symlinks before
+  extraction. SHA-256 is always verified before extraction (exit 3 on mismatch).
+  Signature verification is optional unless --require-signature is given; gpg
+  detached signatures or QWAN_SIGNATURE_HOOK are supported (exit 4 on failure).
+
+Installed commands:
+  qwan, qwan-studio             Managed shims in BIN_DIR
+  qwan-compile, qwan-run        Only if present in the archive
+  bash/zsh/fish completions     Installed to user or prefix completion dirs
+
+Exit codes: 0 success, 1 runtime/install error, 2 usage error,
+            3 checksum/integrity error, 4 signature error.
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# Path and quoting helpers
+# ---------------------------------------------------------------------------
+
+expand_home() {
+    _eh_in="$1"
+    case "$_eh_in" in
+        "~") EXPANDED_PATH="${HOME:-}" ;;
+        "~/"*) EXPANDED_PATH="${HOME:-}/${_eh_in#\~/}" ;;
+        *) EXPANDED_PATH="$_eh_in" ;;
+    esac
+}
+
+normalize_dir() {
+    _nd_in="$1"
+    expand_home "$_nd_in"
+    _nd_in="$EXPANDED_PATH"
+    [ -n "$_nd_in" ] || die "directory path must not be empty"
+    case "$_nd_in" in
+        /*) ;;
+        *) _nd_in="$(pwd)/$_nd_in" ;;
+    esac
+    while [ "$_nd_in" != "/" ]; do
+        case "$_nd_in" in
+            */) _nd_in="${_nd_in%/}" ;;
+            *) break ;;
+        esac
+    done
+    [ "$_nd_in" != "/" ] || die "refusing to use / as an install directory"
+    NORMALIZED_DIR="$_nd_in"
+}
+
+shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+fish_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g")"
+}
+
+double_quote_escape() {
+    printf '%s' "$1" | sed 's/[\\"$`]/\\&/g'
+}
+
+is_within() {
+    _iw_path="$1"
+    _iw_root="${2%/}"
+    [ -n "$_iw_root" ] || return 1
+    case "$_iw_path" in
+        "$_iw_root"/*) ;;
+        *) return 1 ;;
+    esac
+    _iw_rest="${_iw_path#"$_iw_root"/}"
+    [ -n "$_iw_rest" ] || return 1
+    case "/$_iw_rest/" in
+        */../*) return 1 ;;
+    esac
+    return 0
+}
+
+path_has_dir() {
+    _pd_dir="$1"
+    case ":${PATH:-}:" in
+        *":$_pd_dir:"*) return 0 ;;
+    esac
+    return 1
+}
+
+# ---------------------------------------------------------------------------
+# Platform detection
+# ---------------------------------------------------------------------------
+
+detect_platform() {
+    if [ -n "${QWAN_OS:-}" ]; then
+        OS="$QWAN_OS"
+    else
+        _uname_s="$(uname -s 2>/dev/null || true)"
+        case "$_uname_s" in
+            Linux)
+                if [ -n "${WSL_DISTRO_NAME:-}" ] || [ -n "${WSL_INTEROP:-}" ]; then
+                    OS="wsl"
+                elif [ -r /proc/version ] && grep -qi microsoft /proc/version 2>/dev/null; then
+                    OS="wsl"
+                elif [ -r /proc/sys/kernel/osrelease ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+                    OS="wsl"
+                else
+                    OS="linux"
+                fi
+                ;;
+            Darwin) OS="darwin" ;;
+            *)
+                die "unsupported operating system '${_uname_s:-unknown}'; QWAN supports Linux, WSL, and macOS"
+                ;;
+        esac
+    fi
+
+    if [ -n "${QWAN_ARCH:-}" ]; then
+        ARCH="$QWAN_ARCH"
+    else
+        _uname_m="$(uname -m 2>/dev/null || true)"
+        case "$_uname_m" in
+            x86_64|amd64) ARCH="x86_64" ;;
+            aarch64|arm64) ARCH="aarch64" ;;
+            *)
+                die "unsupported architecture '${_uname_m:-unknown}'; QWAN supports x86_64 and aarch64"
+                ;;
+        esac
+    fi
+
+    case "$OS" in
+        linux|wsl|darwin) ;;
+        *) die "unsupported OS override '$OS'; expected linux, wsl, or darwin" ;;
+    esac
+    case "$ARCH" in
+        x86_64|aarch64) ;;
+        *) die "unsupported arch override '$ARCH'; expected x86_64 or aarch64" ;;
+    esac
+
+    if [ "$OS" = "wsl" ]; then
+        ARTIFACT_OS="linux"
+        PLATFORM_LABEL="WSL (Linux)"
+    elif [ "$OS" = "darwin" ]; then
+        ARTIFACT_OS="darwin"
+        PLATFORM_LABEL="macOS"
+    else
+        ARTIFACT_OS="linux"
+        PLATFORM_LABEL="Linux"
+    fi
+}
+
+# ---------------------------------------------------------------------------
+# Argument parsing
+# ---------------------------------------------------------------------------
+
+REQUESTED_VERSION=""
+BIN_DIR_IN=""
+DATA_DIR_IN=""
+CONFIG_DIR_IN=""
+PREFIX_IN=""
+RELEASE_URL_IN=""
+ARTIFACT_URL_IN=""
+ASSET_NAME_IN=""
+CHECKSUMS_URL_IN=""
+SHA256_IN=""
+SIGNATURE_URL_IN=""
+SIGNATURE_KEY_IN=""
+NEED_ARG=0
+
+parse_args() {
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --help|-h)
+                usage
+                exit 0
+                ;;
+            --version|-V)
+                if [ "$1" = "-V" ]; then
+                    printf 'qwan installer %s (default release %s)\n' "$SCRIPT_VERSION" "$DEFAULT_VERSION"
+                    exit 0
+                fi
+                if [ "$#" -ge 2 ]; then
+                    case "$2" in
+                        -*) ;;
+                        *)
+                            REQUESTED_VERSION="$2"
+                            shift 2
+                            continue
+                            ;;
+                    esac
+                fi
+                printf 'qwan installer %s (default release %s)\n' "$SCRIPT_VERSION" "$DEFAULT_VERSION"
+                exit 0
+                ;;
+            --version=*)
+                REQUESTED_VERSION="${1#*=}"
+                [ -n "$REQUESTED_VERSION" ] || die_usage "--version requires a value"
+                ;;
+            --target-version)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                REQUESTED_VERSION="$2"
+                shift
+                ;;
+            --target-version=*)
+                REQUESTED_VERSION="${1#*=}"
+                [ -n "$REQUESTED_VERSION" ] || die_usage "$1 requires a value"
+                ;;
+            --prefix|-p)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                PREFIX_IN="$2"
+                shift
+                ;;
+            --prefix=*)
+                PREFIX_IN="${1#*=}"
+                [ -n "$PREFIX_IN" ] || die_usage "--prefix requires a non-empty value"
+                ;;
+            --system)
+                SYSTEM_INSTALL=1
+                ;;
+            --dir)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                BIN_DIR_IN="$2"
+                shift
+                ;;
+            --dir=*)
+                BIN_DIR_IN="${1#*=}"
+                [ -n "$BIN_DIR_IN" ] || die_usage "--dir requires a non-empty value"
+                ;;
+            --data-dir)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                DATA_DIR_IN="$2"
+                shift
+                ;;
+            --data-dir=*)
+                DATA_DIR_IN="${1#*=}"
+                [ -n "$DATA_DIR_IN" ] || die_usage "--data-dir requires a non-empty value"
+                ;;
+            --config-dir)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                CONFIG_DIR_IN="$2"
+                shift
+                ;;
+            --config-dir=*)
+                CONFIG_DIR_IN="${1#*=}"
+                [ -n "$CONFIG_DIR_IN" ] || die_usage "--config-dir requires a non-empty value"
+                ;;
+            --release-url)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                RELEASE_URL_IN="$2"
+                shift
+                ;;
+            --release-url=*)
+                RELEASE_URL_IN="${1#*=}"
+                [ -n "$RELEASE_URL_IN" ] || die_usage "--release-url requires a non-empty value"
+                ;;
+            --artifact-url)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                ARTIFACT_URL_IN="$2"
+                shift
+                ;;
+            --artifact-url=*)
+                ARTIFACT_URL_IN="${1#*=}"
+                [ -n "$ARTIFACT_URL_IN" ] || die_usage "--artifact-url requires a non-empty value"
+                ;;
+            --asset)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                ASSET_NAME_IN="$2"
+                shift
+                ;;
+            --asset=*)
+                ASSET_NAME_IN="${1#*=}"
+                [ -n "$ASSET_NAME_IN" ] || die_usage "--asset requires a non-empty value"
+                ;;
+            --checksum-url|--checksums-url)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                CHECKSUMS_URL_IN="$2"
+                shift
+                ;;
+            --checksum-url=*|--checksums-url=*)
+                CHECKSUMS_URL_IN="${1#*=}"
+                [ -n "$CHECKSUMS_URL_IN" ] || die_usage "--checksum-url requires a non-empty value"
+                ;;
+            --sha256)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                SHA256_IN="$2"
+                shift
+                ;;
+            --sha256=*)
+                SHA256_IN="${1#*=}"
+                [ -n "$SHA256_IN" ] || die_usage "--sha256 requires a non-empty value"
+                ;;
+            --signature-url)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                SIGNATURE_URL_IN="$2"
+                shift
+                ;;
+            --signature-url=*)
+                SIGNATURE_URL_IN="${1#*=}"
+                [ -n "$SIGNATURE_URL_IN" ] || die_usage "--signature-url requires a non-empty value"
+                ;;
+            --signature-key)
+                [ "$#" -ge 2 ] || die_usage "$1 requires a value"
+                [ -n "$2" ] || die_usage "$1 requires a non-empty value"
+                SIGNATURE_KEY_IN="$2"
+                shift
+                ;;
+            --signature-key=*)
+                SIGNATURE_KEY_IN="${1#*=}"
+                [ -n "$SIGNATURE_KEY_IN" ] || die_usage "--signature-key requires a non-empty value"
+                ;;
+            --require-signature)
+                REQUIRE_SIGNATURE=1
+                ;;
+            --no-modify-path)
+                NO_MODIFY_PATH=1
+                ;;
+            --no-completions)
+                NO_COMPLETIONS=1
+                ;;
+            --yes|-y)
+                YES=1
+                ;;
+            --dry-run|-n)
+                DRY_RUN=1
+                ;;
+            --uninstall)
+                ACTION="uninstall"
+                ;;
+            --upgrade|--update)
+                UPGRADE_FLAG=1
+                ;;
+            --force|-f)
+                FORCE=1
+                ;;
+            --quiet|-q)
+                QUIET=1
+                ;;
+            --verbose|-v)
+                VERBOSE=1
+                ;;
+            --debug)
+                DEBUG=1
+                VERBOSE=1
+                ;;
+            --color)
+                [ "$#" -ge 2 ] || die_usage "$1 requires auto|always|never"
+                COLOR_MODE="$2"
+                shift
+                ;;
+            --color=*)
+                COLOR_MODE="${1#*=}"
+                ;;
+            --no-color)
+                COLOR_MODE="never"
+                ;;
+            --ascii)
+                ASCII_INPUT=1
+                ;;
+            --)
+                shift
+                [ "$#" -eq 0 ] || die_usage "unexpected argument: $1"
+                break
+                ;;
+            -*)
+                printf 'error: unknown option: %s\n\n' "$1" >&2
+                usage >&2
+                exit 2
+                ;;
+            *)
+                printf 'error: unexpected argument: %s\n\n' "$1" >&2
+                usage >&2
+                exit 2
+                ;;
+        esac
+        shift
+    done
+
+    case "$COLOR_MODE" in
+        auto|always|never) ;;
+        *) die_usage "invalid --color mode '$COLOR_MODE' (use auto, always, or never)" ;;
+    esac
+
+    if [ "$QUIET" -eq 1 ] && { [ "$VERBOSE" -eq 1 ] || [ "$DEBUG" -eq 1 ]; }; then
+        die_usage "--quiet cannot be combined with --verbose or --debug"
+    fi
+
+    if [ "${QWAN_NO_MODIFY_PATH:-0}" = "1" ]; then
+        NO_MODIFY_PATH=1
+    fi
+    if [ "${QWAN_NO_COMPLETIONS:-0}" = "1" ]; then
+        NO_COMPLETIONS=1
+    fi
+    if [ "${QWAN_FORCE:-0}" = "1" ]; then
+        FORCE=1
+    fi
+    if [ "${QWAN_REQUIRE_SIGNATURE:-0}" = "1" ]; then
+        REQUIRE_SIGNATURE=1
+    fi
+    if [ "${QWAN_SYSTEM:-0}" = "1" ]; then
+        SYSTEM_INSTALL=1
+    fi
+    if [ -z "$PREFIX_IN" ] && [ -n "${QWAN_PREFIX:-}" ]; then
+        PREFIX_IN="$QWAN_PREFIX"
+    fi
+
+    if [ "$ACTION" = "uninstall" ]; then
+        if [ -n "$ARTIFACT_URL_IN" ] || [ -n "$RELEASE_URL_IN" ] || [ -n "$SHA256_IN" ] || \
+           [ -n "$CHECKSUMS_URL_IN" ] || [ -n "$SIGNATURE_URL_IN" ] || [ -n "$ASSET_NAME_IN" ]; then
+            die_usage "release/checksum/signature options cannot be combined with --uninstall"
+        fi
+    fi
+
+    if [ "$DEBUG" -eq 1 ]; then
+        set -x
+    fi
+}
+
+# __QWAN_APPEND_2__
