@@ -147,7 +147,7 @@ implementation authority is assigned in the Run 4 dispatch.
 
 | Agent | Role | Owned paths | Status |
 |-------|------|-------------|--------|
-| A06 | Studio Design Architect / Spec | `docs/spec/studio-design.md`, `docs/swarm/A06-report.md` | in progress — design system spec published first |
+| A06 | Studio Design Architect / Spec | `docs/spec/studio-design.md`, `docs/swarm/A06-report.md` | done — normative design spec (§1–§13) and report published; 14 `A06:` commits |
 | A49 | Visual QA / Gate Reviewer | gate evidence under its assigned paths | assigned by Run 4 dispatch |
 | A50 | Integration / Ship Gate | gate evidence under its assigned paths | assigned by Run 4 dispatch |
 
