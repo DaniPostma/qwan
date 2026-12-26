@@ -487,3 +487,143 @@ diagnostic in dev/doctor, never a raw hex; (3) the theme loader rejects missing
 required tokens, invalid hex, out-of-range 256 indexes, duplicate names, and
 contrast pairs below Section 11 thresholds; (4) token names are part of the
 public plugin API major version and follow the naming grammar in §2.1.
+
+---
+
+## 3. Typography, iconography, glyphs, and ASCII fallback
+
+### 3.1 Cell typography rules
+
+- Studio is terminal-native monospace. Hierarchy is conveyed by weight,
+  uppercase eyebrows, indentation, spacing rows, surface fill, and alignment.
+  No external fonts, italics as sole cue, emoji, or Nerd Font private-use glyphs.
+- Every line in a pane MUST be measured in display cells with a width-aware
+  function (`unicodedata.east_asian_width`; combining/zero-width marks attach to
+  the previous cell; wide cells occupy 2). Layout MUST NOT use `len()` for
+  display geometry.
+- Prose wraps on word boundaries at `min(pane_width - padding, 100)` cells.
+  Identifiers, paths, hashes, and URLs truncate in the middle with `…` and
+  expose the full value in the detail pane/help/tooltip; they MUST NOT be
+  hard-wrapped mid-token in tables.
+- Numbers: right-aligned, tabular, thousands separators in human display
+  (`1,240`, `1.24 MiB`), raw numeric precision preserved in JSON. Units are
+  `ink.muted` and separated by one space. Fixed-width numeric cells prevent
+  jitter under live updates; changing a digit MUST NOT reflow neighboring
+  columns.
+- Time: elapsed timers `mm:ss` (or `h:mm:ss` ≥1 h), refreshed at 1 Hz while
+  running only; wall timestamps ISO-8601 (`2026-12-26T14:03:08Z`) or explicit
+  local with offset. Never display a live clock in chrome. Relative ages show
+  `2m ago` and turn into `stale` state when past the freshness threshold.
+- Text-entry fields show a visible caret; stream cursors use `▌` (ASCII `|`)
+  and stop blinking under reduced motion. Truncation uses `…` (ASCII `...`).
+- Key caps render as ` Ctrl-K ` (reverse/raised, one-cell pad) in Unicode and
+  `[Ctrl-K]` in ASCII. Arrow names are `↑ ↓ ← →` (ASCII `Up Down Left Right`
+  in prose, `^ v` only in compact diagrams), Enter `⏎` (ASCII `Enter`), Esc
+  always spelled `Esc`.
+- Brand mark is `◆ QWAN` (`* QWAN` ASCII), accent bold. No ASCII-art logos in
+  chrome. A single-row accent rule may carry the signal gradient while live.
+
+### 3.2 Semantic glyph table
+
+Glyph semantic names are tokenized (`glyph.<name>`) so ASCII/Unicode/custom
+glyph sets switch atomically. Every status glyph MUST be accompanied by a word
+in the same visual cell or an adjacent column; a glyph alone is never the
+message.
+
+| Semantic name | Unicode (default) | ASCII fallback | Notes |
+|---|---|---|---|
+| `glyph.brand` | `◆` | `*` | Brand/signal |
+| `glyph.success` | `✓` | `+` | Always with `ok`/`passed`/`done` |
+| `glyph.error` | `✕` | `x` | Always with `error[CODE]`/`failed` |
+| `glyph.warning` | `▲` or `!` | `!` | `!` preferred in dense tables |
+| `glyph.info` | `i` | `i` | Badge/callout |
+| `glyph.running` | `●` | `*` | Static when reduced motion; no blink |
+| `glyph.queued` | `○` | `o` | Pending/queued |
+| `glyph.idle` | `•` | `.` | Idle/neutral |
+| `glyph.cancelled` | `⊘` or `–` | `-` | Use `-` in tables |
+| `glyph.selected` | `›` and left bar `▌` | `>` | Selection row marker |
+| `glyph.collapsed` | `▸` | `>` | Tree twisty |
+| `glyph.expanded` | `▾` | `v` | Tree twisty |
+| `glyph.chevron` | `›` | `>` | Breadcrumb separator |
+| `glyph.tree_branch` | `├─ └─ │` | `|-- \-- |` | Trees only |
+| `glyph.spinner` | `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` | `|/-\` | Static `…`/`...` reduced motion |
+| `glyph.arrow_up` | `↑` | `^` | `Up` in prose |
+| `glyph.arrow_down` | `↓` | `v` | `Down` in prose |
+| `glyph.arrow_left` | `←` | `<` | `Left` in prose |
+| `glyph.arrow_right` | `→` | `>` | `Right` in prose |
+| `glyph.enter` | `⏎` | `Enter` | Key hints |
+| `glyph.bullet` | `•` | `-` | Lists |
+| `glyph.ellipsis` | `…` | `...` | Truncation |
+| `glyph.prompt` | `›` | `>` | Input caret prefix |
+| `glyph.external` | `↗` | `[open]` | External/open |
+| `glyph.refresh` | `↻` | `r` | Refresh action |
+| `glyph.index` | `◈` | `#` | Index station |
+| `glyph.ingest` | `⇣` | `v` | Ingest station |
+| `glyph.query` | `⌕` | `?` | Query station |
+| `glyph.candidate` | `◇` | `-` | Candidate station |
+| `glyph.score` | `▰` | `=` | Score bars (filled `▰`, track `▱`; ASCII `#`/`-`) |
+| `glyph.rag` | `✦` | `*` | Grounded answer station |
+| `glyph.explain` | `⌘` | `:` | Explain/trace station (use sparingly) |
+| `glyph.citation` | `†` | `^` | Citation marker; paired with `[n]` |
+| `glyph.stale` | `◷` | `!` | Stale badge, paired with `stale` |
+| `glyph.lock` | text `read-only` | text `read-only` | Never a padlock emoji |
+
+For retrieval stations prefer the ASCII-safe `[I]`, `[Q]`, `[C]`, `[R]`, `[E]`
+station labels when space is tight or in ASCII mode; glyph and label are chosen
+by the widget so both keyboard hints and screen readers get the word.
+
+### 3.3 Iconography
+
+- Studio uses **one-weight line/geometric glyphs** from the table above in the
+  sidebar rail, tabs, empty states, and tooltips. Icons are optional decoration
+  on text-labeled controls; icon-only controls MUST have an accessible name and
+  a tooltip/help description, and the rail MUST expand label on focus/help.
+- Icons never encode a status without a word. The same concept uses the same
+  glyph across screens (running is always `●`, error always `✕`).
+- The retrieval network node shapes are semantic: source `□`/`[S]`, ingest
+  `⇣`/`[I]`, chunk `▪`/`[c]`, index `◈`/`[#]`, query `⌕`/`[?]`, candidate
+  `◇`/`[C]`, score `▰`/`=`, RAG `✦`/`[R]`, explain `⌂`/`[E]`. Shape and label
+  distinguish node types without color.
+- No emoji, no country flags, no brand logos other than QWAN's, no decorative
+  pictograms.
+
+### 3.4 ASCII and structural fallback
+
+| Unicode structure | ASCII fallback |
+|---|---|
+| `╭─ Title ─────────╮` | `+-- Title ---------+` |
+| `│ content │` | `| content |` |
+| `╰─────────────────╯` | `+------------------+` |
+| `├──` `└──` tree | `|--` `\--` |
+| `━━━━` heavy rule/gradient | `====` |
+| `────` light rule | `----` |
+| progress `━` filled / `─` track | `#` filled / `-` track, e.g. `[####------] 40%` |
+| selected bar `▌` | `>` marker (+ reverse if color) |
+| divider `│` | `|` |
+| key chip ` Ctrl-K ` | `[Ctrl-K]` |
+| active tab underline `^^^` | `^^^` (keep `^` underline in ASCII) |
+| spinner braille | `|/-\` then static `...` reduced motion |
+| citations `[1]` | `[1]` (unchanged) |
+
+ASCII is selected before any string is laid out: the glyph resolver returns the
+ASCII glyph set, then width-aware layout runs. Box widths, column boundaries,
+pane splits, and truncation MUST be identical between Unicode and ASCII except
+where an ASCII glyph is wider than its Unicode counterpart; in that case the
+layout budget accounts for the resolved glyph width. Every screen MUST pass a
+"no lost information" check in ASCII+mono.
+
+### 3.5 Fallback selection matrix
+
+| Condition | Color tier | Glyph set | Motion |
+|---|---|---|---|
+| `--color` explicit | specified | auto/flag | auto/flag |
+| `NO_COLOR` set or `--no-color` | mono | auto | unchanged |
+| `TERM=dumb`/non-TTY plain | mono | ASCII | reduced |
+| `--plain` / `--json` | none | ASCII | none (no UI) |
+| `LANG` not UTF-8 or `--ascii` | unchanged | ASCII | unchanged |
+| reduced motion flag/env/CI/screen-reader | unchanged | unchanged | 0 ms/static |
+| screen-reader mode | unchanged or mono if requested | Unicode if UTF-8, else ASCII | reduced |
+
+Tier and glyph selection are resolved once at startup and re-resolved on
+terminal resize/configuration change; widgets never probe env directly.
+
