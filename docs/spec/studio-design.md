@@ -2811,6 +2811,273 @@ live backend, project, network, or Textual:
   runtime/build/test commands are forbidden for A06. Gate execution belongs to
   A49/A50 and uses the checklist in §13.
 
+---
+
+## 13. Executable visual-bar checklist (A49 / A50 gates)
+
+This is the pass/fail bar for Run 4 Studio. Every check below is binary:
+**PASS** only with the stated evidence artifact; otherwise **FAIL** unless it
+is a strictly SHOULD-level sub-clause with a recorded waiver. A single FAIL on
+any **MUST** check blocks the gate.
+
+### 13.1 Execution model and evidence contract
+
+- **A49 (Visual QA Gate)** evaluates the widget gallery, nine-screen matrix,
+  typography/glyph/theme/motion/retrieval-widget/empty-error-help visual
+  checks, and contrast reports. **A50 (Integration / Ship Gate)** evaluates the
+  full checklist against integrated code and evidence and makes the final
+  PASS/BLOCK decision. A50 MUST NOT pass a run with an unresolved A49 FAIL.
+- **Methods** (no hidden heuristics): static source scans for forbidden
+  literals/stubs/network usage; fixture-driven rendering via the approved
+  deterministic fixture renderer from §12.5 (must not require a live backend,
+  project, network, Textual for core captures, or real time); inspection of
+  resolved cell snapshots, semantic style roles, layout plans, accessible
+  summaries, and keymap/palette manifests. Gate execution is the only stage
+  where runtime fixture rendering may be used; A06 does not run it.
+- **Evidence bundle** stored at QA-owned path
+  `docs/swarm/evidence/A49-<run>/` and `docs/swarm/evidence/A50-<run>/` (or
+  paths assigned by Run 4 dispatch):
+
+```text
+manifest.json          # schema, git commit, fixture manifest hash, tool version, timestamp
+raw-literal-scan.txt   # static scan results (allowed definition paths listed)
+contrast-report.json   # every text/surface pair per theme × tier with ratios & thresholds
+keymap-parity.json     # actions/widgets with keyboard, palette, mouse bindings
+captures/              # CellSnapshot JSON per fixture (see §12.5)
+results.json           # per-VB result rows: {id, status, evidence[], note}
+waivers.md             # SHOULD-level waivers only (empty if none)
+signoff.md             # template in §13.5
+```
+
+Every `results.json` row MUST cite one or more existing relative evidence
+paths. Missing capture, unparseable snapshot, stale commit, or self-reported
+pass without artifact is FAIL.
+
+### 13.2 Required fixture matrix
+
+Define fixture runs by the following axes. Full cartesian products are not
+required beyond what each check names; every listed cell is mandatory.
+
+| Axis | Values | Required coverage |
+|---|---|---|
+| Sizes | `48×16`, `60×20`, `80×24`, `100×30`, `120×36` | All screens at all five sizes in `qwan-dark`/truecolor/Unicode/motion-on. |
+| Themes | `qwan-dark`, `qwan-light`, `qwan-high-contrast`, `qwan-mono` | All screens at `80×24` and `120×36`; all widget-gallery items at `80×24` and `120×36`. |
+| Color tiers | truecolor, 256, 16, mono | All screens at `80×24` in dark (truecolor/256/16); `high-contrast` must pass at 16 and truecolor; `qwan-mono` captured at mono; every color token fallback validated in `contrast-report.json`. |
+| Glyph modes | Unicode, ASCII | All screens at `80×24` and `48×16` in ASCII/dark/mono and ASCII/dark/truecolor; all structural widgets (frames, trees, tabs, progress, tables, retrieval hero/station/spine, charts) in ASCII. |
+| Motion | on, reduced | All screens/widgets with motion declarations at `80×24` in both; reduced capture MUST be identical to final static state with zero in-flight motion. |
+| Density | comfortable, compact, dense | All screens at `120×36` comfortable + compact; dense at `120×36` for Home, Retrieval, Index, Ingest, Train, Inspect, Settings, Doctor (cannot be selected below 100 cols). |
+| Screen states | cold/no-project, empty project, healthy index, stale index, ingest running+failed item, query grounded, query partial, query ungrounded, query error, RAG off, modal/confirm, palette, help, onboarding steps | One capture each at `80×24` dark + `48×16` dark; grounded/stale/ingest at `120×36`. |
+| Widget gallery | All ids in §5.2–5.5 × every required state listed for that widget | 80×24 and 120×36 in all four themes; ASCII for every widget using structural glyphs. |
+| Retrieval fixtures | Station states: available, empty, disabled, stale, error, loading, unavailable; candidate scores full decomposition + partial + unavailable component; grounding grounded/partial/ungrounded/check_failed/off; trace complete/partial/error; source changed/missing | As part of screen states and widget gallery. |
+
+All fixture captures MUST be deterministic: same fixture + manifest hash yields
+byte-identical CellSnapshot JSON after normalizing timestamps/paths explicitly
+injected by the fixture.
+
+### 13.3 Checklist
+
+#### A. Foundations, tokens, typography, glyphs
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-001 | No raw style literals | Static scan finds zero hex colors, raw ANSI escapes (`\x1b[`), or box/braille/arrow glyph literals outside allow-listed token/theme/glyph/keymap definition modules; every non-definition Studio file imports semantic tokens/resolvers. | `raw-literal-scan.txt` |
+| VB-002 | Canonical token taxonomy | Token definition contains every canonical token in §2.2–§2.7 in grammar `qw.<domain>.<role>[.<variant>]`; legacy aliases resolve to canonical names; no second vocabulary in code/fixtures/themes. | token manifest + scan |
+| VB-003 | Complete multi-tier fallbacks | Every color token defines truecolor, curated `x256`, and `ansi16` fallback; widget renders in truecolor/256/16/mono use only resolver output; `TERM=dumb`/`NO_COLOR`/`--color` precedence matches §2.9. | `contrast-report.json` + tier captures |
+| VB-004 | State tokens & precedence | State resolution follows `disabled > error > loading > focus > selected > active > hover > stale > default`; every state has a non-color cue (glyph, word, weight, marker, reverse). | gallery state captures |
+| VB-005 | Spacing rhythm | Layout/renders use only spacing scale cells (0,1,2,3,4,5,6,8) and declared gutter/breakpoint rules; no arbitrary padding in widgets outside allocated rect; 1-cell gutters/dividers; density padding table honored. | layout plans + snapshot inspection |
+| VB-006 | Radius/elevation discipline | Corners use single-line rounded or square ASCII per radius token; no double-line/thick borders/bevels/fake shadows; elevation >2 nesting never exceeds depth 2 on any screen. | screen captures + source inspection |
+| VB-007 | Density modes | comfortable/compact/dense differences match §2.8; density never reduces type below `type.caption`, never hides focus/errors/required retrieval controls/key hints/Ctrl-K; width <100 never uses dense; `Ctrl-Y`/config override behaves as specified. | density captures + keymap manifest |
+| VB-008 | No forbidden ornament | Zero emoji, Nerd Font/PUA glyphs, full-width chrome glyphs, ASCII-art logos, blinking attributes, decorative illustration; brand is `◆ QWAN` / `* QWAN`. | scan + captures |
+| VB-009 | Typography roles & copy | Headings/eyebrows/body/table/numeric/mono/keycap roles from §2.3 are used; sentence case for labels/actions/headings; uppercase only eyebrows/table headers/status words; numbers right-aligned with units muted and fixed width; timestamps ISO-8601/relative age as specified; prose wraps ≤100; no truncation hides state words/error codes. | captures + source inspection |
+| VB-010 | Honest data | No fabricated metrics/scores/percentages; demo/fixture data labeled `DEMO DATA`; unavailable/unknown values show `— (unavailable)` or explicit state, never silent 0; estimated values labeled `estimated`. | retrieval/screen captures + source |
+| VB-011 | Semantic glyph table | All semantic glyphs in §3.2 resolve from the glyph module with Unicode + ASCII entries; glyphs never carry meaning without an adjacent or same-cell word for status; running never blinks. | glyph manifest + captures |
+| VB-012 | ASCII structural equivalence | In ASCII mode, all boxes/trees/dividers/progress/tabs/spinners/keycaps/selection markers use the §3.4 mappings; layout geometry/widths equal Unicode geometry except declared width adjustments; no information lost. | ASCII captures + layout plans |
+| VB-013 | Display-cell width math | Layout/wrapping/truncation use display-cell width (wide CJK = 2, combining/zero-width attach); no `len()`-based geometry; fixture includes a wide/combining-char string in table/cell/input and does not overflow. | fixture capture + source scan |
+| VB-014 | Keycap and caret conventions | Key caps render ` Ctrl-K ` / `[Ctrl-K]`; arrows/Enter/Esc labels match §3.1; caret `▌`/`|` visible in inputs; no caret blink under reduced motion. | input captures + ASCII capture |
+
+#### B. Layout, responsive behavior, focus, input parity
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-015 | Chrome anatomy | Every screen renders top bar, optional rule, retrieval spine per §9.4, breadcrumbs, body panes, key-hint row (unless modal replaces it), status bar with state glyph+word at sizes where specified; status bar never shows live clock. | screen captures |
+| VB-016 | Breakpoint table | Layouts at wide/comfortable/standard/compact/narrow match §4.2 sidebar/context/spine/chrome/gutter rules; width ranges behave at boundaries 48/60/80/100/120/140 (test adjacent cols 47/48/59/60/79/80/99/100/139/140). | layout plans + captures |
+| VB-017 | Collapse order & primary pane | Context collapses first, then sidebar→rail, breadcrumbs, sidebar hide, spine compress→status/palette, gutters, rule, hints; primary task pane is never hidden/collapsed at ≥48×16; reverse expansion restores persisted user state. | captures across sizes + layout plans |
+| VB-018 | Too-small handling | At cols <48 or rows <16, render only centered `Terminal too small (W×H). Resize to at least 48×16.`; no broken chrome, crash, or stray focus ring; recovers on resize with state preserved. | 47×16/40×12/48×15/48×16 captures |
+| VB-019 | Split panes & dividers | Dividers are 1 cell; min sizes enforced (sidebar ≥20, context ≥28, main ≥40, stacked panes ≥8 rows); violation collapses lowest-priority pane as specified; resize never drops focus or closes modal; persisted ratios restored. | layout plans + capture states |
+| VB-020 | Divider interaction | Keyboard divider focus + arrows (2 cells; Shift 8), Home/End, Enter collapse, Esc return; mouse drag live + double-click reset; divider is focusable with aria label including width/range; mouse blocked/greyed appropriately during drag. | keymap/mouse manifest + captures |
+| VB-021 | Focus ownership & modal trap | One focus owner; modal stack saves/restores focus; background updates never open modals/steal focus; destructive confirm defaults focus Cancel; outside-modal keys/pointer blocked; closing restores saved focus or defined fallback. | focus/event fixtures |
+| VB-022 | Focus visible & disabled behavior | Focus ring + non-color cue visible on all focused controls including selected/active/error rows and ASCII/mono; disabled widgets skipped by Tab, never focusable, reason discoverable; read-only focusable copy-only. | gallery captures + focus manifest |
+| VB-023 | Focus restore & screen state | Per-screen focus/selection/scroll restored when item exists, nearest surviving row otherwise; screen switch closes transient search/pending chord; no modal survives navigation; collapse-focus fallback defined. | interaction fixtures |
+| VB-024 | Keymap resolution & protected keys | Resolution order modal → text-entry → screen → mode → global holds; text inputs accept printable/editing keys, reserve only Ctrl-K/F1/Ctrl-Q/Ctrl-C/Esc; Ctrl-K opens/toggles palette everywhere including inputs and vim insert/normal; chords timeout 800 ms/Esc cancel/invalid no-op. | `keymap-parity.json` + keymap tests (static manifest) |
+| VB-025 | Default/vim parity, no destructive vim verbs | All default bindings and vim Normal/Visual/Insert rules in §4.6 implemented; every vim-only action has default-mode and palette equivalent; `d/x/dd/D/c/C/p/P` and undo/macros/marks/counts unbound; Ctrl-B documented conflict; hints/help derive from effective keymap and never contradict remap. | `keymap-parity.json` + help capture |
+| VB-026 | Mouse parity & safety | Every pointer event in §4.7 has behavior equivalent to a keyboard/palette action; hover never focuses/mutates (palette hover exception only); wheel scrolls hovered pane; right/middle click unbound; Shift+drag native; `ui.mouse=false` ignores all mouse and keyboard/palette remain complete; hit targets full row/control ≥3 rows. | mouse manifest + captures |
+| VB-027 | Screen shortcuts & palette parity | Every screen shortcut in §4.8 is registered, displayed in hints/help when active, and has a palette action; destructive screen shortcuts open Cancel-default confirm; text-entry wins over screen keys. | `keymap-parity.json` |
+| VB-028 | ViewSpec layout contract | Every screen declares panes, collapse priorities, min sizes, default ratios, persistence key, focus order, hints, retrieval spine mode, palette ids via `ViewSpec`; no widget positions panes with ad-hoc absolute layout; `LayoutPlan` drives all rects. | ViewSpec manifest + source scan |
+| VB-029 | Scroll independence | Focused pane scrolls with PageUp/Down/Space; panes preserve independent scroll offsets; long content has keyboard reach (horizontal/vertical/wrap/a11y detail) with no two-axis keyboard trap. | interaction fixtures + captures |
+
+#### C. Widget inventory and state coverage (A08)
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-030 | Widget protocol contract | `WidgetState`, `WidgetSpec`, `StudioWidget` match §5.1 (stable ids, roles, labels, descriptions, states, keyboard, mouse, actions, tokens, apply_theme, set_state, accessible_summary, view enter/leave); core files import without Textual/Rich; widgets read no config/spawn no backend jobs. | source contract files + import scan |
+| VB-031 | Shell/navigation/overlay widgets | Every widget in §5.2 exists with every listed state-code rendered distinctly and accessibly: WorkspaceFrame, TopBar, RetrievalSpine, Sidebar, IconRail, Breadcrumbs, TabBar, SplitPane, PaneHeader, ContextPanel, StatusBar, KeyHintBar, Divider, Scrollbar, ModalFrame, ConfirmDialog, InputDialog, CommandPalette, HelpOverlay, NotificationCenter, ToastStack/Toast, Tooltip/Popover, OnboardingStepper. | gallery captures for all states |
+| VB-032 | Input/action widgets | Every widget in §5.3 exists with listed states: Button, IconButton, ToggleSwitch, Checkbox, RadioGroup, SegmentedControl, Select, TextInput, TextArea/Composer, SearchField, NumberInput/Stepper, Slider, PathPicker, KeybindingRecorder, TagChips, TrustCard/PermissionList. | gallery captures |
+| VB-033 | Data display widgets | Every widget in §5.4 exists with listed states: DataTable, VirtualList/ListView, TreeView, KeyValue, CodeBlock/JSONViewer, DiffView, LogStream, ActivityFeed, MetricTile, Badge, ProgressBar, Sparkline, LineChart, BarChart, Heatmap, Gauge, GraphCanvas, NodeInspector, EmptyState, Skeleton, ErrorPanel, Banner. | gallery captures |
+| VB-034 | Retrieval hero widgets | Every widget in §5.5 exists with listed states: RetrievalNetworkHero, StationNode, NetworkEdge, QueryComposer, QueryHistoryList, CandidateTable, ScoreBreakdown, ScoreBar, PipelineTrace, CitationList/CitationCard, DocumentPreview, IngestQueue, IndexHealthCard, GroundingBadge, EvidencePanel, RetrievalSettingsStrip, FeedbackControl. | gallery captures |
+| VB-035 | Uniform widget behavior | Loading preserves prior content (skeleton first load only); error carries code/headline/next action; empty taxonomy distinct; disabled unfocusable with reason; stale shows age; selection persists separately from focus; pending vs saved distinct (no early success); widget errors contained to pane with ErrorPanel/Retry/Copy; deterministic rendering for same inputs; every state fixture-reachable via explicit props. | state fixtures + source |
+| VB-036 | Gallery completeness | `GalleryManifest` enumerates exactly the widget ids from §5.2–5.5 and every required state; every entry maps to ≥1 capture per §13.2; missing id/state or extra unmanifested widget id fails. | manifest diff report |
+| VB-037 | Widget safety at edges | Widgets render safely at width/height 0 allocated rects (nothing, no exception), clip free-form strings, preserve focus/selection on data update unless item vanished, and surface row/scroll info cleanly. | edge-size captures + fixtures |
+
+#### D. Motion
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-038 | Duration/easing tokens | Every declared animation/transition references `motion.*` tokens and allowed easings from §6.2; no ad-hoc sleeps, spring/overshoot/typewriter/parallax; dwell timers separate from motion. | source scan + motion manifest |
+| VB-039 | Frame budget & scheduler | Motion spec includes 60 Hz target (16.7 ms), phase budgets (input≤2, diff≤2, layout≤2, paint≤6, write≤4, headroom), 30 Hz streaming coalescing, 10 Hz progress, idle no-repaint, drag ≤30 fps commit, debuggable overrun instrumentation; source shows scheduler active only while needed. | architecture/static source review |
+| VB-040 | Reduced motion complete | Flag `--no-motion`/`--reduced-motion`, config, env vars, TERM=dumb, CI, screen-reader, launcher hint all resolve to reduced; all durations 0, no slide/fade/pulse/shimmer/typewriter/blink; spinners static `…`; progress updates stage-change/2 s; live toggle takes effect immediately without restart/replay; dwell still applies. | reduced captures + source |
+| VB-041 | Loading/skeleton/shimmer policy | Skeletons only first load with known shape, static by default; sheen only truecolor + non-reduced + non-screen-reader, after 150 ms, ≤2 loops (900 ms each), absent in tables/logs/ASCII/16-color/partial content; no fake moving progress; spinner ~10 fps with verb/object; long op shows stage at 5 s and still-working+cancel+logs at 30 s. | captions/source + motion captures |
+| VB-042 | Bounded loops & interruption | Only bounded signal loop (max 3) and active spinner loop when work is running; every transition interruptible with input processed immediately; Esc/Enter during modal/animation acts current frame; at most 2 animated regions, 1 spinner per pane; frame-miss fallback collapses motion. | source review + interaction fixture |
+| VB-043 | Flash/accessibility motion | No region flashes >3 times/s (all fixtures verified by frame timeline metadata); no full-screen flashing; motion is never the sole state cue; focus never moves under animation; theme switch instant/no replay. | motion manifest + captures |
+
+#### E. Themes, contrast, and preview
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-044 | Four built-in themes | `qwan-dark`, `qwan-light`, `qwan-high-contrast`, `qwan-mono` each define all required canonical tokens/spacing/radii/type/motion/glyph values; dark matches §2.2; light matches §7.2 overrides with no gradients; HC/Mono match §7.3. | theme dumps + validation report |
+| VB-045 | Aliases & unknown handling | Legacy names normalize per §7.1; unknown theme exits 3 (`E_CONFIG_INVALID`) listing available themes with no silent fallback; built-in names cannot be overridden by custom/plugin themes. | CLI fixture + theme loader source |
+| VB-046 | High-contrast & mono behavior | HC: black canvas, pure white bold, yellow accent, white borders, no dim/gradients/animation, 16-color-first, thresholds in §11.1. Mono: zero SGR color codes, hierarchy via bold/reverse/underline/glyphs/markers, layout identical to color themes. | tier captures + SGR scan |
+| VB-047 | Custom theme schema | TOML schema `qwan-studio-theme/1` validated as a whole: required fields, slug, mode, non-cyclic existing `base`, canonical token names, valid hex/x256/ansi16, contrast pairs, glyph ASCII/width/PUA checks, duration bounds, ≤64 KiB; errors `E_THEME_INVALID`/`E_THEME_CONTRAST` name file/key/expected/actual/nearest; invalid theme never changes active theme; precedence built-in<plugin<user<project per §7.4/§7.5. | validation fixtures + source |
+| VB-048 | Active theme precedence & F2 | Precedence `--theme` > `QWAN_THEME` > project `ui.theme` > user `ui.theme` > default/`auto`; `F2` cycles built-ins+trusted custom for session only with named status/toast and no config write; Settings/`qwan config set` persist. Cache in shell state never overrides explicit config/env/flag. | precedence fixture + config write audit |
+| VB-049 | Theme switch integrity | Switching theme/tier/ASCII repaints immediately with no motion/reflow; focus, selection, scroll preserved; every themed widget consumes resolver tokens so no stale color survives any switch. | before/after capture pairs (styles differ, layout identical) |
+| VB-050 | Live preview | Settings/onboarding preview panel (top bar, sidebar, status, table row, score bar, status toasts, primary button, focused input, retrieval strip) updates immediately for candidate theme/tier/density; preview in actual current tier fallbacks; zero disk writes/plugin trust changes/state changes before Apply; validation errors inline blocking Apply; Apply persists atomically with restart-required signal; Esc/Cancel/navigation reverts with unsaved-change confirm; full-Studio preview mode shows banner and Esc reverts; preview discarded on close/crash. | preview fixture trace + write audit + captures |
+| VB-051 | Contrast thresholds | `contrast-report.json` validates every pair in §11.1 for each theme × tier: body/primary ≥4.5:1 (target ≥7:1), subtle ≥3:1 non-essential only, text on accent/soft/selection ≥4.5:1, signal text ≥4.5:1, focus ring ≥3:1 against adjacent surfaces/fills, interactive boundaries/graph marks ≥3:1; HC meets ≥7 body/≥4.5 secondary+focus; light/dark failures rejected. No text over gradient/pattern; code tokens ≥4.5 on code.bg except non-essential comments ≥3:1. | `contrast-report.json` |
+
+#### F. Neural retrieval network hero
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-052 | Station vocabulary | Nine stations `source, ingest, chunk, index, query, candidates, score, rag, explain` exist in fixed order with labels, glyph/ASCII, token, deep-link/station id, and shared snapshot source across hero/spine/screens; terminology matches §9.1. | snapshot/schema manifest |
+| VB-053 | Station contract | Every station exposes availability enum (`available/empty/disabled/stale/error/loading/unavailable`), truthful headline, metric(s) or explicit unavailable, state word, age where applicable, primary action, error code when failed, aria label; identical availability in hero/spine/detail; no `None` coerced to 0/false/empty. | retrieval snapshot fixtures |
+| VB-054 | Home large hero | At ≥100 cols Home shows headline truth sentence, 9-station network graph with truthful metrics at each, 2 recommended actions max + primary actions `Run a query / Add sources / Rebuild index`; stations keyboard-focusable in order with hover preview/click behavior; deterministic layout; no random particle/edge labels hidden; empty/no-project variants use proper empty state not fake graph. | Home captures (5 sizes/themes) |
+| VB-055 | Spine behavior | Persistent spine matches §9.4 matrix; compact/compressed/status-chip degradation at 100/60/48 cols; active station marked `▌`/`>` + bold; failed/stale states show `✕`/`!` + word; focusable station navigation via Left/Right+Enter and palette; read-only (never starts jobs); unavailable service shows explicit error/doctor link. | spine captures across screens/sizes |
+| VB-056 | Query working hero | At ≥100 cols Query screen shows composer+scope/settings summary, candidates table with rank/id/score/breakdown/state, selected score breakdown with labeled components+weights+provenance+versions+latency, grounding badge, grounded answer with citations, evidence line, and trace access; at narrow widths stacked composer/answer/list/drawer preserves all actions/access; running query keeps prior results labeled/indeterminate with cancel; superseded results labeled with old query. | Query captures at all sizes/themes/states |
+| VB-057 | Per-screen visibility matrix | Every screen row in §9.4 provides required hero/spine/panel content and minimum narrow representation; all screens derive station state from shared snapshot; unavailable retrieval shows explicit error/doctor link not zeros; Chat/Run contextual citations/grounding present; Inspect Index/Graph lens; Doctor retrieval checks; Settings retrieval knobs; Plugins permissions; Onboarding preset; notifications link stations. | per-screen + per-state captures |
+| VB-058 | Score explainability | ScoreBreakdown shows lexical/semantic/fusion/rerank raw+normalized values, weights+source, labeled bars with numeric values; unavailable component shown `unavailable (not configured)` not 0; partial decomposition marked `partial` with known/unknown listed; values have consistent scale labels; sorting deterministic with stated tie-break. | score fixtures/captures |
+| VB-059 | Provenance & citations | Each candidate/citation exposes source path, document id, chunk id, span, hash prefix, snippet; DocumentPreview opens cited span highlighted and handles missing/changed source with `stale` label; `[n]` citations numbered and resolvable; copy path/citation available; no dead/blank preview. | retrieval fixtures + captures |
+| VB-060 | Grounding & evidence | GroundingBadge distinguishes `grounded`, `partial`, `ungrounded`, `check_failed`, `off` with glyph+word; EvidencePanel maps each claim to citation numbers and `supported/unsupported/contradicted/not_checked`; unsupported claims visible inline; RAG off never displays grounding badge as if answer generated; answer cancellation labeled partial. | grounding fixtures/captures |
+| VB-061 | Pipeline trace | PipelineTrace lists stages normalize→lexical→semantic→fusion→rerank→context pack→answer with duration, input/output counts, parameters, skipped/disabled markers, warnings/errors, expandable raw events; errors carry code; trace from old index labeled stale; stage failure isolated. | trace fixtures/captures |
+| VB-062 | Reproducibility record | Explain/Query provide retrievable record summary (index id/version, embedding/reranker/generator model ids, config snapshot hash, normalized query/scope, timestamp, tie-break rule) with Copy record JSON + local Export trace; deterministic ordering documented; nondeterminism labeled if present. | fixture + source/export manifest |
+| VB-063 | Stage controls | Every stage control in §9.6 exists with keyboard+mouse+palette parity: source add/remove/rescan; ingest start/pause/resume/retry/cancel/clear/inspect; chunk browse/preview; index build/verify/rebuild/delete/export; query run/cancel/rerun/scope/history; candidate sort/filter/select/copy; RAG toggle/regenerate/stop/partial; explain trace/feedback. Mutations require confirm w/ scope+count; no silent index mutation from settings; rerun-after-settings change notice visible; refresh preserves focus/selection. | capability manifest + interaction captures |
+| VB-064 | Workflows & hero accessibility | Six workflows §9.7 are completable keyboard-only and mouse-only (except text entry) under 80×24 in mono/reduced; hero exposes single accessible summary + per-station roles and throttled live announcements; list fallback `L`/palette auto in screen-reader/narrow(<60)/render-error and contains identical metrics/actions; ASCII edges `->`, bars `[####----]`; reduced motion freezes edges with `live`/`idle` text; no overlaps at 48×16. | workflow captures + accessible summaries |
+| VB-065 | Data contracts & anti-lying | View models implement §9.9 types/protocol semantics (snapshot/query/explain/jobs/feedback/export/subscribe, cancellation terminal, no UI blocking IO, None never faked, staleness single-sourced); metric rules §9.10 hold (counts at timestamp, estimated labeled, latency/score scale labels, demo stamps, retrieval-off no badge, no fixture data in live UI). | schema/source review + captures |
+
+#### G. Empty, loading, error, help, and notifications
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-066 | Voice & microcopy | Copy follows §8.1/§8.7: sentence case, no exclamation, fact→cause→action, concrete object names, no blame, no unqualified "failed", local/offline claims only where true, no "Oops"/lorem/TODO. | capture copy audit |
+| VB-067 | Empty states | Every empty-capable pane has taxonomy-correct title, guidance, primary action/hint, semantic glyph; no blank pane/sad face/fake rows/zero charts as data; no-results includes query/filters and reset; no-index has build CTA; no-project has init/open. | screen state captures |
+| VB-068 | Loading states | No full-screen spinner during running-app refresh; previous content retained on refresh with inline spinner+verb after 150 ms; first-load skeleton/spinner per §6.5; long ops show stage/determinate progress/elapsed/cancel; Cancel honest (`cancelling…`→`cancelled`, partial labeled); no fake progress; 5 s/30 s escalation. | loading fixtures/captures |
+| VB-069 | Error anatomy & containment | Every error shows code + plain headline + what happened + consequence + next action + Copy details where technical; inline validation under field with `!`; pane ErrorPanel has Retry only if retryable/Open logs; plugin/widget errors contained; tracebacks only in logs; cancellation not error; sticky error toast/notification; integrity/permission/offline specifics per §8.4; no secrets in copy. | error fixtures/captures |
+| VB-070 | Confirmations & notifications | Destructive confirms state object+count+consequence+reversibility, default Cancel, verb button label, typing-confirm only catastrophic; success is toast/status not modal; toasts max 4 newest top, error sticky, warning 6 s, info/success 4 s, dwell pauses in modal, no focus steal, reachable via F8/palette; status transient 4 s/errors persist; every toast reachable and readable. | notification fixtures + captures |
+| VB-071 | Help & discoverability | Help overlay reachable `?`/F1/palette on every screen with tabs Overview/Navigation/Screen/Commands/Mouse & Keys, searchable, live effective keymap/keybinding remap reflected, screen summary + 3–5 key hints present, every action has palette entry+description+effective keys, error code has help topic, tooltip never sole route, deep help is local/offline; Commands tab renders palette schema. | help captures + `keymap-parity.json` |
+| VB-072 | Palette contract | Palette matches §10.2: entry schema fields/stable ids, group order, search/filter/highlight non-color, empty query Recent+Go+Help, disabled commands show reason and don't execute, destructive commands confirm before action, argument commands open prefilled input, errors become sticky toast/log, stays usable on background updates without moving selection, virtualized ≥1,000 entries, input keeps protected keys. | palette fixtures/captures |
+
+#### H. Commands, installer, onboarding, persistence
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-073 | `qwan-studio` / `qwan studio` parity | `qwan-studio`, `qwan studio`, TTY `qwan` open identical Studio routes/capabilities; `qwan-tui` alias matches; `--help`/`--version` work without Textual/TTY; non-TTY/plain prints plain summary/hints and never alternate-screen codes, exit 12 when interactive requested; no startup auto-compile/train/ingest/query/network; explicit missing `--model`/`--spec` exits 4. | CLI contract fixtures + help output |
+| VB-074 | Studio routes & flags | All `--route`/`--screen` entries in §10.1 (including retrieval/query/ingest/corpus/index/doctor/settings/onboarding and legacy spellings) resolve correctly; `--station` validates and implies retrieval; unknown station/route exits 2 listing valid values; flags `--theme --density --color --ascii --no-motion/--reduced-motion --no-state --screen-reader --print-route` exist, documented, validated, conflict-handled; completions share route/station schema. | route manifest + CLI/help fixtures |
+| VB-075 | CLI/Studio parity hints | Every Studio empty/error/help hint with a CLI equivalent names a real command/flag validated against `cli-commands.md`; Studio write actions have documented CLI equivalents where they exist; `QWAN_STUDIO_COMMAND` used only as installer spec allows; no external busybox shell-out; no network AI/telemetry across Studio/CLI surfaces. | help/error copy fixtures + static scan |
+| VB-076 | Installer contract | Install/update satisfies `installer-spec.md` invariants: prebuilt only, no compiler/package-index/model/network-AI downloads, offline `--artifact-url`/`--release-url` local paths, checksum never disabled/signature policy, verify-before-extract, atomic single-pointer activation with rollback on any failure, idempotent rerun/no duplicate dirs/rc/completions, integrity failure exit 8 leaves prior install untouched, no root for normal install, completion/PATH semantics, uninstall and rollback reversible. | installer static/spec conformance artifacts |
+| VB-077 | Post-install, doctor, no launch mutation | Installer probes `qwan-studio --version`/`--help` in installed payload and `qwan --version` same version tree; first-run read-only self-check routes failures to Doctor not crash; Doctor includes Studio group (TUI stack, color/ASCII capability, config/state perms, theme validation, retrieval backend/index, local tools) with `--plain/--json/--no-color/--no-network/--no-tui`; `qwan studio` launch writes nothing except allowed shell state and never installs plugins/config/updates. | installer/doctor/launch audit |
+| VB-078 | Uninstall/update messaging | Uninstall lists exactly installer-owned removals and preserved user config/state/projects/indexes/models, requires confirmation or `--yes`, idempotent; update is explicit with dry-run/plan, installer copy follows §8 voice, no ANSI art/marketing/secrets, PATH/completion warnings give exact remediation and don't discard verified install. | policy text audit + fixtures |
+| VB-079 | Onboarding flow | Six steps in order (Welcome/truth, Project, Preset incl. retrieval-first, Retrieval setup, Theme/density with live preview, Ready/trust summary) with specified controls/back/skip; no silent overwrite; preset writes only listed keys/scopes; project init delegates to same service as `qwan init`; retrieval preset RAG off default, no downloads/backend claims when unavailable; finish writes atomically + marker + applies session + navigates + success counts; write failure stays on Ready with inline retry; fully keyboard/ASCII/mono/reduced at 48×16; no modal trap; local-only no network. | onboarding fixtures/captures + write audit |
+| VB-080 | Onboarding state & rerun | Progress persisted at state-dir `studio/onboarding.json` schema 1 with atomic writes, no secrets; completed only after Finish (or explicit Skip with skipped flag), abandonment saves/resumes unless `--no-restore/--no-state`, malformed marker ignored with diagnostic and never blocks launch; `Skip setup` rules; rerun prefills, says `Existing project · review and update`, never removes unchanged keys/files, Back disabled after project creation with reason. | state fixtures + source |
+| VB-081 | Persistence & secrets separation | State vs config paths per §12.4; project config never mutated by navigation/preview; theme/density live preview no writes; atomic temp+replace writes; permission errors produce `E_PERMISSION`/exit 6 with remediation; `--no-state` writes nothing; shell state contains no secrets; shell state cache never overrides explicit config/env/flag. | write audit + fixtures |
+| VB-082 | About/version/help parity | About shows `qwan-studio <version>` from same source as `--version`, active theme/density/tier/ASCII/motion, state/config paths, copyable doctor hint; Help Commands tab and `--help` derive from shared route/keymap/palette schemas (no hand-copied divergence). | metadata comparison + capture |
+
+#### I. Accessibility and integrity
+
+| ID | Requirement | Pass predicate | Evidence |
+|---|---|---|---|
+| VB-083 | Keyboard-only & focus | Every function in §11.2 operable keyboard-only with no trap at 48×16–120×36; focus order reading order; `Tab`/`Shift-Tab`/`F6`/modal trap/restore per §4.5; focus-visible cues always drawn; no bare-letter screen shortcut fires in text entry except protected globals; vim optional never strands user; horizontal detail/wrap access. | keyboard traversal fixtures + focus captures |
+| VB-084 | Screen-reader semantics | Every interactive/meaningful element has accessible name (`aria_label`), role, description/state in words; summaries for tables/charts/progress/hero/spine; live announcements for screen/job/query/error/save/modal throttled ≤0.5 Hz text/2 s progress with no per-frame spam; dialogs label+describe+focus restore; errors invalid+summary+focus first invalid; screen-reader mode linear fallback/AI reduced motion; plain `--no-state`/`--plain` output retains information without exclusive graphic/color channel. | accessible-summary manifest + fixture output |
+| VB-085 | Data viz/table accessibility | Every chart has title/units/summary or toggleable table; axes labeled; series markers/patterns/labels; missing/estimated/stale labeled; tables semantic headers, sort words, row counts, keyboard navigation, full-value detail/copy; retrieval score/trace/grounding numeric text equivalents present; color-only heatmaps/graphs fail. | chart/table fixture captures + summaries |
+| VB-086 | Forms, targets, timing | Fields have visible labels, helper text, caret, inline error, preserved data; disabled/read-only text; destructive default Cancel/no timed auto-confirm; pointer targets full row or ≥3 rows; hover supplementary only; reduced-motion no motion dependency; no flashing >3/s; time-limited UI never sole access path (toasts in history, errors sticky, deadlines shown/extendable/restartable). | forms/interaction fixtures + motion timeline |
+| VB-087 | Tier/theme/ASCII completeness | Every screen fully comprehensible in 16-color, mono, ASCII, `NO_COLOR`, `qwan-high-contrast`, reduced motion at 48×16 and 80×24; state words present when colors removed; status/selection/error/focus/chart markers survive; layout geometry stable across themes. | complete tier/theme/ASCII capture matrix |
+| VB-088 | Accessibility waivers | No MUST-level waiver exists; every SHOULD-level deviation recorded in `waivers.md` with item, reason, and follow-up owner; no waiving keyboard/mouse parity, contrast minimums, color-independence, motion-off, or 48×16 completeness. | `waivers.md` + `results.json` |
+| VB-089 | No stubs/placeholders | Static scan finds no `TODO`, `FIXME`, `XXX`, lorem, "coming soon", empty handlers/key actions, placeholder-only screens, dead buttons, stub palette entries, or hardcoded fake datasets in shipped Studio UI; widget states/docs are complete (no TODO in spec, code, fixtures). | static scan + source review |
+| VB-090 | No network AI/telemetry | Static scan/audit confirms no third-party AI SDKs/endpoints, hosted inference, telemetry/analytics, automatic model/theme/plugin download, or remote help URL in Studio UI; optional local endpoints only explicit config; feedback/query/trace/export stays local. | static scan + dependency manifest |
+| VB-091 | Authority & change control | Conflicts resolved in order §12.6; Run 4 Studio behavior conforms to `studio-design.md` and non-UI contracts to `installer-spec.md`/`cli-commands.md`; deviations recorded with section/reason; aliases only for legacy names; no second token/widget/theme vocabulary; stable public ids follow contract. | conflict/alias audit |
+| VB-092 | Import laziness & non-TUI paths | Core view models/widget specs/tokens/glyph/keymap schemas import without Textual/Rich; `--help`, `--version`, `--plain`, `doctor --plain/--json`, palette/help/commands schema generation, and fixture snapshots work without Textual or a TTY; missing Textual exits 12 with diagnosis for interactive mode. | import/CLI static checks |
+| VB-093 | Deterministic fixture reproducibility | Re-running fixture capture on same commit yields identical CellSnapshot JSON and `manifest.json` fixture hash (after documented timestamp/path injection normalization); no unordered-set/random ids/wall-clock in rendered output; fixture renderer needs no live backend/network. | rerun hash comparison |
+| VB-094 | Evidence completeness | Evidence bundle contains `manifest.json` (commit + fixture manifest hash + tool version), `results.json`, every cited capture/artifact, empty or justified `waivers.md`, and `signoff.md`; all cited paths exist; no stale commit; A49 approval present for A50. | bundle validation + signoff |
+| VB-095 | Cross-screen consistency | Same widget/state/component renders consistently (tokens, labels, spacing, glyphs) across screens except documented layout-only differences; station/spine/index health consistent everywhere; global status/key hints derived from live state; focus/selection persistence keys do not collide; screen titles/breadcrumbs match route schema. | cross-screen comparison |
+| VB-096 | No regressions to non-Studio CLI | Studio spec changes do not alter non-Studio CLI output/exit contracts (`docs/spec/cli-*.md`); shared design tokens bridge preserves existing CLI theme/color behavior and `--plain`/JSON outputs; installer/CLI entry points keep documented exit code table. | cross-spec checklist + CLI output fixtures |
+| VB-097 | Real-data truth in screens | Screen fixtures verify honest states: cold/no-project does not fake graph; RAG off no badge; stale index age/`stale` badge in hero/spine/Index/Query; failed ingest item code+retry; empty query filters+reset; progress percent/count real; no `N/A`/`None`/`undefined`/raw tracebacks; demo/mock labeled. | screen state captures |
+| VB-098 | Visual polish bar | No clipped/overlapping text, stray border artifacts, orphaned controls, misaligned numeric columns, truncated state words/codes, unlabeled graphs/charts, or asymmetric pane spacing at any required size/theme; primary action and current station visually lead without decoration; hierarchy comes from typography/spacing/surface per §1. | visual review of all captures |
+| VB-099 | Retrieval-first narrative | Home/Query/Help/Onboarding tell one coherent local retrieval story: onboarding sets retrieval defaults, Home hero leads with network truth + next actions, Query explains candidate→score→grounding→trace, empty/error states guide back to ingest/index, Doctor/Settings/Plugins cover retrieval dependencies/permissions. | narrative review + captures |
+| VB-100 | Gate record complete | `signoff.md` records gate name (A49/A50), commit SHA, fixture manifest hash, execution date, environment/method, pass/fail/waived counts, each FAIL ID with blocking rationale, each waiver ID + owner, accessibility sign-off, retrieval sign-off, and final decision (`PASS` only if zero unresolved FAIL). | `signoff.md` |
+
+### 13.4 Gate decision rules
+
+1. A49/A50 produce `results.json` with one row per VB-001…VB-100:
+   `{"id":"VB-001","status":"PASS|FAIL|WAIVED|N/A","evidence":["..."],"note":"..."}`.
+   `N/A` is allowed only for a check with no applicable artifact and must cite
+   why; MUST-level checks in §13 are otherwise PASS/FAIL. `WAIVED` is allowed
+   only for SHOULD sub-clauses and must appear in `waivers.md` with owner and
+   follow-up.
+2. Any FAIL on a MUST item blocks the gate. Any missing evidence path blocks
+   the gate. Any stale manifest commit blocks the gate.
+3. A50 PASS requires: A49 PASS recorded for the same commit/fixture manifest
+   hash, zero open FAIL, zero MUST-level waivers, complete evidence bundle,
+   and both accessibility and retrieval sign-offs.
+4. Gate re-runs after fixes use a new `<run>` evidence directory and preserve
+   the prior run; no artifacts are overwritten in place.
+5. Waivers expire; a waived SHOULD item must have an owner and target
+   milestone in `waivers.md` and is re-checked at the next gate run.
+
+### 13.5 Sign-off template (`signoff.md`)
+
+```markdown
+# Studio Visual Bar Sign-off
+
+- Gate: A49 Visual QA | A50 Integration/Ship
+- Commit: <full git sha>
+- Fixture manifest hash: <sha256>
+- Run directory: docs/swarm/evidence/<gate>-<run>/
+- Date (UTC): <ISO-8601>
+- Executor / reviewer: <agent / role>
+- Method: static inspection + deterministic fixture renderer (no network/TUI backend)
+- Tool/fixture version: <version>
+
+## Summary
+- Checks: 100 total · <n> PASS · <n> FAIL · <n> WAIVED · <n> N/A
+- Blocking failures: <VB-ids or none>
+- Waivers: <VB-ids with owner or none>
+
+## Required sign-offs
+- Accessibility (§11): PASS / FAIL  — evidence: contrast-report.json, keyboard/a11y fixtures
+- Retrieval hero (§9): PASS / FAIL  — evidence: retrieval fixtures at all required sizes
+- Layout/responsive (§4): PASS / FAIL
+- Motion (§6): PASS / FAIL
+- Themes/contrast (§7, §11.1): PASS / FAIL
+- Widget inventory/states (§5): PASS / FAIL
+- Commands/installer/onboarding (§10): PASS / FAIL
+- Evidence completeness (§13.1): PASS / FAIL
+
+## Decision
+- A49: PASS | BLOCK
+- A50: PASS | BLOCK
+- Conditions: <none or exact follow-ups>
+```
+
+A gate without this record, or with a PASS containing any unresolved FAIL or
+missing evidence, is invalid and blocks Run 4 delivery.
+
+
 
 
 
