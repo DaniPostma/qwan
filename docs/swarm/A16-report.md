@@ -1,67 +1,159 @@
-# A16 Report — Run 3: DISTILLATION TO TINY ACTIVE MODEL
+# A16 Report — Run 4: Studio Modal / Overlay System
 
 ## Scope
 
 Owned paths only:
 
-- `src/train/distill/` (12 files: 6 headers + 6 translation units)
+- `cli/src/studio/shell/modals/` (15 Python modules + `README.md`)
 - `docs/swarm/A16-report.md`
+- Claim entry in `docs/swarm/claims.md`
 
-The Run 2 `qwan compile` report previously at this path is superseded by this
-Run 3 deliverable. No build, compile, run, test, check, lint, or git command
-was executed; verification was manual source review only. No third-party AI,
-network, or external model dependencies were added; all math uses C++17
-standard library plus the existing `src/train/checksum.hpp` and
-`src/train/types.hpp` primitives.
+The Run 3 report previously at this path is superseded. The Run 3
+`cli/src/studio/shell/modals.py` file was not modified; the new package
+directory shadows it and re-exports the same public API so existing Run 3
+callers (`studio/shell/__init__.py`, `components.py`, `screens.py`, `cli.py`)
+continue to import and call legacy modal symbols unchanged.
+
+No compile, build, run, test, check, or lint command was executed in this
+pass. Verification was inspection-only: source review, import/symbol
+cross-checks, legacy call-site comparison, and render-path review.
 
 ## Shipped files
 
 | File | Responsibility |
 | --- | --- |
-| `types.hpp` / `types.cpp` | Distillation config, layer mapping entries, feature/attention maps, student hooks/gradients, `TraceRecord`, step stats/summary, deterministic `BudgetTracker` with saturating accounting, FLOP estimator, config validation, JSON number/string helpers. |
-| `kd.hpp` / `kd.cpp` | Numerically stable temperature softmax; temperature-scaled KD `T^2 * KL(p_t || p_s)` with gradient `T * (p_s - p_t)`; hard-label CE; combined weighted KD + CE objective; valid-row masking and overwrite/accumulate gradient modes. |
-| `hints.hpp` / `hints.cpp` | Layer-name normalization and numeric index extraction, exact/suffix layer-map lookup, hint warmup/decay schedule, deterministic `FeatureProjector` for mismatched feature widths, feature MSE/cosine hints, attention probability-MSE and attention KL hints with softmax backprop. |
-| `sampling.hpp` / `sampling.cpp` | Seeded `SplitMix64` deterministic permutation, sparse partial Fisher-Yates selection, stable top-k, hash Bernoulli gate for trace thinning, trace record byte estimator. |
-| `sparse_moe.hpp` / `sparse_moe.cpp` | Sparse teacher support builder (top-k / probability threshold), restricted renormalized sparse KD with sparse-gradient writes, magnitude pruning masks, sparse parameter KD, token-choice top-k MoE routing with capacity and deterministic overflow, Switch-style load-balance loss + optional router z-loss with gradients, expert-routed KD against a dense teacher. |
-| `teacher_cache.hpp` / `teacher_cache.cpp` | Portable `QWTD` v1 trace/teacher cache format (deterministic metadata ordering, CRC32C, streaming reader/writer, file IO), A21 `TraceCacheAdapter` interface + `PortableTraceCacheV1`, qbin v3 trace section 104/105/106 pack/unpack mapping. |
-| `tradeoff.hpp` / `tradeoff.cpp` | Model profiles, heuristic quality estimate, storage/active-byte sizing with quantization/sparsity, Pareto frontier, best-efficiency/best-quality/recommendation selection, JSON and text reports. |
-| `pipeline.hpp` / `pipeline.cpp` | `DistillArtifact` validation and deterministic `QDIS` v1 payload serialization; default qbin v2 emitter (header/directory/footer CRCs, optional section 256 payload) and reader; `QbinDistillHook`, callback hook, and `DistillToQbinPipeline` with file emission. |
-| `distill.hpp` / `distill.cpp` | `Distiller` orchestrator: trace validation, budget pre-check/commit, forward, KD/sparse-KD/hard CE assembly, layer-mapped attention/feature hints with scheduling and projection, one backward call per record, histories/summary, explicit-index deterministic iteration, artifact builder, cache fingerprint. |
+| `models.py` | Legacy-compatible `ModalButton`, `ModalSpec`, `ModalState`, `ModalOutcome` with appended optional fields; `ModalKind`, `OverlayLayer` (z-order + focus-trap flag), `BackdropMode`, `DialogStatus`; spec factories `confirm_spec`, `input_spec`, `help_spec`, `notifications_spec`, `onboarding_spec`, `error_spec`. |
+| `focus.py` | `FocusTarget`, `FocusSnapshot`, `FocusRestore` (deterministic original → fallback chain → `main`), `FocusRestoreResult`, `FocusTrap` (Tab/Shift-Tab cycling, disabled-target skipping, normalization), `FocusMemory`, `modal_targets`. |
+| `escape.py` | `EscapeContext`, `EscapeAction`, `EscapeDecision`, `EscapeRouter`; Esc, Ctrl-C interrupt, back, and backdrop-click semantics covering dismissibility, busy blocking/opt-in cancellation, pending writes, and destructive confirmations. |
+| `input.py` | Normalized `KeyEvent`/`MouseEvent`/`KeyResult`/`MouseResult`, `MouseButton`, `HitKind`/`HitResult`, `normalize_key`, `normalize_button`, `key_event`, `mouse_event`, `geometry_hit`, `sheet_hit`, `filter_items`. |
+| `backdrop.py` | `RenderTier` (`truecolor`, `ansi256`, `ansi16`, `mono`, `plain`), `BackdropSpec`, `BackdropTreatment`, `resolve_backdrop`, `scrim_cells`/`scrim_spans`, `apply_backdrop_rows`; truecolor/256 scrim vs 16-color/mono/plain border-emphasis fallback and optional blank mask. |
+| `layout.py` | `OverlayRect` clipping/inset helpers, `cell_width`, word-wrap line counting, `ModalGeometry`, `modal_rect`, `modal_layout`, `modal_body_geometry`, `sheet_rect`, `point_in`; integer-cell deterministic geometry for modals, footers, buttons, inputs, sheets, and drawers. |
+| `stack.py` | `ModalFrame`, `ModalStack`, `make_frame`, `targets_for_spec`, `backdrop_for_spec`; LIFO nested frames carrying live state, focus trap, backdrop request, saved focus, and controller. |
+| `manager.py` | `ModalManager`: legacy queue API (`open`, `next_queued`, `replace`, `close`, `cancel`, `activate`, `submit_input`, input editing, focus movement, scrolling) plus nested stack, controller attach/refresh, busy/error/help/filter state, keyboard/mouse routing, backdrop treatment, accessible summary. |
+| `confirm.py` | `ConfirmDialog`: destructive-safe cancel focus, consequence/reversibility wording, typed confirmation, busy/error/retry/cancel/complete state machine, keyboard activation, controller hooks. |
+| `prompt.py` | `PromptDialog` + `PromptModel`: single-field editing, validation before submit, inline help, draft-preserving failed submissions, busy/complete states, outcome recording. |
+| `wizard.py` | `WizardField`, `WizardStep`, `WizardSpec`, `WizardState`, `WizardController`, `wizard_spec`, `onboarding_wizard`: validation, Next/Back/Skip/Cancel/Finish, step rail, per-field cursors/errors, busy/error states, keyboard/mouse navigation, manager-built modal specs. |
+| `sheet.py` | `SheetSide`, `DrawerSide`, `SheetMode`, `SheetSpec`, `SheetState`, `SheetController`, `normalize_side`, `normalize_mode`, `sheet_close_rect`/`close_rect`: overlay/docked sheets and drawers, resize clamping, scrolling, close/backdrop behavior, focus save/restore, keyboard/mouse support. |
+| `overlay.py` | `OverlayEntry`, `OverlayManager`: z-ordered layer stack, one input owner, modal/sheet/custom layers, sheet open/close/toggle, confirm/prompt/wizard helpers, background blocking, backdrop queries, focus owner/order, dispatch, snapshots. |
+| `render.py` | Deterministic plain-cell renderer: `Cell`/`CellBuffer`, `RenderResult`, `Glyphs` (Unicode + ASCII), `Ansi16Style`/`ANSI16_PALETTE` (SGR 30–37/90–97 and 40–47/100–107 only), `resolve_ascii`, `render_modal`, `render_wizard`, `render_sheet`, `render_overlay`, `strip_ansi`. |
+| `__init__.py` | Package exports: legacy modal names plus Run 4 models, focus/escape/input/layout/backdrop/manager/confirm/prompt/wizard/sheet/overlay/render APIs. |
+| `README.md` | Architecture, integration wiring, state/accessibility contracts, fallback tiers, and verification note. |
 
-## Public contracts
+## Delivered behavior
 
-- Validate config: `validate_distillation_config`, `validate_budget_config`, `validate_trace_record`, `validate_moe_config`, `validate_tradeoff_input`.
-- Core loss APIs: `softmax_row`, `kd_row_grad`, `kd_loss_grad`, `hard_ce_loss_grad`, `objective_loss_grad`.
-- Hint APIs: `normalize_layer_name`, `parse_layer_index`, `find_layer_map`, `hint_weight_at_step`, `FeatureProjector::create/project`, `feature_mse_loss_grad`, `feature_cosine_loss_grad`, `attention_mse_loss_grad`, `attention_kl_loss_grad`.
-- Sparse/MoE APIs: `build_sparse_support`, `sparse_kd_loss_grad`, `build_magnitude_mask`, `apply_sparsity_mask`, `sparse_parameter_kd_grad`, `route_tokens`, `moe_load_balance_loss_grad`, `moe_distill_loss_grad`.
-- Trace cache: `serialize_trace_cache`, `deserialize_trace_cache`, `save/load_trace_cache_file`, `TraceCacheWriter`, `TraceCacheReader`, `TraceCacheAdapter`, `PortableTraceCacheV1`, `pack_qbin_trace_sections`, `unpack_qbin_trace_sections`.
-- Pipeline: `DistillArtifact`, `serialize_distill_artifact`, `deserialize_distill_artifact`, `emit_distill_qbin_v2`, `read_distill_qbin_v2`, `QbinDistillHook`, `CallbackQbinDistillHook`, `DistillToQbinPipeline`.
-- Training: `Distiller::can_distill_record/distill_record/distill_records/distill_indices/summary/build_artifact`, `trace_cache_fingerprint`.
-- Analysis: `estimate_model_quality`, `analyze_quality_size_tradeoff`, `TradeoffReport::to_json/to_text`.
+### Modal stack and overlay management
 
-## Infrastructure vs research hypotheses
+- Legacy single-active-modal queueing and `ModalManager` call signatures are
+  preserved, including direct `active`, `is_open`, `kind`, focus movement,
+  input editing, validation, activation, cancel, and history outcomes.
+- Nested modals open via `push` / `open_state` / `push_state`; popping restores
+  focus to the control that opened the nested layer when it still exists, then
+  falls back deterministically through the saved chain.
+- `OverlayManager` assigns elevation layers from `OverlayLayer.z` (drawers/
+  sheets z=3, modals/confirm/prompt/wizard z=4, toasts/tooltips z=5), maintains
+  registration sequence for stable tie-breaking, routes input only to the
+  highest interactive entry, and reports `blocks_background` accurately for
+  modals, scrimmed overlays, and docked sheets.
 
-**Infrastructure (exact, deterministic contracts):**
+### Focus, escape, and input
 
-- Byte formats and checksums: `QWTD` trace cache header/record layout, CRC32C coverage, deterministic sorted metadata, trailing-byte validation, bounds/overflow checks; `QDIS` artifact serialization sorted by parameter name and metadata key; qbin v2 container header/directory/footer CRCs and optional section 256 embedding; qbin v3 trace config/event record layout with per-event CRC.
-- Math: stable softmax, KL/CE objectives and gradients, MSE/cosine feature gradients, attention MSE/KL gradients through row softmax, sparse support restriction and renormalization, top-k routing/capacity determinism, load-balance and z-loss gradients, saturating budget accounting, SplitMix64 sampling.
-- Determinism: all sampling, projection matrices, tie-breaks, metadata/parameter ordering, and serialization are seed- and input-order deterministic; no wall-clock timestamps in emitted payloads.
+- Focus trapping cycles enabled targets, skips disabled controls, restores
+  from saved focus/fallback chains, and preserves per-region memory.
+- Escape semantics cover normal close, destructive-cancel action, busy blocks
+  with an explanation (`allow_busy_cancel` opt-in), pending-write protection,
+  non-dismissible dialogs, backdrop-click enablement, and Ctrl-C interrupts.
+- Keyboard normalization and mouse hit-testing cover buttons, inputs, close
+  affordances, body scrolling, hover/press feedback, and non-left clicks that
+  never trigger destructive actions.
 
-**Research hypotheses (heuristic, documented as such in code/report):**
+### Confirm, prompt, wizard, and sheet/drawer patterns
 
-- `estimate_model_quality` is a transparent heuristic, not a measured result: measured-quality override first, else `100 * exp(-eval_loss)` when eval loss is supplied, else capacity saturation `100 * (1 - exp(-effective_active_params / 50M))`; then subtract quantization, sparsity (`35 * sparsity`), and MoE routing-overhead penalties. Constants are tunable hypotheses intended to be replaced by measured curves.
-- Analytical FLOP estimate (`6 * active_params * tokens + 4 * vocab * tokens + hint allowances`) is a planning estimate, not a profiler measurement.
-- Feature projection uses deterministic Gaussian matrices (not learned/per-layer orthogonal projection) as a baseline hint adapter for mismatched widths.
-- Attention hints use probability MSE by default in the distiller; attention KL is available as an explicit API.
-- MoE expert-KD uses detached gate weights; router learning comes from the load-balance/z-loss auxiliary path.
+- Confirm dialogs focus Cancel first for destructive prompts, surface
+  consequence/reversibility text, support typed confirmation, and handle
+  busy/error/retry/complete/cancel outcomes.
+- Prompt dialogs validate input before submission, retain drafts on error, and
+  expose inline help and accessible labels.
+- Wizards carry per-step fields, validation errors, cursor positions, visited/
+  skipped state, a step rail, Back/Skip/Cancel/Next/Finish semantics, and
+  prevent validation bypass while busy.
+- Sheets and drawers support all four sides, overlay vs docked modes, clamped
+  sizing and keyboard/mouse resize, scrolling, close on backdrop/Esc, and focus
+  restoration across close.
 
-## Integration notes
+### Renderer and accessibility states
 
-- CMake already globs `src/train/*.cpp` recursively, so new `.cpp` files are picked up without root build edits.
-- No `docs/spec/training-*.md` was present in this checkout, and no Run 3 A21 trace-format implementation existed in the workspace. `TraceCacheAdapter` / `PortableTraceCacheV1` and the qbin v3 section packer are the stable seam: A21 can supply its production container through the adapter, and the distiller consumes `TraceRecord` uniformly.
-- Trace records carry numeric layer IDs; `Distiller` maps them through `LayerMapping` by extracting the last numeric index from mapped names (mapping may also be left empty for identity layer IDs). If the upstream cache uses non-numeric layer identities, adapt IDs before `TraceRecord` or extend the mapping layer.
-- `DistillToQbinPipeline` defaults to a valid qbin v2 container holding a QDIS artifact in optional extension section 256 (kind Metadata, BLOB). For full model emission, install a `QbinDistillHook` or callback that maps `DistillArtifact::parameters` into the compiler backend/emitter; the artifact payload and metadata remain available for embedding as an extension section.
-- MoE students should call `moe_distill_loss_grad` from their own backward path; dense `Distiller` covers standard KD/CE/hint students. Do not feed router-loss gradients through both paths for the same router tensor.
-- `sparse_top_k` / `sparse_prob_threshold` switch the distiller to restricted sparse KD (zeroed outside support, sparse writes); `sparse_keep_ratio` helpers are available for parameter-side pruning/backward masking but are not automatically applied to arbitrary hooks.
-- Budget exhaustion stops `distill_records` / `distill_indices` cleanly (returns true with partial `processed` count); model/validation failures return false with error text. `fresh DistillArtifact` requires non-empty finite parameters; gradients are not serialized.
-- `Threshold`/tie behavior: top-k and pruning ties resolve to lower index; routing capacity overflow drops by lower router probability then higher token index; platform float behavior follows host IEEE-754.
+- Renderer produces fixed `columns x rows` cell grids with semantic tokens and
+  deterministic output for capture or terminal emission.
+- Non-colour cues are mandatory: focused content uses `▸`/`>`; focused buttons
+  render `[>Label ]`; error banners start with `Error:`; busy states say
+  `Working…`; empty lists say why they are empty; disabled controls and fields
+  explain their reason; required/optional fields are labelled; inline help is
+  rendered in words.
+- Empty, loading, error, and scroll indicators are rendered for help,
+  notifications, sheets/drawers, confirm/prompt, and wizards.
+- Plain output emits no ANSI escapes and defaults to ASCII-safe glyphs; mono
+  uses only bold/dim/reverse/underline attributes; ANSI-16 maps semantic tokens
+  to the 16-color SGR set with no literal hex colors. Backdrop resolution
+  follows tier: truecolor/256 scrim styling, 16-color/mono/plain background kept
+  visible with frame emphasis, and optional `mask_outside` blanking.
+
+## Legacy compatibility notes
+
+- All Run 3 names imported by `studio.shell.__init__`, `components.py`,
+  `screens.py`, and `cli.py` are exported from the package:
+  `ModalButton`, `ModalManager`, `ModalOutcome`, `ModalSpec`, `ModalState`,
+  `confirm_spec`, `error_spec`, `help_spec`, `input_spec`,
+  `notifications_spec`, `onboarding_spec`.
+- Appended dataclass fields preserve positional construction order for
+  `ModalButton`, `ModalSpec`, `ModalState`, and `ModalOutcome`.
+- `screens.py` legacy flows (queue open, replace, close/cancel, focus cycling,
+  input editing, scrolling, and outcome handling) use methods preserved on
+  `ModalManager`.
+- `onboarding_spec` continues to obtain `DEFAULT_ONBOARDING_STEPS` from
+  `studio.shell.models` read-only.
+- The legacy `cli/src/studio/shell/modals.py` remains untouched (empty diff).
+
+## Verification
+
+Inspection-only checks performed:
+
+- Reviewed all package modules for import/name consistency and relative import
+  cycles; package imports only standard-library modules at import time and lazy
+  local imports inside renderer helpers where needed.
+- Cross-checked package `__all__` exports against each submodule definition and
+  the legacy import list in `studio/shell/__init__.py`, `components.py`,
+  `screens.py`, and `cli.py`.
+- Cross-checked renderer field/property references against `ModalSpec`,
+  `ModalState`, `SheetSpec`/`SheetState`, `WizardController`,
+  `OverlayEntry`/`OverlayManager`, `BackdropSpec`, and layout geometry APIs.
+- Reviewed legacy `ModalManager` call sites and preserved methods/signatures.
+- Confirmed `cli/src/studio/shell/modals.py` has no diff.
+- No compile/build/run/test/check/lint commands were run.
+
+## Run 4 A16 commits
+
+| Commit | Title |
+| --- | --- |
+| `7317142` | claim Run 4 modal and overlay system paths |
+| `eba3cce` | add modal and overlay models and legacy-compatible spec factories |
+| `a3241ea` | add focus trap and deterministic focus restore semantics |
+| `7438605` | add escape interrupt and backdrop-click semantics |
+| `30a6305` | add tier-aware best-effort backdrop treatment |
+| `9b630b4` | add modal and sheet layout geometry |
+| `c6ab206` | add modal stack and keyboard/mouse input routing |
+| `9cb457d` | add modal manager with stack, trap, busy and input routing |
+| `48b2baf` | add confirmation dialog state machine with typed confirmation |
+| `494f2df` | add prompt dialog with validation and draft-preserving failures |
+| `fefad36` | refresh trap and validate controller activation in modal manager |
+| `fb64915` | add wizard shell with steps, validation, rail, and back/skip semantics |
+| `8d7cf2b` | add sheet and drawer controller with resize, scrolling, and focus restore |
+| `b9e0a1b` | harden sheet keyboard guards and focus restore resolution |
+| `4b0dd6a` | add layered overlay manager with z-order, focus ownership, and dispatch |
+| `fff1c92` | add deterministic modal, wizard, sheet, and overlay cell renderer |
+| `f40cdeb` | export modal and overlay package API with legacy compatibility |
+| `03f79ba` | preserve focus fallbacks when opening controller-owned modal state |
+| `fb6624d` | respect docked sheet backdrop when reporting background blocking |
+| `9b69b5a` | document modal and overlay architecture and integration |
+| `2ad0e36` | mark Run 4 modal and overlay system claim complete |
+
+The report commit follows the commits above.
