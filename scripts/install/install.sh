@@ -1961,10 +1961,8 @@ apply_path_configuration() {
         verbose "skipping shell rc edits (--no-modify-path)"
         return 0
     fi
-    if path_has_dir "$BIN_DIR" && { [ "$NO_COMPLETIONS" -eq 1 ] || [ "$NO_COMPLETIONS" -eq 0 ]; }; then
-        # Still update completions wiring when needed; block writes are idempotent.
-        :
-    fi
+    # Even when BIN_DIR is already on PATH, the marked block also wires shell
+    # completions and is rewritten idempotently; skip only when it is a no-op.
     collect_rc_targets
     if [ ! -s "$RC_LIST" ]; then
         verbose "no supported shell rc files detected; printing PATH instructions only"
@@ -2180,26 +2178,30 @@ stage_python_payload() {
     fi
 }
 
+install_one_completion() {
+    # install_one_completion SHELL STAGED_SRC DEST_FILE DEST_DIR
+    _ioc_shell="$1"
+    _ioc_src="$2"
+    _ioc_file="$3"
+    _ioc_cdir="$4"
+    [ -f "$_ioc_src" ] || die "staged $_ioc_shell completion missing: $_ioc_src"
+    [ -n "$_ioc_file" ] || die "internal error: empty completion destination"
+    [ -n "$_ioc_cdir" ] || die "internal error: empty completion directory"
+    atomic_install_file "$_ioc_src" "$_ioc_file" 0644
+    manifest_add "file" "$_ioc_file"
+    manifest_add "completion_dir" "$_ioc_cdir"
+    verbose "installed $_ioc_shell completion at $_ioc_file"
+}
+
 install_completions() {
     _ic_dir="$1"
     if [ "$NO_COMPLETIONS" -eq 1 ]; then
         verbose "skipping shell completions (--no-completions)"
         return 0
     fi
-    for _ic_pair in bash:"$COMP_BASH_FILE":"$COMP_BASH_DIR":qwan.bash \
-                    zsh:"$COMP_ZSH_FILE":"$COMP_ZSH_DIR":qwan.zsh \
-                    fish:"$COMP_FISH_FILE":"$COMP_FISH_DIR":qwan.fish; do
-        _ic_shell="${_ic_pair%%:*}"
-        _ic_rest="${_ic_pair#*:}"
-        _ic_file="${_ic_rest%%:*}"
-        _ic_rest="${_ic_rest#*:}"
-        _ic_cdir="${_ic_rest%%:*}"
-        _ic_src="$_ic_dir/${_ic_rest##*:}"
-        [ -f "$_ic_src" ] || die "staged completion missing: $_ic_src"
-        atomic_install_file "$_ic_src" "$_ic_file" 0644
-        manifest_add "file" "$_ic_file"
-        manifest_add "completion_dir" "$_ic_cdir"
-    done
+    install_one_completion "bash" "$_ic_dir/qwan.bash" "$COMP_BASH_FILE" "$COMP_BASH_DIR"
+    install_one_completion "zsh" "$_ic_dir/qwan.zsh" "$COMP_ZSH_FILE" "$COMP_ZSH_DIR"
+    install_one_completion "fish" "$_ic_dir/qwan.fish" "$COMP_FISH_FILE" "$COMP_FISH_DIR"
 }
 
 install_archive_payload() {
@@ -2249,8 +2251,6 @@ install_archive_payload() {
         atomic_install_tree "$ARCHIVE_ROOT/libexec" "$DATA_DIR/libexec"
         manifest_add "tree" "$DATA_DIR/libexec"
     fi
-
-    ensure_dir "$LIBEXEC_DIR"
 
     if [ "$HAS_QWAN_EXE" -eq 1 ]; then
         stage "Installing prebuilt CLI runtime"
