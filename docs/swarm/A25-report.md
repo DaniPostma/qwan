@@ -1,155 +1,162 @@
-# Run 2 A25 — `qwan serve` HTTP API server
+# A25 — Run 3 qbin v3 adapters, fast weights, trace, checkpoints and integrity
 
-## Scope and constraints
+## Scope and rules
 
-All implementation lives under `cli/src/commands/serve/`; this report is the only
-file written outside that package. The package is Python 3.10+, standard-library
-HTTP/runtime code, with optional Textual + Rich for the live request-log TUI and
-Rich snapshot fallback. It performs no network-hosted inference and no build,
-test, lint, or git commands were run during delivery (per swarm rules).
+Run 3 A25 adds C++17, standard-library-only codecs and helpers under
+`src/qbin/adapters/` and `src/qbin/checkpoints/`, following the normative
+`docs/spec/qbin-v3.md` (expanded v3 layout). No code outside those trees and
+this report was changed. No compile/build, test, lint, or git command was run;
+verification is static review only.
 
-## Files shipped
+## Files delivered
 
-| File | Responsibility |
-| --- | --- |
-| `cli/src/commands/serve/__init__.py` | Public package exports and `__version__ = "2.0.0"`. |
-| `cli/src/commands/serve/config.py` | `ServeConfig`, `CORSConfig`, `RateLimitConfig`, `ConfigError`; JSON/TOML file, `QWAN_SERVE_*` env, and CLI layering; aliases (`model`/`bank`, `auth_token`/`token`/`api_token`); secret redaction. |
-| `cli/src/commands/serve/metrics.py` | Thread-safe counters/gauges/histogram and Prometheus 0.0.4 text exposition (`Metrics`). |
-| `cli/src/commands/serve/logstore.py` | Bounded thread-safe request log ring buffer (`RequestLogStore`, `RequestLogEntry`), filtering/snapshots, plain and JSONL formatting, atomic JSONL export. |
-| `cli/src/commands/serve/rate_limit.py` | Per-client token-bucket rate limiter (`RateLimiter`, `RateLimitDecision`) with `X-RateLimit-*` and `Retry-After` headers. |
-| `cli/src/commands/serve/tokenizer.py` | Deterministic v2 byte/special tokenizer fallback (`ByteTokenizer`) with 12 specials, byte tokens 12..267, normalization, special parsing, BOS/EOS, truncation, encode/decode. |
-| `cli/src/commands/serve/adapters.py` | `BaseRuntimeAdapter`, `LocalRuntimeAdapter`, `CommandRuntimeAdapter`, module adapter wrapper/factory; `.qbin` v2 structural inspection (magic, header, footer, CRC32C, directory/sections). |
-| `cli/src/commands/serve/openapi.py` | OpenAPI 3.0.3 document builder, JSON renderer, and atomic exporter covering every route and schema. |
-| `cli/src/commands/serve/output.py` | `OutputWriter` for plain-text or JSON-lines events/requests on stdout and optional JSONL file. |
-| `cli/src/commands/serve/app.py` | HTTP-agnostic `ServeApplication`: routing, auth, CORS, rate limiting, request validation, adapter normalization, metrics, log-store recording, graceful idle helper. |
-| `cli/src/commands/serve/server.py` | `ServeRequestHandler`, `ServeHTTPServer` (bounded `ThreadPoolExecutor`), `ServeController`, signal handling and graceful shutdown, `run_serve`. |
-| `cli/src/commands/serve/tui.py` | Optional Textual live request-log app (`ServeLogApp`), Rich table snapshot helper, and lazy fallback when Textual is absent. |
-| `cli/src/commands/serve/cli.py` | `argparse` command (`qwan serve`), config resolution, OpenAPI export (`--openapi PATH` / `-`), `main()`/`run()` entry points. |
-| `docs/swarm/A25-report.md` | This report. |
+### Shared wire/dtype layer
 
-## Routes and contracts
+- `src/qbin/adapters/wire.hpp`
+  - Section IDs and kinds, little-endian load/store including `f64`, checked
+    arithmetic (`checked_add`, `checked_mul`, `align_up`), `ByteView`,
+    `ByteWriter`, `ByteReader`, reserved-zero helpers.
+  - Dtype code helpers and packed byte sizing (section 11.3).
+  - CRC32C (Castagnoli `0x82F63B78`) and CRC32 (IEEE `0xEDB88320`), reflected,
+    init/final XOR `0xFFFFFFFF`.
+  - `EncodedSection`, `RawSection`, section conversion/find helpers.
+- `src/qbin/adapters/payload.hpp`, `payload.cpp`
+  - f16/bf16 conversion, `finite_f32/f32`.
+  - Shape/quant layout calculation and scale/zero-point validation per sections
+    11.3–11.4, integer dtype ranges, packed dtype sizing.
+- `src/qbin/adapters/integrity.hpp`, `integrity.cpp`
+  - Section 21 manifest (`QIMH` 48-byte header + 96-byte sorted entries),
+    SHA-256, full-section/subrange conflict rejection, offset/size/alignment/CRC
+    validation.
+  - Section 21 signatures (`QSIG` 64-byte header, keys, signatures, blobs),
+    key/signature encoding validation (ed25519, P-256, RSA SPKI DER >= 2048-bit,
+    custom), binding digest, signature target messages, trust policy and real
+    verifier dispatch. Verification never returns `kVerified` unless a concrete
+    verifier accepted the signature against trusted keys; no crypto is
+    fabricated.
 
-All routes return JSON by default, with `text/plain` for `GET /health`,
-`/v1/models`, `/v1/info` when requested via `Accept: text/plain` or
-`?format=plain`. Errors use `{"error": {"code", "message", "type", "request_id",
-"details"?}}` (or a plain error line). Every response carries `X-Request-Id`.
-Content-Length bodies are required; transfer-encoded bodies are rejected with
-`400`. Request bodies are bounded by `max_body_bytes`; query/text lengths by
-`max_input_chars`.
+### Adapters (sections 136–138)
 
-- `GET /health` — status (`ok`/`degraded`), version, uptime, adapter, workers,
-  model availability summary, request gauges.
-- `GET /v1/models` — OpenAI-style model list wrapping the adapter model info.
-- `GET /v1/info` — secret-free runtime config, capabilities, routes, auth/CORS
-  /rate-limit summary, metrics snapshot, request-log stats.
-- `GET /metrics` — Prometheus text exposition (`qwan_up`, request counters/
-  histogram, generation/compile/tokenize counters, rate-limit/auth/adapter
-  error counters).
-- `GET /openapi.json` — live OpenAPI 3.0.3 document (token never included;
-  auth requirement advertised via `x-qwan-auth-required`).
-- `POST /v1/generate` — accepts `query`/`prompt`/`input` or `messages`,
-  optional `model`, `max_tokens` (1..8192), `options`. Adapter result must be
-  exactly `proof` (status `certified`) or `abstention` (status `abstained`,
-  structured `reason`/`code`/`message`); free-form unproved answers are rejected.
-- `POST /v1/compile` — accepts `source`/`qms`, optional `filename`, `options`,
-  or local `path` only when `allow_local_paths` is enabled. Returns compile
-  status, artifact (may be null), diagnostics, warnings, source digest/length.
-- `POST /v1/tokenize` — accepts `text`/`input`, `mode` (`unigram`, `bpe`,
-  `bytes`, `raw`), `parse_special`, `add_bos`, `add_eos`, `raw_bytes`,
-  `max_tokens`; returns `token_ids`/`ids`, `tokens`, `pieces`, `count`, mode
-  and fallback metadata.
-- `OPTIONS *` — unauthenticated CORS preflight returning `204` with CORS headers
-  when origin is allowed.
+- `src/qbin/adapters/adapter_format.hpp`, `adapter_format.cpp`
+  - `AdapterConfigRec` (64 B, magic `QADC`), `AdapterDesc` (128 B, dense
+    `adapter_id`, kind 13), embedded `AdapterTargetRec` (96 B) tables in section
+    138 sorted by `tensor_id`.
+  - Builder packs aligned A/B/scales/zp regions with CRC validation; decoder
+    validates bounds, overlaps, zero padding, CRCs, quant metadata/payloads,
+    target geometry when a tensor resolver is supplied.
+  - Active custom adapters are rejected with `unsupported_feature`.
 
-Policy order for non-OPTIONS requests: rate limit → token auth → dispatch.
-Auth accepts `Authorization: Bearer <token>` or `X-API-Key: <token>` using
-constant-time comparison. CORS supports exact origins, wildcard origin patterns,
-credential restrictions, configured methods/headers, and can be disabled.
-Malformed paths/trailing slashes are canonicalized for route matching; unknown
-routes return `404`; wrong methods return `405` with `Allow`.
+### Fast weights (sections 144–146)
 
-## Configuration and CLI
+- `src/qbin/adapters/fast_weight_format.hpp`, `fast_weight_format.cpp`
+  - `FastWeightConfigRec` (64 B, magic `QFWC`), `FastWeightRec` (160 B), section
+    146 optional only when `entry_count == 0`.
+  - Sorted unique `(tensor_id, step_id)` validation, region alignment,
+    non-overlap, zero-padding, CRCs, per-expert metadata, optional tensor/MoE
+    resolver validation.
+  - Runtime A10 enums are intentionally not wire fields; bridge mapping is
+    documented in the header/report.
 
-Layering (lowest to highest): defaults → `--config PATH` (JSON, or TOML on
-Python 3.11+) → `QWAN_SERVE_*` environment → explicit CLI flags.
+### Trace (sections 104–106)
 
-Key CLI flags: `--host`, `--port` (0 chooses a free port), `--model`/`--bank`,
-`--model-name`, `--workers`, `--cors-origin` (repeatable), `--no-cors`,
-`--cors-methods`, `--cors-headers`, `--token`/`--api-token`, `--no-auth`,
-`--rate-limit`, `--rate-window`, `--rate-burst`, `--no-rate-limit`, `--adapter`,
-`--adapter-command`, `--compile-command`, `--adapter-timeout`,
-`--max-body-bytes`, `--max-input-chars`, `--shutdown-timeout`,
-`--log-store-size`, `--log-format`, `--json`, `--plain`, `--log-file`,
-`--tui`/`--no-tui`, `--allow-local-paths`, `--openapi`/`--export-openapi`
-(`-` prints to stdout), `--version`.
+- `src/qbin/adapters/trace_format.hpp`, `trace_format.cpp`
+  - `TraceConfigRec` (`QTRC` 64 B), `TraceEventRec` 64 B, 64-byte aligned
+    non-overlapping event slices with per-slice CRC.
+  - `TraceRecorder`, `TraceSink`, `CallbackTraceSink`, and generic
+    `record_cache_event` hook bridge usable by A21/A16.
+  - Validates sequence/timestamp ordering, slice bounds/CRC, tensor capture mode
+    and optional tensor existence.
 
-Environment variables mirror the config: `QWAN_SERVE_HOST`, `_PORT`, `_MODEL`,
-`_BANK`, `_MODEL_NAME`, `_WORKERS`, `_CORS_ORIGINS`, `_TOKEN`/`_AUTH_TOKEN`,
-`_RATE_LIMIT`, `_RATE_WINDOW`, `_RATE_BURST`, `_RATE_LIMIT_ENABLED`,
-`_ADAPTER`, `_ADAPTER_COMMAND`, `_COMPILE_COMMAND`, `_MAX_BODY_BYTES`,
-`_MAX_INPUT_CHARS`, `_LOG_FORMAT`, `_LOG_FILE`, `_TUI`, `_ALLOW_LOCAL_PATHS`.
-Validation rejects conflicting aliases, invalid bounds, wildcard CORS with
-credentials, and unknown config keys.
+### Instant-training checkpoints (sections 120–127)
 
-## Runtime adapters
+- `src/qbin/checkpoints/checkpoint_format.hpp`, `checkpoint_format.cpp`
+  - Record codecs/validators:
+    - `TrainStateRec` 128 B magic `QTRN` (section 120);
+    - `CheckpointTensorRec` 64 B (section 121);
+    - `OptimizerStateRec` 112 B (section 123);
+    - `DeltaRec` 64 B (section 124);
+    - `RollbackRec` 64 B (section 126);
+    - `TrainHistoryRec` 32 B (section 127).
+  - `build_checkpoint_sections`: packs sections 122/125 regions at 64-byte
+    alignment, fills state counts/sizes/CRCs/flags/RNG offset, sorts directories
+    into canonical order, validates cross-references.
+  - `decode_checkpoint_sections`: validates presence flags against section
+    presence, record counts/sizes, directory CRC, ordering/uniqueness, region
+    bounds/alignment/overlap/zero padding/CRC, quant layout when resolver is
+    supplied, delta chains per tensor, rollback DAG/parent/slice/rollbackable
+    deltas/checkpoint refs, history ordering/tokens, optional `model_hash`.
+  - Presence rules: bit0 ↔ 123, bit1 ↔ 121+122, bit2 ↔ 124+125, bit3 ↔ 126;
+    `rng_state_offset` occupies the tail of section 122 with at least 16 bytes.
+  - Quantized checkpoint payload supports scales plus optional appended affine
+    zero points in the single scales region, validated against section 11.4.
+  - Optimizer payload offsets are forbidden to be zero when present (0 is the
+    absence sentinel); builder preserves this by offsetting the first optimizer
+    region.
+- `src/qbin/checkpoints/instant_train.hpp`, `instant_train.cpp`
+  - Dense tensor element read/write for all v3 dtypes including packed
+    2/3/4-bit types and f8 e4m3/e5m2; validates storage sizes and packed unused
+    tail bits.
+  - `apply_delta_in_place` / `apply_delta_inverse_in_place` for `replace`,
+    `value_replace`, `add`, `scale`, `lora_patch` (explicit `LoraPatchInfo`,
+    A row-major `rank × in_dim` then B row-major `out_dim × rank`),
+    `optimizer_reset`, sparse dense-payload handling and explicit rejection of
+    sparse-template-only changes without a sparse table.
+  - `create_delta_from_difference` for dense replace/add/scale deltas.
+  - Rollback snapshot/capture/restore and `apply_rollback_segment` with
+    checkpoint restore path or reverse inverse-delta path and explicit providers
+    for original target bytes/original optimizer buffers/lora metadata.
+  - `update_train_state_progress` and `append_train_history` enforce monotonic
+    progress and history constraints.
 
-- `LocalRuntimeAdapter` (default, `--adapter local`): inspects a configured
-  `.qbin` v2 artifact locally, tokenizes with `ByteTokenizer`, and returns:
-  - generate: formal structured abstention (`runtime_unavailable`, or
-    `no_model_configured`/`model_unavailable` when applicable); never fabricates
-    an answer or proof.
-  - compile: explicit `status: "stub"`, `stub: true`, `compiled: false`,
-    `artifact.produced: false` after source-shape prechecks, SHA-256 digest,
-    and diagnostics. It does not claim to have run the native compiler.
-  - tokenize: deterministic local byte/special tokenizer with fallback metadata.
-- `CommandRuntimeAdapter` (`--adapter-command`, `--compile-command`,
-  `--adapter command:<cmd>`): executes a local command directly (no shell),
-  substitutes `{operation}`/`{model}` or appends operation, sends one JSON
-  request on stdin, reads JSON from stdout (allows a final JSON line after
-  diagnostics), enforces timeout, and maps failures to structured 502/503/504
-  adapter errors.
-- Module adapter (`--adapter module:factory`): imports a local Python factory
-  accepting `(config)` or no args (or a `create_adapter`/`Adapter` symbol),
-  normalizes object methods through `_ExternalAdapterWrapper`, and falls back
-  to local compile/tokenize when omitted.
-- Existing adapters are still normalized by the application layer, so any
-  adapter returning malformed responses produces a `502 adapter_invalid_response`
-  rather than leaking invalid output.
+## Infrastructure vs hypothesis
 
-## Server lifecycle, logging, and TUI
+Infrastructure (implemented and statically specified):
 
-`ServeHTTPServer` uses `ThreadingHTTPServer` with a bounded worker executor
-(`workers`), rejects new requests once stopping, and closes connections safely.
-`ServeController` runs `serve_forever` in a background thread and `stop()`
-sets the stop flag, shuts down the loop, waits up to `shutdown_timeout` for
-in-flight requests to drain, closes the server/executor, and closes the
-application (adapter + output). `run_serve` installs `SIGINT`/`SIGTERM` handlers
-on the main thread, restores previous handlers on exit, and emits startup,
-stopping, and stopped events.
+- Byte-exact record serialization/parsing and validation for sections 104–106,
+  120–127, 136–138, and manifest/signature headers per `qbin-v3.md`.
+- Checked arithmetic, alignment, CRC32C/CRC32, SHA-256, canonical ordering,
+  presence-flag consistency and cross-section reference validation.
+- Explicit signing/verification interfaces with no fabricated cryptographic
+  acceptance.
+- In-memory dense delta math, rollback snapshots and state progress helpers.
 
-Console output supports `--plain` and `--json` (newline-delimited JSON objects)
-and optional `--log-file` JSONL for both events and requests. The bounded
-`RequestLogStore` records method, path, query, route, status, duration, client,
-byte counts, outcome, error, user-agent, rate-limit flag, model, and timestamp;
-it supports seq/status/outcome/search filtering, stats, plain formatting, and
-atomic JSONL export.
+Hypothesis / caller-dependent (not claimed as end-to-end verified):
 
-When `--tui` is requested, Textual is available, and stdout is a TTY,
-`ServeLogApp` runs a live filterable request table with pause, clear, refresh,
-export, and quit bindings, showing server config/stats in the header. If
-Textual is unavailable or stdout is not a TTY, the server continues in
-plain/JSON console mode. `render_log_table_rich` provides a Rich one-shot
-snapshot/report fallback. Request logging and TUI access are thread-safe.
+- Container writer/reader integration (absolute section offsets, directory CRC,
+  payload versions) is outside A25; `RawSection` does not carry
+  `payload_version`, so codecs delegate payload-version checks to the container
+  layer.
+- Optional tensor/sparse/MoE resolvers are contracts supplied by callers; when
+  omitted, shape-dependent checks are skipped as documented.
+- `lora_patch` rank/dimensions are not encoded in `DeltaRec`; callers must
+  supply `LoraPatchInfo`.
+- Rollback `state_crc32c` is structurally checked but historical TrainState
+  bytes are not available in a bundle; only explicit snapshots restore state.
+- Real signature verification depends on host-provided verifier
+  implementations/trust anchors; A25 supplies interfaces and dispatch, not a
+  compiled cryptographic backend.
 
-## Open items / notes
+## Integration notes
 
-- Native proof-producing inference is not bundled in `qwan serve`: the local
-  adapter deliberately abstains for generation until a backend is attached via
-  `--adapter-command`/`--compile-command` or a module adapter. This is the
-  intended safe contract, not a hidden stub answer.
-- The local compile adapter is intentionally an explicit deterministic stub;
-  real compilation requires attaching a local compile adapter/command.
-- No compile/build/run/test/lint/git validation was performed, per the Run 2
-  swarm instruction for this task. Type annotations and imports were reviewed
-  statically; integration with any surrounding CLI dispatcher outside
-  `cli/src/commands/serve/` remains for the integrator.
+- **A11 adapters**: A11's `src/train/adapters/adapter_format.*` uses an earlier
+  divergent custom v3 layout with extra fields/ordering. It was not modified;
+  use the normative `src/qbin/adapters/adapter_format.*` for v3 files and adapt
+  or bridge A11 runtime records at the boundary.
+- **A12/A10 fast weights**: bridge runtime optimizer/MoE enums to the wire
+  fields in `fast_weight_format.hpp`; do not serialize A10 internal enums.
+- **A16 teacher cache/trace**: `src/train/distill/teacher_cache.*` has an older
+  divergent trace layout. Use `src/qbin/adapters/trace_format.*` and the
+  `record_cache_event` bridge instead of emitting legacy trace bytes.
+- **A21 runtime trace/KV**: A21 can supply a `CallbackTraceSink` or implement
+  `TraceSink`; events capture tensor IDs only under capture modes/flag rules.
+- **A28 integration**: wire `build_checkpoint_sections` /
+  `decode_checkpoint_sections` into container assembly and use
+  `instant_train` helpers for delta apply/rollback. Keep section counts, blob
+  flags and presence bits in sync with `TrainStateRec`.
+
+## Verification limitations
+
+Per task constraints, no compiler, test runner, linter, or git command was
+executed. All code is written for C++17 standard library only and reviewed
+statically; syntax/API/behavioral defects may still exist until a normal build
+and test pass is performed by the integration owner.
