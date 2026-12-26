@@ -783,5 +783,168 @@ artifact digest, and PATH/completion choices MUST converge:
   process that cannot acquire the lock fails with exit `5` (busy) rather than
   corrupting state.
 
+---
+
+## 8. Transactions, upgrade path, and rollback
+
+### 8.1 Locking and concurrency
+
+- All mutating operations on a prefix acquire an exclusive lock at
+  `$LIB_DIR/.lock/` using atomic `mkdir` plus an owner file containing PID,
+  transaction id, UTC start time, and command kind. `flock` MAY be used in
+  addition but not instead of a portable lock.
+- Lock acquisition retries briefly (for example up to 2 seconds) and then
+  fails with exit `5` naming the owner PID and lock path. A lock whose owner
+  PID no longer exists and whose age exceeds a conservative stale threshold
+  MAY be broken only if the transaction journal shows no active state; if
+  uncertain, fail safely and tell the user how to inspect it.
+- `doctor` is read-only and does not require the lock. `update --check`,
+  `--dry-run`, and `qwan-studio --version/--help` do not acquire the
+  mutation lock.
+- The lock is released on normal exit and via trap on error/signal. Locks
+  never reside in `/tmp` for a prefix; two different prefixes have
+  independent locks.
+
+### 8.2 Transaction journal and staging
+
+- Every mutation runs inside a transaction id (`UTC timestamp + random hex`
+  or ULID-like sortable id) recorded in
+  `$LIB_DIR/staging/<txid>/journal.json` before the first write outside
+  temporary staging.
+- Staging MUST be on the same filesystem as the versions directory so
+  directory renames are atomic. If `$LIB_DIR/staging` cannot be created or is
+  on a different device, fail with exit `6`/`1` before touching active
+  paths.
+- Journal phases: `prepared` → `staged` → `verified` → `activating` →
+  `committed` (or `rolling_back` → `rolled_back`). Each phase records the
+  backup paths and target paths in deterministic order.
+- Before replacing any existing file, symlink, `current` pointer, launcher,
+  manifest, state, or rc file, copy/record it in
+  `$LIB_DIR/backups/<txid>/` with its mode and symlink target (do not follow
+  symlinks when copying). New paths are recorded as absent.
+- Activation steps are ordered from least to most critical:
+  1. place the new immutable `versions/<version>` directory;
+  2. verify staged `qwan-studio` via its staged launcher (`--version`,
+     `--help`) with stdin closed and no network;
+  3. atomically switch `current` using `ln -s` to a temporary symlink in
+     `$LIB_DIR` followed by `mv -Tf`/`rename` (fallback: create temp link and
+     `mv`, never `ln -sfn` directly over an existing target);
+  4. ensure stable `bin` launchers point to `current/bin/...` (create or
+     repair only managed paths);
+  5. update completion assets/blocks;
+  6. update rc PATH blocks;
+  7. write new `install-manifest.json` and `state.json` atomically
+     (temp file in same directory + fsync + rename), `install-manifest.json`
+     last as commit marker;
+  8. mark journal `committed`.
+- Before step 3, existing installation is untouched. If any step fails, run
+  reverse-order restore from backups, remove newly created version
+  directory and empty created dirs, and leave old `install-manifest.json` /
+  `current` intact. Return a non-zero code with the failure category.
+- If the process is killed mid-transaction, the next mutating invocation (or
+  `doctor` detection) reads the journal: phases before `activating` clean
+  staging; phases during `activating` restore backups or if already
+  `committed` finish cleanup. Recovery is idempotent and never deletes a
+  committed version. `--dry-run` and read-only commands never recover by
+  mutating; they report the pending transaction and remediation.
+- After commit, cleanup removes staging/backups for the transaction and
+  prunes old versions per retention, but only after the new manifest is
+  durable. Cleanup failures are warnings, not rollback triggers.
+
+### 8.3 Upgrade path
+
+Upgrade is the default when any installer-managed installation exists at the
+prefix:
+
+1. Read `install-manifest.json` and `state.json`; validate schema and paths.
+   If they are corrupt, fail with exit `8` and suggest `--force` or explicit
+   uninstall with backup.
+2. Compare target SemVer with current: same version + same digest is
+   idempotent no-op; newer proceeds; older requires `--allow-downgrade`.
+3. Fetch/verify/stage the new version as in Section 5.5. Old version remains
+   active throughout download and staging.
+4. Install new version directory (same version replacement requires `--force`
+   and still validates before swap).
+5. Atomically switch `current`; retain the previous version directory and
+   record it as `previous` in `state.json` for rollback. Default retention is
+   current plus at least one previous version; if multiple older versions
+   exist, prune versions older than the retained set except `previous`.
+6. Update launchers/completions/PATH only if their desired content changed;
+   apply new ownership manifest atomically.
+7. Print previous → new version and rollback hint
+   (`qwan-studio update --rollback`). Running `qwan-studio` processes are not
+   restarted; the new command takes effect for new invocations. A running
+   process continues with its already-mapped version tree, which must remain
+   until no lock/retention rule allows removal.
+
+The update command (`qwan-studio update`) MUST use the same lock, artifact
+verification, staged payload layout, atomic `current` switch, state, and
+rollback semantics as the shell installer. It MUST NOT maintain a second
+incompatible install root or silently replace a shell-installer-managed
+installation with a different layout. `--check` is read-only, reports
+current/available/downgrade/up-to-date, and exits `0` when comparison succeeds
+even if an update is available. `--offline` uses only verified cached
+artifacts/signed manifests and fails `10` on cache miss.
+
+#### Legacy v1 installer migration
+
+A legacy v1 install is detected by a valid
+`$DATA_DIR/install-manifest` (tab-separated `# qwan-install-manifest v1`)
+and/or `$BIN_DIR/qwan` pointing to installed files without the v2
+`$LIB_DIR` layout. Upgrade MUST:
+
+- Back up the legacy manifest, rc files, and replaced launchers before
+  changes; never assume the v1 manifest's paths are safe without checking
+  containment under the current/legacy bin/data/config roots.
+- Install the v2 versioned payload and `qwan-studio` command; verify staged
+  commands before switching.
+- Remove only legacy installer-managed `qwan`, optional `qwan-compile`/
+  `qwan-run` launchers and payload directories that are recorded in the
+  v1 manifest, are not part of the new installation, and are not user data.
+  Preserve config, models, and unrelated files in the legacy data dir.
+- Migrate the rc PATH block markers in place (same `qwan initialize`
+  markers) without duplicating them; keep completion blocks managed.
+- Write v2 manifest/state recording migration source and legacy paths
+  cleaned. On failure before commit, restore legacy launchers/rc/manifest so
+  the old installation still works. A downgrade/compat path back to v1 is not
+  promised after a successful v2 migration; rollback is to the previous v2
+  version plus reinstall of v1 artifact if needed.
+
+### 8.4 Rollback semantics
+
+- `qwan-studio update --rollback` and `install.sh --rollback` activate the
+  version recorded as `previous` in state. The target version directory MUST
+  still exist and pass payload manifest digest verification before
+  activation; rollback never downloads and never compiles.
+- Activation uses the same locked transaction and atomic `current` swap. On
+  success, current and previous are swapped (so rolling back twice returns
+  to the newer version if both remain). Exit `4` if no previous version
+  exists; exit `8` if its files are corrupt; exit `5` if busy.
+- Rollback restores the previous launchers via the stable `current` symlink;
+  if rc/completion blocks differ between versions, regenerate them from the
+  active version's shipped assets (recorded in manifest). User rc content
+  outside managed blocks is never changed.
+- A failed upgrade before commit is automatically rolled back; no user
+  action is required beyond reading the error. A crash requiring journal
+  recovery is resolved on the next mutating command; `--rollback` can also
+  trigger recovery first.
+- Uninstall is not undoable by rollback; after uninstall, reinstall the
+  desired version from its pinned artifact digest if needed. Removed files
+  are retained in the private transaction backup only until uninstall
+  commits, then deleted.
+
+### 8.5 Signals and interruption
+
+- `INT`, `TERM`, and `HUP` traps set a cancel flag, refuse to start new
+  phases, run rollback/cleanup, and exit `130`/`143`/`129` respectively.
+  Before activation begins, rollback is just staging cleanup. During
+  activation, rollback restores prior state and removes new artifacts.
+- A second signal during rollback forces immediate exit without claiming
+  success; the journal remains for next-run recovery. Never print success
+  after an interrupted commit unless the commit marker was durably written.
+- Child processes spawned for verification are waited on or killed; no
+  background daemon is left behind by the installer.
+
+
 
 
