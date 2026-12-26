@@ -483,3 +483,188 @@ installation fully functional. Failure at the commit boundary MUST be
 recoverable from the transaction journal so the next invocation reports and
 repairs a consistent state.
 
+---
+
+## 6. Bootstrap (`curl | sh`), PATH, and shell integration
+
+### 6.1 Bootstrap flow
+
+The canonical bootstrap is a POSIX `sh` script published in the release
+assets (and mirrored with the release). It supports `sh`, `dash`, `ash`, and
+`bash` in POSIX mode; it MUST NOT rely on `bash` arrays, `[[`, process
+substitution, or other non-POSIX features.
+
+```sh
+curl -fsSL https://example.invalid/qwan/install.sh | sh
+curl -fsSL https://example.invalid/qwan/install.sh | sh -s -- --version 2.0.0
+wget -qO- https://example.invalid/qwan/install.sh | sh -s -- --no-modify-path
+```
+
+Requirements:
+
+- `-fsSL` behavior for `curl` and `-qO-` for `wget` are documented; the
+  installer itself MUST NOT require a specific downloader if a local
+  artifact/`file://` URL is used. When downloading, it chooses `curl` then
+  `wget` (overridable by `QWAN_DOWNLOADER=curl|wget`) and MUST enforce TLS
+  verification and redirect limits. `--insecure`/`-k`, HTTP for
+  non-loopback release bases, and arbitrary post-download scripts are not
+  permitted.
+- Because stdin is occupied by the script when piped, the installer MUST NOT
+  read interactive confirmation from stdin. Child commands inherit stdin
+  redirected from `/dev/null`. `--yes` is accepted and is the default for a
+  normal install (installing software the user explicitly requested does not
+  prompt). Destructive operations such as uninstall require `--yes` in
+  non-interactive contexts and fail with exit `2` otherwise.
+- The script MUST be safe to run from a checkout via `sh scripts/install/install.sh`
+  or `bash scripts/install/install.sh`, with the same options and environment
+  behavior. `install.bash` remains a thin strict-mode launcher and MUST NOT
+  diverge in behavior.
+- The script MUST NOT `cd` into the caller's directory or assume a checkout;
+  all defaults come from environment, flags, and its embedded release
+  defaults. It MUST work when invoked with a relative path or through a pipe.
+- The script's own integrity MAY be verified out-of-band by release notes or
+  a detached signature, but the script is bootstrap glue only: the artifact
+  and its checksum/signature are always verified independent of the script's
+  delivery path. The script MUST NOT execute any file downloaded before
+  checksum/signature verification.
+- All temporary files live in a private `mktemp -d` directory (mode `0700`)
+  under `${TMPDIR:-/tmp}`, with `umask 077` while staged. Cleanup via
+  `trap` on EXIT/INT/TERM/HUP; signals exit `130`/`143`/`129` respectively.
+  Never write to a world-writable shared filename or leave backup files in
+  the prefix on success.
+- Defaults for the current release are embedded in the script: the release
+  repository base URL, channel (`stable`), default pinned version, release
+  public key(s), artifact name template, and checksum filename
+  (`SHA256SUMS`). A new release updates these values together.
+- Download timeouts, bounded retries (for transient transport errors only),
+  and a maximum artifact size MUST be enforced. HTTP error pages are never
+  treated as artifacts; digest/signature verification catches any unexpected
+  body.
+- `--dry-run` performs no network access and no filesystem mutation; it
+  prints the resolved platform, version, artifact URL, checksum source,
+  install dirs, existing installation, and planned PATH/completion actions.
+  Dry-run exits `0` for a valid plan even if the remote asset is absent. It
+  MUST also work with `--uninstall --dry-run` and `--update --dry-run`.
+- HTTPS is REQUIRED for network installs except loopback test mirrors.
+  `file://` URLs and absolute/relative local paths are allowed for offline
+  staging and MUST still pass checksum verification (and signature unless
+  explicitly overridden). URL credentials are rejected; authorization
+  headers are not accepted by the installer CLI.
+
+### 6.2 Platform detection summary
+
+Exact detection rules and test vectors are normative in
+[`installer-platforms.md`](installer-platforms.md). The shell installer MUST
+derive:
+
+- OS from `uname -s`: `Linux` → `linux`, `Darwin` → `macos`. WSL2 reports
+  `Linux` and is accepted as Linux; WSL1, Android/Termux, native Windows
+  shells, and unknown kernels fail with exit `14` before any mutation.
+- Architecture from `uname -m`: `x86_64`/`amd64` → `x86_64`,
+  `aarch64`/`arm64` → `arm64`. 32-bit x86, armv7, big-endian, and unknown
+  architectures fail with exit `14`. macOS Rosetta detection follows the
+  platform document and prefers a native arm64 artifact when the host is
+  capable, with `QWAN_ARCH`/`--arch` available only as an explicit staging
+  override that must still match the artifact and launcher probe.
+- Linux libc/flavor checks reject musl-only environments unless a musl
+  artifact variant is explicitly published and selected; the standard
+  artifact targets glibc per the platform matrix. The artifact
+  `manifest.json` declares minimum OS/libc/runtime requirements and the
+  installer checks them before activation.
+- Detection overrides `QWAN_OS` and `QWAN_ARCH` exist for packaging tests and
+  offline staging; they MUST NOT bypass compatibility verification of the
+  extracted artifact or signature/checksum checks.
+
+### 6.3 PATH handling
+
+The installer MUST make `qwan-studio` invokable by name in new interactive
+shells unless `--no-modify-path` / `QWAN_NO_MODIFY_PATH=1` is set or
+`$BIN_DIR` is already reachable on the current `PATH`.
+
+- Detection: split `PATH` on `:` without globbing; consider `$BIN_DIR` present
+  only on an exact component match after removing trailing slashes. A
+  relative PATH component does not count as a match.
+- Supported shells and rc targets:
+  - bash: existing `~/.bashrc`; if running on macOS and `~/.bash_profile`
+    exists, prefer/update `~/.bash_profile` as well when it is the login
+    startup file; if neither exists and the invoking shell is bash, create
+    `~/.bashrc`.
+  - zsh: `${ZDOTDIR:-$HOME}/.zshrc`; create only when zsh is the invoking
+    shell or the file already exists.
+  - fish: `${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish`; update when
+    the file exists, fish is installed, or the invoking shell is fish.
+  - Other POSIX shells (`sh`, `dash`, `ksh`): do not guess an rc file; print
+    the `export PATH=...` instruction unless `--rc-file PATH` is explicitly
+    supplied.
+- Managed block: exactly one block delimited by
+  `# >>> qwan initialize >>>` and `# <<< qwan initialize <<<`. The block
+  prepends `$BIN_DIR` only if it is absent:
+  - POSIX shells use `case ":${PATH}:" in *":<quoted>:"*) ;; *)
+    PATH="<quoted>:${PATH}"; export PATH ;; esac` with shell-safe quoting.
+  - fish uses `if not contains -- '<dir>' $PATH; set -gx PATH '<dir>' $PATH;
+    end`.
+- Idempotency: re-running replaces the existing managed block in place and
+  leaves all bytes outside the block unchanged. If the block is already
+  equivalent, no write occurs. Never append a second block; never rely on
+  line numbers.
+- Safety: preserve file mode, ownership, and symlink target (write through
+  the existing file, never replace a user's symlink with a regular file in a
+  way that loses its target). Make a backup in the transaction staging dir
+  before modifying, restore on rollback, and verify the written content.
+  Never touch rc files when `--no-modify-path` is set. Never edit system-wide
+  `/etc/profile*`. If an rc file exists but is unreadable/unwritable, fail
+  with exit `6` before activation and name the file (or, only when
+  `--no-modify-path` is requested, skip it).
+- Uninstall removes only the managed block (and removes an installer-created
+  rc file only if it is now empty); it MUST preserve user content and other
+  tools' blocks.
+- The installer prints a hint to open a new shell or run
+  `export PATH="$BIN_DIR:$PATH"` after modifying rc files. It cannot update
+  the parent shell's PATH.
+
+### 6.4 Shell completions
+
+Completions are shipped as prebuilt static assets in the artifact and
+installed without generating or invoking the binary at shell startup.
+
+- Canonical sources: `share/qwan/completions/qwan-studio.{bash,zsh,fish}` and
+  corresponding `qwan.{bash,zsh,fish}` scripts. Bash and zsh scripts must be
+  valid for their target shells; fish uses `complete -c qwan-studio ...`
+  declarations. Each script covers the top-level command, `--help`,
+  `--version`, `doctor`, `update`, `project`, and common flags/subcommands
+  from the public CLI spec without invoking network or expensive work.
+- Install locations:
+  - Package-manager installs use the standard system paths documented in
+    [`installer-platforms.md`](installer-platforms.md)
+    (`/usr/share/bash-completion/completions/`,
+    `/usr/share/zsh/site-functions/` or vendor completions,
+    `/usr/share/fish/vendor_completions.d/`).
+  - User installs copy canonical assets under
+    `$PREFIX/share/qwan/completions/` and, when shell integration is enabled,
+    load them from one managed completion block per rc file delimited by
+    `# >>> qwan completions >>>` / `# <<< qwan completions <<<`:
+    - bash: `. "$PREFIX/share/qwan/completions/qwan-studio.bash"` and
+      `qwan.bash`, guarded by file-readable check; this is used because
+      `$PREFIX/share` is not automatically scanned by all bash-completion
+      installations. If the standard user bash-completion directory exists
+      under `$XDG_DATA_HOME/bash-completion/completions/`, the installer MAY
+      additionally link/copy assets there and record the files.
+    - zsh: prepend `$PREFIX/share/qwan/completions` (containing `_qwan-studio`
+      and `_qwan`) to `fpath` inside the managed block, then `autoload -Uz
+      compinit` only if not already initialized, or rely on the user's
+      existing compinit without reinitializing it.
+    - fish: copy or link `qwan-studio.fish` and `qwan.fish` into
+      `${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/` (fish
+      auto-loads); record installed files so uninstall removes only
+      installer-created links/files and preserves user-edited files.
+- The completion block is idempotent, independent of the PATH block, removed
+  by uninstall, and suppressed by `--no-modify-path`/`--no-completions`.
+- Completion scripts MUST NOT contain absolute build-machine paths or call
+  the CLI at shell startup to print a dynamic script. Dynamic completion
+  helper modes, if any, are invoked only during actual completion and must
+  remain local and fast.
+- Completion assets are verified as part of the artifact manifest like all
+  other files. Missing completion assets in an artifact are a packaging
+  defect (warning if optional, integrity failure if declared in manifest).
+
+
