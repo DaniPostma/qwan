@@ -1,0 +1,36 @@
+ ◆ QWAN Model Explorer                                                    qbin v2 inspector · model.qbin · 12.4 KiB     
+ / Search tensors, nodes, ops, attributes, sections, strings, metadata…                                                 
+ type to search · Enter runs search · Esc clears                                                                        
+  Graph   Layers   Tensors   Sections   Activations   Search                                                            
+                                                                                                                        
+ ┌─ TENSORS · 14 ───────────────────────────────┐ ┌─ TENSOR DETAIL · #3 layers.0.qkv.w ───────────────────────────────┐ 
+ │ ID    Name                 DType   Shape     │ │                                                                   │ 
+ │   #0  embed.token          f32     [268,64]  │ │ name         layers.0.qkv.w                                       │ 
+ │   #1  embed.pos            f32     [256,64]  │ │ dtype        i8 (enum 3) · quant per-channel i8                   │ 
+ │   #2  layers.0.norm1.g     f32     [64]      │ │ shape        [96, 64] · rank 2 · row-major                        │ 
+ │ ▸ #3  layers.0.qkv.w       i8      [96,64]   │ │ section      33 TensorData · 6,144 B · scales 384 B · zps 384 B   │ 
+ │   #4  layers.0.qkv.b       i32     [96]      │ │ data offset  0x0000a840 · 64-byte aligned                         │ 
+ │   #5  layers.0.attn.proj.w i8      [64,64]   │ │ data crc32c  0x7f3a91c2 · verified                                │ 
+ │   #6  layers.0.norm2.g     f32     [64]      │ │ layout note  last dimension contiguous                            │ 
+ │   #7  layers.0.mlp.up.w    i8      [128,64]  │ │                                                                   │ 
+ │   #8  layers.0.mlp.down.w  i8      [64,128]  │ │ STATS · sampled 6,144 / 6,144 values                              │ 
+ │   #9  layers.1.norm1.g     f32     [64]      │ │ min -127   max 127   mean -0.42   std 18.72   zeros 1.2%          │ 
+ │   #10 layers.1.qkv.w       i8      [96,64]   │ │                                                                   │ 
+ │   #11 layers.1.mlp.up.w    i8      [128,64]  │ │ HISTOGRAM · 24 bins                                               │ 
+ │   #12 final.norm.g         f32     [64]      │ │ [ -128,  -64)   ██████████                  921                   │ 
+ │   #13 head.proj.w          f32     [268,64]  │ │ [  -64,    0)   ████████████████████      1,873                   │ 
+ │                                              │ │ [    0,   64)   ██████████████████        1,692                   │ 
+ │                                              │ │ [   64,  128)   ███████████                 998                   │ 
+ │                                              │ │                                                                   │ 
+ │                                              │ │ DECODED PREVIEW · first 12 values (dequantized)                   │ 
+ │                                              │ │ [-12, 4, 18, -3, 27, 6, -9, 11, 0, 15, -21, 8]  …                 │ 
+ │                                              │ │ scales f32[96] @ 0x0000c000 · zero_points i32[96] @ +0x0000c180   │ 
+ │                                              │ │                                                                   │ 
+ │                                              │ │                                                                   │ 
+ │                                              │ │                                                                   │ 
+ │                                              │ │                                                                   │ 
+ │                                              │ │                                                                   │ 
+ │                                              │ │                                                                   │ 
+ └──────────────────────────────────────────────┘ └───────────────────────────────────────────────────────────────────┘ 
+                                                                                                                        
+ q Quit  / Search  r Refresh  1 Graph  2 Layers  3 Tensors  4 Sections  5 Activations  6 Search                 · mockup

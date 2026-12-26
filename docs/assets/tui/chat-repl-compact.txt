@@ -1,0 +1,24 @@
+ ◆ QWAN chat   local · self-based                                 DEMO BACKEND  
+ model=qwan-local | ctx 128/4096 | mode=chat | echo-demo [DEMO]                 
+                                                                                
+ ┌────────────────────────────────────────────────────────────────────────────┐ 
+ │ QWAN chat  model=qwan-local  mode=chat                                     │ 
+ │ backend: echo-demo  DEMO — no native runtime                               │ 
+ │ Type /help for commands, Ctrl-C cancels generation.                        │ 
+ │ ────────────────────────────────────────────────────────────────────────── │ 
+ │ you ❯ Explain what qbin v2 stores.                                         │ 
+ │ assistant · echo-demo (DEMO)                                               │ 
+ │ DEMO BACKEND — deterministic local echo, no native runtime                 │ 
+ │ echo> Explain what qbin v2 stores.                                         │ 
+ │ tokens 12 in / 0 out · 0.01s · model=qwan-local · echo-demo (demo)         │ 
+ │ you ❯ /help                                                                │ 
+ │ system  /help  /model  /clear  /save  /load  /sessions  /system            │ 
+ │         /temp  /stats  /export  /quit  (alias /exit; Tab completes)        │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+  Tab completes slash commands · /help · /model · /sessions · /quit             
+ ┌────────────────────────────────────────────────────────────────────────────┐ 
+ │ ❯ Explain what qbin v2 stores.                                             │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+  DEMO · deterministic echo · Ctrl+C Cancel                                     
+ Ctrl+C Cancel/Quit  Ctrl+Q Quit  Tab Complete slash  Ctrl+L Clear log  · mockup

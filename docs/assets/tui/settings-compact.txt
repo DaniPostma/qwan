@@ -1,0 +1,24 @@
+ ◆ QWAN Studio │ Settings  preferences and workspace sta…    Palette Theme Help 
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs           
+                                                                                
+ Settings · built-in preferences                                                
+ ┌─ APPEARANCE & LAYOUT ──────────────────────────────────────────────────────┐ 
+ │ THEME   ● Dark (active)  Light                                             │ 
+ │ Dark lab default · Ctrl+T toggles Dark/Light                               │ 
+ │                                                                            │ 
+ │ SIDEBAR [x] Visible [ ] Hidden  Ctrl+B toggles                             │ 
+ │                                                                            │ 
+ │ RECENT / STATE  Clear recent Copy state path                               │ 
+ │ $QWAN_HOME/studio-state.json · homepage ~/.qwan                            │ 
+ │ Recent: 2 entries · clearing recent does not delete models                 │ 
+ │ Built-in Settings module · state saved per user                            │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+ ┌─ WORKSPACE & STATE ────────────────────────────────────────────────────────┐ 
+ │ workspace /home/lab/qwan/demo · model demo.qbin · theme Dark               │ 
+ │ source /home/lab/qwan · state $QWAN_HOME/studio-state.json                 │ 
+ │ recent 2 · demo.qbin (model) · attention.qms (spec)                        │ 
+ │ sidebar visible: yes · homepage ~/.qwan                                    │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+ Per-user state; clearing recent preserves models and workspace files.          
+ ● Settings saved                   1-7 tabs · Ctrl+P palette · ? help · mockup 

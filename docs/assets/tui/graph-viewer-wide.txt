@@ -1,0 +1,36 @@
+ ◆ QWAN Studio │ Graph  topology and node inspection                                Palette  Models  Theme: Dark  Help  
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs   7 Settings                                      
+                       │                                                                                                
+  NAVIGATION           │ Graph Explorer  model.qbin · 12 nodes · 18 edges · topologically sorted                        
+                       │                                                                                                
+   [1] Home            │ ┌─ GRAPH · attention block ───────────────────┐  ┌─ NODE INSPECTOR ──────────────────────────┐ 
+                       │ │                                             │  │                                           │ 
+   [2] Models          │ │     #0 input tokens     input               │  │ SELECTED NODE                             │ 
+                       │ │        │                                    │  │ #4 attention  [attention]                 │ 
+ > [3] Graph           │ │     #1 embedding        embedding           │  │                                           │ 
+                       │ │        │                                    │  │ op             attention (12)             │ 
+   [4] Train           │ │     #2 rmsnorm_0        rmsnorm             │  │ output slots   1                          │ 
+                       │ │        │                                    │  │ incoming       3 edges                    │ 
+   [5] Inspect         │ │     #3 qkv_linear       linear              │  │ outgoing       1 edge                     │ 
+                       │ │        │                                    │  │ flags          0x0                        │ 
+   [6] Compiler/Jobs   │ │  ▶ #4 attention         attention (12)◀     │  │                                           │ 
+                       │ │        │                                    │  │ ATTRIBUTES                                │ 
+   [7] Settings        │ │     #5 residual_add_0   add                 │  │ heads         int     4                   │ 
+                       │ │        │                                    │  │ head_dim      int     32                  │ 
+                       │ │     #6 rmsnorm_1        rmsnorm             │  │ causal        bool    true                │ 
+                       │ │        │                                    │  │ scale         float   0.1768              │ 
+                       │ │     #7 mlp_up           linear              │  │                                           │ 
+                       │ │        │                                    │  │ INCOMING EDGES                            │ 
+                       │ │     #8 gelu             gelu                │  │ edge #42   qkv_linear:0  →  this:0        │ 
+                       │ │        │                                    │  │ edge #43   qkv_linear:1  →  this:1        │ 
+                       │ │     #9 mlp_down         linear              │  │ edge #44   qkv_linear:2  →  this:2        │ 
+                       │ │        │                                    │  │                                           │ 
+                       │ │     #10 residual_add_1  add                 │  │ OUTGOING EDGES                            │ 
+                       │ │        │                                    │  │ edge #45   this:0  →  residual_add_0:0    │ 
+ Recent work           │ │     #11 output logits   output              │  │                                           │ 
+ 2 recent item(s)      │ │                                             │  │ REFERENCED TENSORS                        │ 
+                       │ │                                             │  │ #3   qkv.weight   i8   [96, 64]   6,144 B │ 
+ Ctrl+B hide sidebar   │ │ ●input ●op ●weights ●attn ●act ●out         │  │ #14  attn_mask    f32  [1, 1, 256, 256]   │ 
+                       │ └─────────────────────────────────────────────┘  └───────────────────────────────────────────┘ 
+                       │                                                                                                
+ ● Ready                                                    1-7 tabs · Ctrl+P palette · Ctrl+O models · ? help · mockup 

@@ -1,0 +1,24 @@
+ ◆ qwan doctor                                                                  
+ qwan doctor · 19 registered checks · network=off · deep-qbin=off               
+ Progress ███████████████████░ 18/19                                            
+ Checking doctor.framework — self-check                                         
+ ┌─ CHECKS ───────────────────────────────────────────────────────────────────┐ 
+ │ Status Check                  Category      Summary                        │ 
+ │ PASS   python.version         runtime       Python 3.12.4                  │ 
+ │ PASS   deps.rich              dependencies  rich 14.x ok                   │ 
+ │ PASS   deps.textual           dependencies  textual 1.x ok                 │ 
+ │ PASS   deps.toml              dependencies  tomllib ok                     │ 
+ │ PASS   terminal.capabilities  terminal      truecolor+unicode              │ 
+ │ WARN   config.files           configuration no config (defaults)           │ 
+ │ PASS   config.permissions     configuration permissions 0600               │ 
+ │ PASS   env.vars               configuration QWAN_HOME set                  │ 
+ │ WARN   binaries.native        native        qwan-run not on PATH           │ 
+ │ PASS   models.dirs            models        2 model dirs                   │ 
+ │ PASS   qbin.integrity         models        2/2 qbin valid                 │ 
+ │ PASS   install.health         install       install consistent             │ 
+ │ PASS   path.environment       install       PATH precedence ok             │ 
+ │ PASS   disk.space             resources     48.2 GiB free                  │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+  … 5 more checks: 4 PASS · 1 SKIP (network.optional)                           
+  Summary: 16 PASS · 2 WARN · 0 FAIL · 1 SKIP · no safe fixes pending           
+ r Rerun  f Apply safe fixes  q Quit                                    · mockup

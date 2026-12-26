@@ -1,0 +1,36 @@
+ ◆ QWAN Studio │ Settings  preferences and workspace state                          Palette  Models  Theme: Dark  Help  
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs   7 Settings                                      
+                       │                                                                                                
+  NAVIGATION           │ Settings   built-in preferences · changes apply immediately                                    
+                       │                                                                                                
+   [1] Home            │ ┌─ APPEARANCE & LAYOUT ──────────────────────────┐  ┌─ WORKSPACE & STATE ────────────────────┐ 
+                       │ │                                                │  │                                        │ 
+   [2] Models          │ │ THEME                                          │  │ workspace       /home/lab/qwan/demo    │ 
+                       │ │ ● Dark  (active)    Light                      │  │ active model    demo.qbin              │ 
+   [3] Graph           │ │ Dark lab default. Ctrl+T toggles Dark/Light.   │  │ theme           Dark lab               │ 
+                       │ │ accent #57e3c2 · canvas #080c12 · text #e8eef6 │  │ source root     /home/lab/qwan         │ 
+   [4] Train           │ │                                                │  │ state file      studio-state.json      │ 
+                       │ │ SIDEBAR                                        │  │ state home      $QWAN_HOME             │ 
+   [5] Inspect         │ │ [x] Visible   [ ] Hidden                       │  │ homepage        ~/.qwan                │ 
+                       │ │ Ctrl+B toggles the sidebar in every tab.       │  │ sidebar visible yes                    │ 
+   [6] Compiler/Jobs   │ │                                                │  │ recent items    2                      │ 
+                       │ │ RECENT WORK                                    │  │                                        │ 
+ > [7] Settings        │ │ Clear recent   removes recent entries          │  │                                        │ 
+                       │ │ Recent items: 2 (demo.qbin, attention.qms)     │  │ RECENT ENTRIES                         │ 
+                       │ │                                                │  │ demo.qbin       model   just now       │ 
+                       │ │ STATE FILE                                     │  │ attention.qms   spec    12m ago        │ 
+                       │ │ Copy state path  $QWAN_HOME/studio-state.json  │  │                                        │ 
+                       │ │                  homepage: ~/.qwan             │  │ State is per-user. Clearing recent     │ 
+                       │ │                                                │  │ work does not delete models/files.     │ 
+                       │ │ Built-in module; no config edit needed.        │  │                                        │ 
+                       │ │ Sidebar hint: Ctrl+B hide · Ctrl+R refresh.    │  │                                        │ 
+                       │ │                                                │  │                                        │ 
+                       │ │                                                │  │                                        │ 
+                       │ │                                                │  │                                        │ 
+ Recent work           │ └────────────────────────────────────────────────┘  └────────────────────────────────────────┘ 
+ 2 recent item(s)      │                                                                                                
+                       │                                                                                                
+ Ctrl+B hide sidebar   │                                                                                                
+                       │                                                                                                
+                       │                                                                                                
+ ● Settings saved                                           1-7 tabs · Ctrl+P palette · Ctrl+O models · ? help · mockup 

@@ -1,0 +1,24 @@
+ ◆ QWAN Model Explorer                            qbin v2 inspector · demo      
+ / Search tensors, nodes, attributes, sections…                                 
+  Graph   Layers   Tensors   Sections   Activations   Search                    
+ ┌─ NODES · 12 ───────────────────────────────────────────────────────────────┐ 
+ │ ID   Name                 Op                    Out                        │ 
+ │   #0 tokens               input                 1                          │ 
+ │   #1 embedding            embedding             1                          │ 
+ │   #2 rmsnorm_0            rmsnorm               1                          │ 
+ │   #3 qkv_linear           linear                1                          │ 
+ │ ▸ #4 attention            attention             1                          │ 
+ │   #5 residual_add_0       add                   1                          │ 
+ │ … 6 more nodes (#6 … #11)                                                  │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+ ┌─ NODE DETAIL · #4 attention ───────────────────────────────────────────────┐ 
+ │                                                                            │ 
+ │ op attention (12) · output slots 1 · incoming 3 · outgoing 1 · flags 0x0   │ 
+ │ attrs  heads=4  head_dim=32  causal=true  scale=0.1768  dropout=0.00       │ 
+ │ in     qkv_linear:0→this:0 · qkv_linear:1→this:1 · qkv_linear:2→this:2     │ 
+ │ out    this:0→residual_add_0:0                                             │ 
+ │ tensor #3 qkv.weight i8 [96,64] 6,144 B · #14 attn_mask f32 [1,1,256,256]  │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+  sections 48–52 Graph · 49 GraphNodes (12) · 50 GraphEdges (18)                
+ q Quit  / Search  r Refresh  1-6 Views                                 · mockup

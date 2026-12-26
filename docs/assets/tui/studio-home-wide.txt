@@ -1,0 +1,36 @@
+ ◆ QWAN Studio │ Home  workspace overview                                           Palette  Models  Theme: Dark  Help  
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs   7 Settings                                      
+                       │                                                                                                
+  NAVIGATION           │ ┌────────────────────────────────────────────────────────────────────────────────────────────┐ 
+                       │ │ ◆ QWAN Studio                                                      ┌─────────────────────┐ │ 
+ > [1] Home            │ │                                                                    │ qbin v2             │ │ 
+                       │ │ Local model workbench for self-contained qbin models.              │ self-contained      │ │ 
+   [2] Models          │ │ Compile specs, inspect artifacts, train and manage jobs from one   │ no external AI      │ │ 
+                       │ │ keyboard-first shell.                                              │ local runtime       │ │ 
+   [3] Graph           │ │ Workspace: /home/lab/qwan/demo                                     └─────────────────────┘ │ 
+                       │ └────────────────────────────────────────────────────────────────────────────────────────────┘ 
+   [4] Train           │                                                                                                
+                       │ ┌─ QUICK ACTIONS ────────────────────────────────────────────────────────────────────────────┐ 
+   [5] Inspect         │ │                                                                                            │ 
+                       │ │ [Ctrl+P] Command palette   [Ctrl+O] Model picker   [6] Compile / Jobs   [4] Train          │ 
+   [6] Compiler/Jobs   │ │ [5] Inspect   [Ctrl+T] Theme   [Ctrl+R] Refresh   [?] Help                                 │ 
+                       │ │                                                                                            │ 
+   [7] Settings        │ └────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                       │                                                                                                
+                       │ ┌─ WORKSPACE SUMMARY ────────────────────────────────────────────────────────────────────────┐ 
+                       │ │                                                                                            │ 
+                       │ │ ACTIVE MODEL      THEME             ENTRIES           RECENT            STATE FILE         │ 
+                       │ │ demo.qbin         Dark lab          38                2                 studio-state.json  │ 
+                       │ │                                                                                            │ 
+                       │ └────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                       │                                                                                                
+                       │ ┌─ MODULES ────────────────────────────────────┐  ┌─ RECENT WORK ────────────────────────────┐ 
+                       │ │ Home          built-in   workspace overview  │  │ demo.qbin       model    just now        │ 
+                       │ │ Models        installed  model discovery     │  │ attention.qms   spec     12m ago         │ 
+ Recent work           │ │ Graph         installed  topology + ops      │  │ workspace  /home/lab/qwan/demo           │ 
+ 2 recent item(s)      │ │ Train         installed  runs + checkpoints  │  │                                          │ 
+                       │ │ Inspect       installed  qbin explorer       │  │ Enter open · recent follows workspace    │ 
+ Ctrl+B hide sidebar   │ │ Compiler/Jobs installed  compile lifecycle   │  │                                          │ 
+                       │ │ Settings      installed  theme + workspace   │  │                                          │ 
+                       │ └──────────────────────────────────────────────┘  └──────────────────────────────────────────┘ 
+ ● Ready                                                    1-7 tabs · Ctrl+P palette · Ctrl+O models · ? help · mockup 

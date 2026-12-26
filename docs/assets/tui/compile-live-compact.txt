@@ -1,0 +1,24 @@
+ ◆ qwan compile                                                                 
+ Compiling examples/tiny.qms → out/tiny.qbin                                    
+                                                                                
+ ┌─ PIPELINE · 5/6 ───────────────────────────────────────────────────────────┐ 
+ │ parse   done     ██████████  lex · parse · imports resolved                │ 
+ │ lower   done     ██████████  neural IR · 12 nodes, 18 edges                │ 
+ │ fold    done     ██████████  constant fold · 3 folded                      │ 
+ │ fuse    done     ██████████  fusion · 2 patterns applied                   │ 
+ │ layout  active   ███████░░░  tensor layout · 64 B alignment                │ 
+ │ emit    pending  ░░░░░░░░░░  writer · qbin v2 sections                     │ 
+ │                                                                            │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+  Diagnostics   Manifest   Sections   JSON   Logs                               
+ ┌────────────────────────────────────────────────────────────────────────────┐ 
+ │ Severity Code   Location            Message                                │ 
+ │ INFO     C001   model.qms:1:1       parsed qms 2.0 · tiny-transformer      │ 
+ │ INFO     C010   graph               lowered graph · 12 nodes · 18 edges    │ 
+ │ INFO     C021   const               3 constants folded · 1 left runtime    │ 
+ │ INFO     C031   fusion              2 fusion patterns checked              │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+  ● layout active · aligning 14 tensor payloads · emit pending → out/tiny.qbin  
+  0 errors · 0 warnings · 5 info · elapsed 0.084s                               
+ q Quit  c Cancel  r Rerun                qwan compile · live pipeline  · mockup

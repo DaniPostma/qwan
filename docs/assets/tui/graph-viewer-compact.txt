@@ -1,0 +1,24 @@
+ ◆ QWAN Studio │ Graph  topology and node inspection         Palette Theme Help 
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs           
+                                                                                
+ Graph Explorer · demo.qbin · 12 nodes · 18 edges                               
+                                                                                
+ ┌─ GRAPH ─────────────────────────┐  ┌─ INSPECTOR · #4 attention ────────────┐ 
+ │   #0 input tokens [input]       │  │                                       │ 
+ │   #1 embedding [embedding]      │  │ node   #4 attention [attention]       │ 
+ │   #2 rmsnorm_0 [rmsnorm]        │  │ op     attention (12)                 │ 
+ │   #3 qkv_linear [linear]        │  │ slots  out 1 · in 3 · out 1           │ 
+ │ ▸ #4 attention [attention]      │  │ flags  0x0                            │ 
+ │   #5 residual_add_0 [add]       │  │                                       │ 
+ │   #6 rmsnorm_1 [rmsnorm]        │  │ ATTRIBUTES                            │ 
+ │   #7 mlp_up [linear]            │  │ heads 4 · head_dim 32 · causal true   │ 
+ │   #8 gelu [gelu]                │  │ scale 0.1768 · dropout 0.00           │ 
+ │   #9 mlp_down [linear]          │  │ EDGES                                 │ 
+ │   #10 residual_add_1 [add]      │  │ qkv_linear:0,1,2 → this:0,1,2         │ 
+ │   #11 output logits [output]    │  │ this:0 → residual_add_0:0             │ 
+ │ ●in ●op ●wt ●attn ●act ●out     │  │ TENSORS                               │ 
+ │ 12 nodes · 18 edges · topo      │  │ #3 qkv.weight i8 [96,64] 6,144 B      │ 
+ │                                 │  │                                       │ 
+ └─────────────────────────────────┘  └───────────────────────────────────────┘ 
+                                                                                
+ ● Ready                            1-7 tabs · Ctrl+P palette · ? help · mockup 

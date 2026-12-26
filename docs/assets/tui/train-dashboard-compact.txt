@@ -1,0 +1,24 @@
+ ◆ QWAN Studio │ Train  training runs and checkpoints        Palette Theme Help 
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs           
+                                                                                
+ Training Dashboard     DEMO DATA                                               
+ run demo-transformer · step 1,240/4,000 · running · lr 3e-4                    
+ loss 2.314  val 2.481  best 2.402  grad 1.84  12.5k tok/s                      
+ [Space] Pause  [S] Stop  [N] New demo run        12,480 tok/s                  
+ ┌─ LOSS · DEMO DATA ──────────────────────────┐  ┌─ CONFIG / CKPT ───────────┐ 
+ │                                             │  │                           │ 
+ │3.3  ○○│·····································│  │ adamw · clip 1.0          │ 
+ │     ●●○○○○│ ·       ·       ·       ·       │  │ batch 8 · seq 256 · cpu   │ 
+ │     ·  ●●●○○○○○│    ·       ·       ·       │  │                           │ 
+ │2.7  ·     ●●●●│○○○○○○○○○○○○│·       ·       │  │ ckpt-1000 2.38 / 2.55     │ 
+ │     ·       · ●●●●●●●●●●│  ○○○○○○○○○○○○○○○○○│  │ ckpt-0500 2.71 / 2.89     │ 
+ │     ·       ·       ·   ●●●●●●●●●●●●●●●●●●●●│  │ ckpt-0001 3.14 / 3.27     │ 
+ │2.2  ········································│  │                           │ 
+ │     0             2,000                4,000│  │ [Space] Pause [C] Compare │ 
+ │ ● loss/train   ○ loss/val   ┊ step 1,240    │  │                           │ 
+ └─────────────────────────────────────────────┘  └───────────────────────────┘ 
+ ┌─ TRAIN LOG ────────────────────────────────────────────────────────────────┐ 
+ │ 10:42:07 step 1,240 loss 2.314 val 2.481 12,480 tok/s                      │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+ DEMO DATA · synthetic curves; no model training is running                     
+ ● Demo run active                  1-7 tabs · Ctrl+P palette · ? help · mockup 

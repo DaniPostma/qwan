@@ -1,0 +1,36 @@
+ ◆ QWAN Studio │ Train  training runs and checkpoints                               Palette  Models  Theme: Dark  Help  
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs   7 Settings                                      
+                       │                                                                                                
+  NAVIGATION           │ Training Dashboard      DEMO DATA   run demo-transformer · step 1,240 / 4,000 · running        
+                       │                                                                                                
+   [1] Home            │ ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐ ┌────────────┐      
+                       │ │ TRAIN LOSS │ │ VAL LOSS   │ │ BEST       │ │ LR         │ │ GRAD NORM  │ │ TOK/S      │      
+   [2] Models          │ │            │ │            │ │            │ │            │ │            │ │            │      
+                       │ │ 2.314      │ │ 2.481      │ │ 2.402      │ │ 3.0e-4     │ │ 1.84       │ │ 12,480     │      
+   [3] Graph           │ └────────────┘ └────────────┘ └────────────┘ └────────────┘ └────────────┘ └────────────┘      
+                       │ ┌─ LOSS · last 4,000 steps ───────────────────────────────┐ ┌─ RUN CONFIG ───────────────────┐ 
+ > [4] Train           │ │                                                         │ │                                │ 
+                       │ │ 3.3   ○○│···········┊·································· │ │ run       demo-transformer     │ 
+   [5] Inspect         │ │       ●│○○○│  ·     ┊ ·       ·       ·       ·       · │ │ state     running              │ 
+                       │ │       ·●●│ ○○○│     ┊ ·       ·       ·       ·       · │ │ step      1,240 / 4,000        │ 
+   [6] Compiler/Jobs   │ │ 3.0   ·  ●●●│ ○○○│  ┊ ·       ·       ·       ·       · │ │ ────────────────────────────── │ 
+                       │ │       ·     ●●│  ○○○○○│       ·       ·       ·       · │ │ optimizer adamw                │ 
+   [7] Settings        │ │       ·       ●●●│  ┊ ○○○○○○○○○○│     ·       ·       · │ │ lr        3e-4                 │ 
+                       │ │ 2.7   ·       ·  ●●●●●●│      · ○○○○○○○○○│    ·       · │ │ grad_clip 1.0                  │ 
+                       │ │       ·       ·     ┊ ·●●●●●●●│       ·  ○○○○○○○○○○○○○○ │ │ batch/seq 8 / 256              │ 
+                       │ │       ·       ·     ┊ ·       ●●●●●●●●●●●●●●●●│       · │ │ CHECKPOINTS                    │ 
+                       │ │ 2.4   ·       ·     ┊ ·       ·       ·       ●●●●●●●●● │ │ ckpt-1000  2.38 / 2.55  96MB   │ 
+                       │ │ 2.2   ··············┊·································· │ │ ckpt-0500  2.71 / 2.89  96MB   │ 
+                       │ │       0           1,000       2,000       3,000    4,000│ │ ckpt-0001  3.14 / 3.27  96MB   │ 
+                       │ │ ● loss/train   ○ loss/val  ┊ step 1,240  DEMO DATA      │ │ [Space] Pause [S] Stop [N] New │ 
+                       │ └─────────────────────────────────────────────────────────┘ └────────────────────────────────┘ 
+                       │ ┌─ TRAIN LOG ────────────────────────────────────────────────────────────────────────────────┐ 
+                       │ │                                                                                            │ 
+                       │ │ 10:42:07  step 1,240  loss 2.314  val 2.481  lr 3.00e-4  grad_norm 1.84  12,480 tok/s      │ 
+ Recent work           │ │ 10:42:02  eval  val_loss 2.481  best 2.402  tokens 81,920                                  │ 
+ 2 recent item(s)      │ │ 10:41:50  checkpoint saved  checkpoints/ckpt-1000.qbin  (96.2 MB)                          │ 
+                       │ │ 10:41:18  DEMO DATA · deterministic synthetic curves; no model training is running         │ 
+ Ctrl+B hide sidebar   │ │                                                                                            │ 
+                       │ └────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                       │                                                                                                
+ ● Demo run active                                          1-7 tabs · Ctrl+P palette · Ctrl+O models · ? help · mockup 

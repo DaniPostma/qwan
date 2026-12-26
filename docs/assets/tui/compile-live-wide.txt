@@ -1,0 +1,36 @@
+ ◆ qwan compile     live compilation pipeline                             Compiling examples/tiny.qms → out/tiny.qbin   
+                                                                                                                        
+                                                                                                                        
+ ┌─ PIPELINE ───────────────────────┐ ┌───────────────────────────────────────────────────────────────────────────────┐ 
+ │                                  │ │  Diagnostics   Manifest   Sections   JSON   Logs                              │ 
+ │ parse    done      100%          │ │───────────────────────────────────────────────────────────────────────────────│ 
+ │ ████████████████████████████     │ │  Severity Code   Location               Message                               │ 
+ │ lex · parse · imports resolved   │ │  INFO     C001   model.qms:1:1          parsed qms 2.0 · tiny-transformer     │ 
+ │                                  │ │  INFO     C010   graph                  lowered graph · 12 nodes · 18 edges   │ 
+ │ lower    done      100%          │ │  INFO     C021   const                  3 constants folded · 1 left runtime   │ 
+ │ ████████████████████████████     │ │  INFO     C031   fusion                 2 fusion patterns checked             │ 
+ │ neural IR · 12 nodes, 18 edges   │ │  INFO     C044   tensor                 layout plan · 14 tensors · align 64 B │ 
+ │                                  │ │  ▸                                      aligning tensor payloads (68%)        │ 
+ │ fold     done      100%          │ │                                                                               │ 
+ │ ████████████████████████████     │ │                                                                               │ 
+ │ constant fold · 3 folded         │ │                                                                               │ 
+ │                                  │ │                                                                               │ 
+ │ fuse     done      100%          │ │                                                                               │ 
+ │ ████████████████████████████     │ │                                                                               │ 
+ │ fusion · 2 patterns applied      │ │                                                                               │ 
+ │                                  │ │                                                                               │ 
+ │ layout   active     68%          │ │                                                                               │ 
+ │ ███████████████████░░░░░░░░░     │ │                                                                               │ 
+ │ tensor layout · 64 B alignment   │ │                                                                               │ 
+ │                                  │ │                                                                               │ 
+ │ emit     pending     0%          │ │                                                                               │ 
+ │ ░░░░░░░░░░░░░░░░░░░░░░░░░░░░     │ │ 0 errors · 0 warnings · 5 info          elapsed 0.084s                        │ 
+ │ writer · qbin v2 sections        │ │                                                                               │ 
+ └──────────────────────────────────┘ └───────────────────────────────────────────────────────────────────────────────┘ 
+ ┌─ PIPELINE LOG ─────────────────────────────────────────────────────────────────────────────────────────────────────┐ 
+ │ [layout] aligning 14 tensor payloads to 64 B · sections 1, 2, 16–19, 32–33, 48–52                                  │ 
+ │ [layout] TensorData[0..13] offsets planned · scale and zero-point blocks aligned                                   │ 
+ │ [emit] pending · writer will emit manifest, sections, directory, CRC32C/CRC32, footer                              │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                                                        
+ q Quit  c Cancel  r Rerun                                                        qwan compile · live pipeline  · mockup

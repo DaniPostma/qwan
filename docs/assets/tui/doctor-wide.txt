@@ -1,0 +1,36 @@
+ ◆ qwan doctor                                         qwan doctor · 19 registered checks · network=off · deep-qbin=off 
+                                                                                                                        
+ Progress ███████████████████████░  18/19                                                                               
+ Checking doctor.framework — framework self-check                                                                       
+                                                                                                                        
+ ┌─ CHECKS ───────────────────────────────────────────────────────────────────────────────────────────────────────────┐ 
+ │ Status  Check                  Category        Summary                                                             │ 
+ │ PASS    python.version         runtime         Python 3.12.4 (>=3.11)                                              │ 
+ │ PASS    deps.rich              dependencies    rich 14.x importable                                                │ 
+ │ PASS    deps.textual           dependencies    textual 1.x importable                                              │ 
+ │ PASS    deps.toml              dependencies    tomllib available in stdlib                                         │ 
+ │ PASS    terminal.capabilities  terminal        truecolor + unicode supported                                       │ 
+ │ WARN    config.files           configuration   no user config; defaults active                                     │ 
+ │ PASS    config.permissions     configuration   config permissions 0600                                             │ 
+ │ PASS    env.vars               configuration   QWAN_HOME set and readable                                          │ 
+ │ WARN    binaries.native        native          qwan-run not found on PATH                                          │ 
+ │ PASS    models.dirs            models          2 model directories found                                           │ 
+ │ PASS    qbin.integrity         models          2/2 qbin v2 files valid                                             │ 
+ │ PASS    install.health         install         editable install metadata consistent                                │ 
+ │ PASS    path.environment       install         PATH precedence includes qwan                                       │ 
+ │ PASS    disk.space             resources       48.2 GiB free (>=1 GiB)                                             │ 
+ │ SKIP    network.optional       network         network checks disabled (network=off)                               │ 
+ │ PASS    precedence.binary      precedence      binary precedes config and env                                      │ 
+ │ PASS    precedence.config      precedence      config precedes environment                                         │ 
+ │ PASS    precedence.env         precedence      environment lowest precedence                                       │ 
+ │ PASS    doctor.framework       framework       framework self-check complete                                       │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                                                        
+ ┌─ LOG ──────────────────────────────────────────────────────────────────────────────────────────────────────────────┐ 
+ │ [18/19] doctor.framework PASS  ·  framework self-check complete                                                    │ 
+ │ Summary: 16 PASS · 2 WARN · 0 FAIL · 1 SKIP  ·  no safe fixes pending (manual: config.files, binaries.native)      │ 
+ │ Nothing in models/.qbin was modified. Re-run with deep-qbin=on for payload CRC verification.                       │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                                                        
+                                                                                                                        
+ r Rerun  f Apply safe fixes  q Quit                                          PASS WARN FAIL SKIP · mockup              

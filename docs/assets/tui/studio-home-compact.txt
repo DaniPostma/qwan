@@ -1,0 +1,24 @@
+ ◆ QWAN Studio │ Home  workspace overview                    Palette Theme Help 
+  1 Home   2 Models   3 Graph   4 Train   5 Inspect   6 Compiler/Jobs           
+                                                                                
+ ┌────────────────────────────────────────────────────────────────────────────┐ 
+ │ ◆ QWAN Studio                                                              │ 
+ │ Local model workbench for self-contained qbin models.                      │ 
+ │ Compile, inspect, train and manage jobs from one shell.                    │ 
+ │ Workspace: /home/lab/qwan/demo                                             │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+ ┌─ QUICK ACTIONS ────────────────────────────────────────────────────────────┐ 
+ │                                                                            │ 
+ │ [Ctrl+P] Command palette  [Ctrl+O] Model picker  [4] Train                 │ 
+ │ [6] Compiler/Jobs  [5] Inspect  [Ctrl+T] Theme  [Ctrl+R] Refresh           │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+ ┌─ WORKSPACE SUMMARY ────────────────────────────────────────────────────────┐ 
+ │ MODEL       THEME      ENTRIES    RECENT     STATE                         │ 
+ │ demo.qbin   Dark lab   38         2          studio-state.json             │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+   Modules  Models · Graph · Train · Inspect · Compiler/Jobs · Settings         
+   Recent   demo.qbin (model, just now) · attention.qms (spec, 12m ago)         
+   State    $QWAN_HOME/studio-state.json                                        
+ ● Ready                            1-7 tabs · Ctrl+P palette · ? help · mockup 

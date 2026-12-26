@@ -1,0 +1,36 @@
+ ◆ QWAN chat   local · self-based                                                                         DEMO BACKEND  
+ DEMO · model=qwan-local | ctx 128/4096 tok | mode=chat | session=attention-notes | backend=echo-demo [DEMO]            
+                                                                                                                        
+ ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐ 
+ │                                                                                                                    │ 
+ │ QWAN chat   model=qwan-local   mode=chat                                                                           │ 
+ │ backend: echo-demo   DEMO — no native QWAN runtime in use                                                          │ 
+ │ Type /help for commands, Ctrl-C cancels generation.                                                                │ 
+ │ ────────────────────────────────────────────────────────────────────────────────────────────────────────────────── │ 
+ │                                                                                                                    │ 
+ │ you ❯ Explain what qbin v2 stores.                                                                                 │ 
+ │                                                                                                                    │ 
+ │ assistant · echo-demo (DEMO)  0.01s                                                                                │ 
+ │ DEMO BACKEND — deterministic local echo (no native QWAN runtime in use)                                            │ 
+ │ echo> Explain what qbin v2 stores.                                                                                 │ 
+ │ (Canned demo reply. No model tokens were generated.)                                                               │ 
+ │ tokens 12 in / 0 out · 0.01s · 0.0 tok/s · model=qwan-local · backend=echo-demo (demo)                             │ 
+ │                                                                                                                    │ 
+ │ you ❯ /help                                                                                                        │ 
+ │ system                                                                                                             │ 
+ │   /help     list commands             /model    inspect or switch model                                            │ 
+ │   /clear    clear the transcript      /save     save current session                                               │ 
+ │   /load     load a saved session      /sessions list sessions (alias /list)                                        │ 
+ │   /system   show or set system prompt /temp     show or set temperature                                            │ 
+ │   /stats    show counters             /export   export transcript                                                  │ 
+ │   /quit     exit chat (alias /exit)   Tab completes slash commands                                                 │ 
+ │                                                                                                                    │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                                                        
+  Tab completes slash commands · /help · /model · /sessions · /export · /quit                                           
+ ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐ 
+ │ ❯ Explain what qbin v2 stores and how the compiler writes it.                                                      │ 
+ └────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘ 
+  DEMO · deterministic echo · Ctrl+C Cancel/Quit · Ctrl+Q Quit · Ctrl+L Clear log                                       
+                                                                                                                        
+ Ctrl+C Cancel/Quit  Ctrl+Q Quit  Tab Complete slash  Ctrl+L Clear log                                          · mockup

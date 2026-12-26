@@ -1,0 +1,24 @@
+ ◆ QWAN Studio │ Home  workspace overview                    Palette Theme Help 
+  1 ┌──────────────────────────────────────────────────────────────────────┐    
+    │ Command palette type to filter                                       │    
+ ┌──│  ❯ Type a command, tab or action...                                  │──┐ 
+ │ ◆│──────────────────────────────────────────────────────────────────────│  │ 
+ │ L│  NAVIGATE                                                            │  │ 
+ │ C│  > Go to Home                Home tab                              1 │  │ 
+ │ W│    Go to Models              Model discovery                       2 │  │ 
+ └──│    Go to Graph               Topology and ops                      3 │──┘ 
+    │    Go to Train               Runs and checkpoints                  4 │    
+ ┌─ │    Go to Inspect             qbin explorer                         5 │──┐ 
+ │  │    Go to Compiler/Jobs       Compile lifecycle                     6 │  │ 
+ │ [│    Go to Settings            Preferences                           7 │  │ 
+ │ [│  ACTIONS                                                             │  │ 
+ └──│    Open model picker         Choose active model              Ctrl+O │──┘ 
+    │    Switch theme to Light     Toggle Dark/Light                Ctrl+T │    
+ ┌─ │    Toggle sidebar            Show or hide nav                 Ctrl+B │──┐ 
+ │ M│  HELP / SESSION                                                      │  │ 
+ │ d│    Show keyboard shortcuts   Open help overlay                    F1 │  │ 
+ └──│    Quit studio               Close QWAN Studio                Ctrl+Q │──┘ 
+   M│ Up/Down move · Enter run · Esc close                                 │    
+   R└──────────────────────────────────────────────────────────────────────┘    
+   State    $QWAN_HOME/studio-state.json                                        
+ ● Ready                            1-7 tabs · Ctrl+P palette · ? help · mockup 

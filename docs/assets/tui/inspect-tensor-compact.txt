@@ -1,0 +1,24 @@
+ ◆ QWAN Model Explorer                            qbin v2 inspector · demo      
+ / Search tensors, nodes, attributes, sections…                                 
+  Graph   Layers   Tensors   Sections   Activations   Search                    
+ ┌─ TENSORS · 14 ─────────────────────────────────────────────────────────────┐ 
+ │ ID   Name                      DType    Shape          Size                │ 
+ │   #0 embed.token               f32      [268,64]       68.6 KiB            │ 
+ │   #1 embed.pos                 f32      [256,64]       65.5 KiB            │ 
+ │   #2 layers.0.norm1.g          f32      [64]           256 B               │ 
+ │ ▸ #3 layers.0.qkv.w            i8       [96,64]        6,144 B             │ 
+ │   #4 layers.0.qkv.b            i32      [96]           384 B               │ 
+ │   #5 layers.0.attn.proj.w      i8       [64,64]        4,096 B             │ 
+ │ … 8 more tensors (#7 … #13)                                                │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+                                                                                
+ ┌─ TENSOR DETAIL · #3 layers.0.qkv.w ────────────────────────────────────────┐ 
+ │ i8 · per-channel quant · [96, 64] · row-major · 6,144 B                    │ 
+ │ section 33 TensorData @ 0x0000a840 · CRC32C 0x7f3a91c2 verified            │ 
+ │ stats min -127 max 127 mean -0.42 std 18.72 zeros 1.2% · 6,144 vals        │ 
+ │ [-128,-64) ██████ 921  [-64,0) █████████████ 1,873                         │ 
+ │ [0,64) ███████████ 1,692  [64,128) ██████ 998                              │ 
+ │ preview [-12, 4, 18, -3, 27, 6, -9, 11, 0, 15, -21, 8]                     │ 
+ └────────────────────────────────────────────────────────────────────────────┘ 
+  scales f32[96] @ +0xc000 · zero_points i32[96] @ +0xc180 · 64 B aligned       
+ q Quit  / Search  r Refresh  1-6 Views                                 · mockup
