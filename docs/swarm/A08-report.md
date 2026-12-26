@@ -1,136 +1,280 @@
-# A08 Report — Kernel Fusion / SIMD / iGPU Offload (Run 3)
+# A08 Report — Run 4 Studio Widget Library
 
-## Scope
+## Scope and constraints
 
-Implemented a self-contained C++17 kernel layer under `src/runtime/kernels/`
-using only the standard library and conditionally compiled portable SIMD
-intrinsics. No compile/build/run/test/lint or git commands were executed, and
-no files outside `src/runtime/kernels/` and this report were modified. There
-are no TODO stubs.
+Implemented the complete Run 4 A08 studio widget library under
+`cli/src/studio/design/widgets/` with all 24 requested widget families, the
+shared theme/state/binding/Textual-adapter foundation, live-data hooks,
+accessibility metadata, responsive layouts, optional Rich/Textual integration
+and plain fallbacks.
+
+Only owned paths were modified:
+
+- `cli/src/studio/design/widgets/`
+- `docs/swarm/A08-report.md`
+
+No compile, build, run, test, lint or third-party AI tooling was used;
+verification was by source writing, review and static text inspection. There
+are no TODO stubs or unimplemented widget paths. `cli/src/studio/design/tokens/`
+and `docs/swarm/claims.md` were not modified (the latter is outside the owned
+paths for this task); this report records the completed claim.
+
+Reference inputs were `docs/spec/cli-theme.md`, the Run 2 widgets under
+`cli/src/design/widgets/` and the Run 4 tokens under
+`cli/src/studio/design/tokens/`. `docs/spec/studio-design.md` was not present,
+so the widget library follows the Run 4 token files, the CLI theme spec, the
+widget brief and defensive token fallbacks.
 
 ## Files
 
 | File | Contents |
 |---|---|
-| `common.hpp` | `Status`, overflow/alignment helpers, activation functions + derivatives, element metadata, 64-byte `AlignedBuffer`. |
-| `simd.hpp` / `simd.cpp` | Runtime-dispatched SIMD abstraction: AVX2+FMA-capable path (x86 target attribute, `QWAN_NO_AVX2` opt-out), NEON path (`QWAN_NO_NEON` opt-out), always-available scalar fallback. Dot/AXPY/scale/sum/max-abs, row layer/RMS norm, activation + backward, softmax; `probe_simd`, `active_simd_level`, `force_simd_level` test override. |
-| `layout.hpp` / `layout.cpp` | Cache-line-aware tile-blocked matrix (`BlockedMatrix`, 64-byte aligned, zero-padded edge tiles), K-panel weight layout (`KPanelLayout`, pack/unpack f32 and i8), L2-budgeted GEMM tile selection, alignment helpers. |
-| `fused_kernels.hpp` / `fused_kernels.cpp` | Fused linear `Y = act/norm(A·Wᵀ + bias + residual)` supporting bias, residual, LayerNorm/RMSNorm (before or after activation), ReLU/GELU/SiLU/Tanh/Sigmoid, row-blocking so each weight row is shared by a row block, plus K-panel variant. Quantized fusion hooks (`QuantWeightDesc` int8/int4/int4-group, row dequantizer, per-row epilogue hook, `quant_fused_matmul`) and traffic estimator. |
-| `attention_fused.hpp` / `attention_fused.cpp` | Fused attention forward (online softmax, 64-key score tile, never materializes `[B,H,Tq,Tk]`), GQA/MQA, causal + `q_offset` cache offset + sliding window, additive mask broadcast. Fused backward recomputes softmax in passes and accumulates dQ/dK/dV deterministically without storing probabilities. |
-| `offload.hpp` / `offload.cpp` | iGPU offload abstraction: `OffloadBackend` interface, `OffloadCapabilities`, `ShaderDescriptor` + binding/access descriptors + push constants, backend registry/factories, `OffloadContext` buffer lifecycle/upload/download/dispatch, `CpuFallbackBackend` executing registered CPU shader callbacks, `decide_offload` bandwidth/FLOP/transfer model, fused-linear shader builder. |
-| `planner.hpp` / `planner.cpp` | Bandwidth-aware kernel planning: candidate comparison of scalar/unfused, SIMD-blocked, fused blocked, fused quantized and offload plans; memory vs compute time, tile selection from cache geometry, fusion bytes-saved accounting, attention tile planning with KV-bit compression accounting. |
-| `qbin_fused.hpp` / `qbin_fused.cpp` | qbin v3 section 156 (`FusedKernels`) metadata: exact 48-byte header + 128-byte `FusedKernelDesc` records, explicit little-endian encode/decode, validation (magic/version/size/alignment/enum ranges/unique IDs/hash), descriptor builders for fused linear and attention, FNV-1a descriptor hash, bandwidth-saved aggregation. |
-| `kernels.hpp` | Umbrella include. |
+| `theme.py` | `ThemeResolver`, token/theme normalisation, palette and token lookup with safe fallbacks, colour tiers (`truecolor`, `ansi256`, `ansi16`, `monochrome`), colour conversion helpers, Unicode/ASCII glyph sets, frame styles, motion and environment detection, display-width/truncate/pad/wrap helpers. |
+| `base.py` | `Line`, `Widget`, semantic-state model, accessibility (`describe`, `aria`), keyboard/mouse dispatch, live bindings, Rich/plain rendering and Textual conversion hooks. |
+| `binding.py` | `DataBinding`, `BindingHub`, `BindingRecord`, `Subscriber`, `subscribe` for observer callables, subscriptions and live-data replacement. |
+| `adapters.py` | `TextualWidgetAdapter`, `adapt`, `make_textual_adapter`, `CORE_CSS_TOKENS`, `css_variables`, `theme_stylesheet`; real Textual adapter when Textual is installed and standalone fallback adapter otherwise. |
+| `box.py` | `Box`, `BoxWidget`: state-aware framed container with title/footer, padding, tone, collapsible mode and compact narrow fallback. |
+| `panel.py` | `Panel`, `PanelWidget`: `Box`-derived titled section with eyebrow, caption, footer and selectable actions. |
+| `card.py` | `Card`, `CardWidget`: summary tile with title, body, meta, badge, selected state and primary action. |
+| `table.py` | `Column`, `Table`, `TableWidget`, `normalize_columns`: selectable/sortable data table with column priorities, responsive visibility, scrolling and live rows. |
+| `tree.py` | `TreeNode`, `Tree`, `TreeWidget`, `coerce_tree_node`, `flatten_tree`: expandable hierarchy with guides, badges, scrolling and live data. |
+| `list.py` | `ListItem`, `ListWidget`, `List`, `coerce_list_item`: single/multi-select list with filtering, scrolling, keyboard and mouse selection. |
+| `input.py` | `Input`, `InputWidget`, `FieldValidation`, `ValidatorResult`, `required`, `min_length`, `max_length`, `pattern`, `one_of`: editable text field with cursor, validation, errors and states. |
+| `select.py` | `SelectOption`, `Select`, `SelectWidget`, `normalize_options`, shared `_DropdownBase`: dropdown with typeahead, groups, scrolling and validation. |
+| `multiselect.py` | `MultiSelect`, `MultiSelectWidget`, `MultiSelectOption`: checkbox dropdown with multiple values, min/max constraints and live updates. |
+| `progress.py` | `Progress`, `ProgressWidget`: determinate and indeterminate progress with keyboard/mouse adjustment, `tick` and reduced-motion handling. |
+| `spinner.py` | `Spinner`, `SpinnerWidget`: stepped activity indicator with `tick`, pause/toggle, static reduced-motion glyph and custom frames. |
+| `sparkline.py` | `Sparkline`, `SparklineWidget`, `normalize_spark_values`: numeric trend sparkline with moving window, glyph scaling and cursor inspection. |
+| `bar_chart.py` | `BarItem`, `BarChart`, `BarChartWidget`, `normalize_bars`: horizontal bars with text values, responsive label dropping, selection and scrolling. |
+| `gauge.py` | `GaugeThreshold`, `Gauge`, `GaugeWidget`, `normalize_thresholds`: bounded meter with threshold tokens, pointer/drag/keyboard editing and text readout. |
+| `key_value.py` | `KeyValueItem`, `KeyValueEntry`, `KeyValue`, `KeyValueWidget`, `normalize_entries`: definition list with aligned pairs, wrapping, narrow stacking, selection and activation hooks. |
+| `code_block.py` | `CodeBlock`, `CodeBlockWidget`, `Token`, `resolve_language`, `tokenize_code_line`, `highlight_code_line`: dependency-free syntax highlighting, line selection, highlighting and scrolling. |
+| `diff.py` | `DiffLine`, `Diff`, `DiffWidget`, `parse_unified_diff`, `build_unified_diff`, `make_diff`: unified diff parse/build and semantic add/delete/context viewer. |
+| `toast.py` | `Toast`, `ToastWidget`, `ToastStack`, `ToastStackWidget`, `ToastHost`: transient notifications, tones, actions, manual/timeout dismissal, hover pause, pausing and reduced-motion freeze. |
+| `modal.py` | `ModalButton`, `Modal`, `ModalWidget`, `ModalScreen`, `normalize_modal_buttons`: framed dialog with focus-trapped button cycle, Escape/close control, actions and open/close lifecycle. |
+| `tabs.py` | `TabItem`, `Tabs`, `TabsWidget`, `normalize_tabs`: selectable tab strip with overflow window/arrows, closable/disabled tabs and content panel. |
+| `split_pane.py` | `Pane`, `SplitPane`, `SplitPaneWidget`, `normalize_panes`: horizontal/vertical two-pane split with draggable divider, keyboard resize, collapse/expand and responsive stacking. |
+| `_state_support.py` | `StateAction`, `normalize_actions`, `build_actions`, `render_action_rows`, `action_style`, `first_enabled`, `invoke_callback`, `wrap_state_text` and focus-highlight helper shared by state presentation widgets. |
+| `empty_state.py` | `EmptyState`, `EmptyStateWidget`: responsive empty presentation with icon, title, message and selectable actions; defaults to `empty`. |
+| `loading_state.py` | `LoadingState`, `LoadingStateWidget`: busy presentation with spinner, indeterminate/determinate progress, percent readout, tick animation and actions; defaults to `loading`. |
+| `error_state.py` | `ErrorState`, `ErrorStateWidget`: error presentation with icon, title, message, code/details, retry and actions; defaults to `error`. |
+| `__init__.py` | Public package exports for every module's `__all__` widgets, records, adapters, theme helpers and state helpers. |
 
-## Bandwidth savings (analytical, not measured)
+## Core architecture
 
-The planner and metadata use the same byte accounting:
+### Rendering model
 
-- **Fused linear epilogue**: an unfused matmul→norm/activation chain writes the
-  `M×N` f32 intermediate and reads it back once (plus a separate activation/norm
-  pass). Fusing the epilogue removes `2·M·N·4` bytes (`unfused_epilogue_extra_bytes`).
-  For a single-token Model A FFN (`d=768, f=2048`), gate+up+down remove
-  `2·(2048+2048+768)·4 = 38,912 B` per token per layer; over 12 layers this is
-  ≈0.467 MB/token, roughly 0.75% of the 62.56 MB/token 5-bit weight+head traffic
-  (≈0.93% of the 50.05 MB/token raw int4 stream). It also removes full-tensor
-  intermediate/workspace allocation pressure.
-- **Fused attention**: forward avoids materializing `[B,H,Tq,Tk]` logits and
-  probabilities; accounting charges a conservative 16 B/score saved forward
-  (32 B/score backward). For Model A decode at `C=2048` (`H=12, Tq=1`):
-  `12·1·2048·16 = 393,216 B` per layer, ≈4.72 MB/token over 12 layers
-  (≈7.5% of the 62.56 MB/token 5-bit budget). At `C=128` the saving is
-  ≈0.295 MB/token. Backward for `B=1,H=8,Tq=128,Tk=512,D=64` avoids
-  `8·128·512·32 = 16.78 MB` of score/dS traffic per call relative to stored
-  probabilities.
-- **Quantized weight stream**: int4 group `g=64` with our metadata convention
-  (`8 B` per group = 1 extra bit/param) is 5.0 effective bits/param versus
-  32-bit f32. For a `768×768` projection: 2.359 MB f32 → 0.369 MB packed+meta
-  (−84.4%). On-the-fly dequantization never materializes the f32 matrix.
-- **Offload decision**: `plan_matmul` only selects an iGPU backend when the
-  estimated device time (compute/bandwidth + explicit transfer bytes over link
-  bandwidth) beats the CPU estimate by >10%, and the working set fits device
-  buffers.
+Widgets render to `Line` objects containing styled text spans. The same render
+tree produces:
 
-## Key API contracts
+- plain text via `render_plain(width, height=...)`, with no Rich dependency;
+- Rich content via `render_rich(width)` using `Text`/`Group` when Rich is
+  available, and plain text otherwise;
+- Textual content through `TextualWidgetAdapter` when Textual is installed or
+  its standalone fallback adapter otherwise.
 
-- **SIMD dispatch**: `probe_simd()` reports compiled and best usable level;
-  `active_simd_level()` is cached and thread-safe, override with
-  `force_simd_level`/`clear_simd_override`. AVX2 functions use
-  `__attribute__((target("avx2")))` so the TU does not need `-mavx2`; results are
-  deterministic per level (accumulation order differs between scalar/NEON/AVX2).
-- **Fused linear**: `fused_linear_forward(p, cfg)` and
-  `fused_linear_forward_paneled(p, cfg, w_panels, layout)`. `row_block` shares
-  each weight row across rows; norm runs in-place on the row after accumulation
-  so the only full `M×N` output is the final tensor. Order: bias → residual →
-  (norm→act if `BeforeActivation`, else act→norm).
-- **Quantized fusion**: `QuantFusionHooks::dequantize_row` replaces the built-in
-  int8/int4/group dequantizer (e.g. SIMD unpack); `epilogue_row` can quantize
-  the fused output for the next layer. Built-in dequant is deterministic scalar.
-- **Fused attention**: tensors use `{data,sb,st,sh,sd}` element strides with
-  `sd==1`; forward/backward validate shapes, GQA divisibility, overflow-safe
-  ranges and zero all gradients before accumulation. Mask values ≤ −1e30, NaN,
-  or ±inf block a key; fully blocked rows produce zero output/gradients.
-- **Offload**: `OffloadContext::create_default()` selects
-  `$QWAN_OFFLOAD_BACKEND` or the first registered factory that constructs,
-  otherwise `CpuFallbackBackend`. CPU fallback executes shader descriptors by
-  name through `register_shader`; unknown shader names return
-  `StatusCode::Unsupported`. `ShaderDescriptor` validation enforces non-zero
-  workgroups/dispatch, ≤64 bindings, unique binding indices, ≤128 push-constant
-  bytes, and no offset+size overflow.
-- **qbin v3 metadata**: section 156 payload is `48 + 128·kernel_count` bytes;
-  `encode_fused_kernels` finalizes defaults/hashes and validates;
-  `decode_fused_kernels` rejects bad magic/version/size/count, unknown enums,
-  duplicate IDs, non-power-of-two alignment outside `[64, 2^20]`, bad tile
-  dimensions, reserved fields != 0, hash mismatch, and sorted-flag violations.
-  Attention descriptors overload `m=batch·heads`, `n=seq_q`, `k=seq_k`,
-  `group_size=head_dim`; matmul descriptors use `m,n,k` directly.
+No widget performs I/O or hard-codes palette colours/glyphs. Text markers,
+brackets, percentages, labels and roles carry meaning without relying on
+colour alone.
+
+### Theme and token resolution
+
+`ThemeResolver` is constructed through `resolve_theme(...)` and supports
+`truecolor`, `ansi256`, `ansi16` and `monochrome` tiers. Colours are resolved
+from semantic tokens with defensive lookup through the Run 4
+`studio.design.tokens` package, then `design.tokens`, then the resolver's
+internal dark/light/high-contrast fallbacks. Theme names are normalised, and
+resolver instances can be derived for another theme/tier/density/motion mode.
+
+The resolver supplies semantic colour styles, frame characters
+(rounded/square/heavy/double/ASCII), spinner frames, sparkline levels, status
+glyphs and their ASCII equivalents, display width, truncation, padding and
+wrapping. `env_reduced_motion()` checks motion environment/CI/screen-reader
+signals; `env_ascii_glyphs()` checks explicit ASCII mode and output encoding.
+Colour conversion helpers (`parse_hex`, `rgb_to_hex`, `rgb_to_ansi256`,
+`rgb_to_ansi16`) support tier fallback and the adapter's CSS variable/style
+generation.
+
+### State model
+
+Every widget inherits `Widget` and exposes all eight semantic states:
+`default`, `hover`, `focus`, `active`, `disabled`, `loading`, `error` and
+`empty`. State precedence is:
+
+`disabled > loading > error > empty > active > focus > hover > default`.
+
+All states are reachable through `set_state` and targeted setters such as
+`focus`, `blur`, `set_loading`, `set_error`, `clear_error`, `set_empty`,
+`set_disabled` and `clear_states`. Rendering resolves state-specific tokens,
+borders, backgrounds, selected markers and focus indicators. `Box`, `Panel`,
+`Card`, `Table`, `Tree`, `List`, inputs/dropdowns, progress/spinner, charts,
+gauges, key/value, code/diff, toast, modal, tabs and split panes all implement
+state-aware rendering in addition to their widget-specific visual language.
+
+`EmptyState`, `LoadingState` and `ErrorState` default their semantic flags to
+`empty`, `loading` and `error` respectively so they open on their dedicated
+presentation, while still supporting the other states. Their custom renderers
+draw the dedicated icon/title/message/action layout for those semantic states.
+Focus remains visibly indicated over those default semantic states through a
+textual focus marker, focus-styled title and focus style on the selected action;
+the semantic `state` property still follows the precedence above.
+
+### Accessibility and interaction
+
+`Widget` provides an accessible label fallback (`accessible_label`), a
+human-readable `describe()` summary and an `aria()` dictionary. Widgets enrich
+`aria()` with roles such as `dialog`, `tablist`, `progressbar`, `status`,
+`alert`, `group` and `region`, plus selected index/labels, bounds, ratios,
+orientation, expanded/collapsed, disabled and busy metadata where applicable.
+
+All widgets support keyboard and mouse interaction:
+
+- Arrow keys navigate/select; Home/End jump; PageUp/PageDown page; Enter/Space
+  activate or submit; Escape cancels/closes/dismisses; Tab/Shift+Tab participate
+  in focus/action cycling where the widget owns a composite control.
+- Character keys provide typeahead in selects/multiselects and direct edit or
+  shortcut operations in gauges, diffs, tabs and split panes.
+- Mouse hover/move updates hover highlights, click selects/activates, press and
+  release drive active state, and drag resizes/divides split panes or gauges.
+- Disabled widgets reject activation/edit events while retaining state-aware
+  rendering. Selected rows, actions, tabs, options and diff/table changes use
+  text markers and semantic styling.
+
+### Live data binding
+
+`Widget.bind(binding, emit_immediately=True)` accepts observer callables,
+iterables or binding objects and tracks `BindingRecord` subscriptions.
+`BindingHub`, `DataBinding`, `subscribe` and `BindingRecord` support reusable
+observable stores and unsubscribe/close cleanup. Every data-driven widget
+exposes `set_data(...)` (plus widget-specific setters) and normalises mappings,
+sequences, records or scalar payloads without needing a UI event loop.
+
+Callbacks are tolerant of narrower signatures via the `_state_support`
+helpers/base emitters: `on_change`, `on_select`, `on_activate`, `on_submit`,
+`on_action`, `on_close`, `on_resize`, `on_collapse`, `on_dismiss`, `on_tick`
+and validator callbacks are supported.
+
+### Textual adapters
+
+`adapt(widget)` / `make_textual_adapter(widget)` create a real Textual widget
+subclass when Textual is importable, or a standalone fallback adapter with the
+same API otherwise. Adapters forward focus/blur, hover/leave, keys, clicks and
+render requests to the wrapped widget, keep `can_focus` in sync, expose
+plain rendering, and expose `css_variables` plus `theme_stylesheet` generated
+from the resolver's tokens.
+
+## Widget catalog and responsive behavior
+
+| Widget | Public exports | Key behavior |
+|---|---|---|
+| Box | `Box`, `BoxWidget` | Framed container; title/footer inset, padding, tone, collapse/expand; falls back to compact content-only rendering at very narrow widths. |
+| Panel | `Panel`, `PanelWidget` | Titled section with eyebrow, caption, footer and keyboard/mouse action rows; wraps/truncates and compacts to narrow layout. |
+| Card | `Card`, `CardWidget` | Compact summary tile with badge/meta/selection and primary action; compact single-column layout below its threshold. |
+| Table | `Column`, `Table`, `TableWidget`, `normalize_columns` | Selectable rows, sorting, column priorities and responsive column dropping/truncation, scrolling and live rows. |
+| Tree | `TreeNode`, `Tree`, `TreeWidget`, `coerce_tree_node`, `flatten_tree` | Expand/collapse hierarchy with guides, badges, disabled nodes, scrolling, keyboard/mouse navigation and live roots. |
+| List | `ListItem`, `ListWidget`, `List`, `coerce_list_item` | Single/multi selection, filtering, disabled items, scroll window, keyboard/mouse selection and live items. |
+| Input | `Input`, `InputWidget`, `FieldValidation`, `ValidatorResult`, validators | Editable value with cursor, validation errors, clear/set value, submit/change callbacks and state-aware rendering. |
+| Select | `SelectOption`, `Select`, `SelectWidget`, `normalize_options` | Dropdown with groups, disabled options, typeahead, option scrolling, selection/submit callbacks and validation. |
+| MultiSelect | `MultiSelect`, `MultiSelectWidget`, `MultiSelectOption` | Checkbox dropdown; Space toggles, Enter confirms, min/max selected validation, clear/selected value APIs and summary text. |
+| Progress | `Progress`, `ProgressWidget` | Determinate/indeterminate bar, keyboard/mouse adjustment, tick animation and static reduced-motion rendering. |
+| Spinner | `Spinner`, `SpinnerWidget` | Tick-driven frames, custom frames, toggle active/pause and static reduced-motion glyph. |
+| Sparkline | `Sparkline`, `SparklineWidget`, `normalize_spark_values` | Scaled spark glyphs, moving sample window, cursor inspection by keyboard/mouse, text value readout and live samples. |
+| BarChart | `BarItem`, `BarChart`, `BarChartWidget`, `normalize_bars` | Horizontal bars with text values, selection, scrolling, responsive label dropping and live bar data. |
+| Gauge | `GaugeThreshold`, `Gauge`, `GaugeWidget`, `normalize_thresholds` | Bounded scalar meter with threshold zones, text readout, direct edit via keys/click/drag and live value/bounds. |
+| KeyValue | `KeyValueItem`, `KeyValueEntry`, `KeyValue`, `KeyValueWidget`, `normalize_entries` | Aligned key/value rows on wide terminals, stacked wrapped pairs when narrow, scrolling/selection and copy hook. |
+| CodeBlock | `CodeBlock`, `CodeBlockWidget`, `Token`, helpers | Dependency-free tokenizer/highlighter for common languages, line numbers/selection, highlighted lines, scrolling and live source/language. |
+| Diff | `DiffLine`, `Diff`, `DiffWidget`, parsing/building helpers | Unified diff parser/builder, add/delete/context semantic styling, stats, line gutters, change navigation and scrolling. |
+| Toast | `Toast`, `ToastWidget`, `ToastStack`, `ToastStackWidget`, `ToastHost` | Tone-aware transient notifications, actions, hover/pause, tick-driven timeout, dismissal callbacks, stack navigation/scrolling and live toast replacement. |
+| Modal | `ModalButton`, `Modal`, `ModalWidget`, `ModalScreen`, `normalize_modal_buttons` | Framed dialog, focus-trapped/cycling buttons, Tab/Shift+Tab, Escape/close control, click activation, button disabled states and open/close lifecycle. |
+| Tabs | `TabItem`, `Tabs`, `TabsWidget`, `normalize_tabs` | Selectable tabs with overflow window/arrows, badges, disabled/closable tabs, close callbacks, content panel and live tabs/active selection. |
+| SplitPane | `Pane`, `SplitPane`, `SplitPaneWidget`, `normalize_panes` | Horizontal/vertical split, draggable/clickable divider, keyboard ratio resize and clamp, pane collapse/expand, responsive stacking below `stack_below` and natural vertical height. |
+| EmptyState | `EmptyState`, `EmptyStateWidget` | Centered icon/title/message/actions on wide terminals; left-aligned stacked layout below `compact_below`; defaults to `empty`. |
+| LoadingState | `LoadingState`, `LoadingStateWidget` | Spinner + title/message + determinate/indeterminate progress and optional cancel/actions; tick-driven; defaults to `loading` and freezes spinner under reduced motion. |
+| ErrorState | `ErrorState`, `ErrorStateWidget` | Error icon/title/message/code/details and Retry/other actions; responsive centered/stacked layout; defaults to `error`; supports retry shortcut. |
+
+The package `__init__.py` exports every public name from the module `__all__`
+declarations, including record dataclasses, normalisers, validators, theme and
+state helpers, adapter functions and all widget aliases.
+
+## Reduced-motion and timer behavior
+
+All animation is host-driven through `tick(dt_ms)`; there are no wall-clock
+timers or background tasks.
+
+- `Progress.tick`: advances only when indeterminate/loading and motion is
+  allowed; static under reduced motion.
+- `Spinner.tick`: advances frames only when active, enabled and motion is
+  allowed; renders a static glyph under reduced motion.
+- `LoadingState.tick`: advances spinner phase/frames only when not disabled,
+  not error/empty and motion is allowed; uses a static spinner fallback under
+  reduced motion.
+- `Toast.tick`: pauses while hovered or explicitly paused, freezes under
+  reduced motion (hosts can still dismiss manually), and invokes dismissal
+  exactly once when the countdown expires.
+- `ToastStack.tick`: ticks each contained toast, honors hover-paused toasts and
+  clamps selection/scroll after removals.
 
 ## Integration notes
 
-1. **Build wiring** (outside owned paths): root `CMakeLists.txt` currently globs
-   `src/runtime/dense/*.cpp`, `ops/*.cpp`, `attention/*.cpp`, `loader/*.cpp`.
-   Add `${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/kernels/*.cpp` to the runtime
-   source list; no third-party libraries or extra link flags are needed.
-2. **Existing runtime**: the kernels namespace is standalone (`qwan::kernels`)
-   to avoid conflicting with `qwan::dense` / `qwan::runtime::attention` types.
-   Adapters should copy/convert tensor views (`data`, strides) and map
-   `dense::Activation` to `ActivationKind`. `fused_linear_forward_paneled`
-   consumes weights packed with `pack_kpanels_f32` from the loader/mmap view;
-   quantized weights can be fed directly from qbin packed spans.
-3. **qbin writer/reader**: emit section 156 with `record_size=128`,
-   `payload_version=1`, 64-byte section alignment, `count=kernel_count` and set
-   header flag `FUSED_PLANS` (bit 7) when present. Use
-   `FusedKernelTable`/`encode_fused_kernels`; decoded tables feed planner hints
-   and `FusedKernelDesc::bandwidth_saved_bytes` for report accounting.
-4. **SIMD build controls**: default builds auto-detect AVX2/NEON at runtime; use
-   `-DQWAN_NO_AVX2` or `-DQWAN_NO_NEON` for baseline/portable builds. `probe_simd()`
-   populates `HardwareProfile::simd` in `make_hardware_profile`.
-5. **Offload backend plug-in**: register a factory with
-   `register_offload_backend_factory("igpu", factory)`; implement
-   `OffloadBackend` (create/destroy/write/read/dispatch/flush). For CPU-only
-   tests, register callback functions on `CpuFallbackBackend` for
-   `kShaderFusedLinear`, `kShaderFusedAttentionFwd`, `kShaderFusedAttentionBwd`,
-   `kShaderQuantMatMul`. `decide_offload` expects real capability numbers; do
-   not report offload unless a non-CPU backend reports `supports_compute_shaders`
-   with non-zero bandwidth/FLOPs.
-6. **Threading**: kernels are single-threaded deterministic building blocks;
-   parallelism belongs to the scheduler/planner (`HardwareProfile::threads`
-   affects compute-time estimates only). Attention gradients are accumulated in
-   a fixed `(b, head, q, k)` order.
+1. Import widgets and helpers from `studio.design.widgets` or individual
+   modules such as `studio.design.widgets.table`.
+2. Render with `widget.render_plain(width)` for dependency-free output or
+   `widget.render_rich(width)` for Rich output; use `widget.render_lines(width)`
+   when composing line-level layouts.
+3. Bind live data with `widget.bind(source)` and/or call `widget.set_data(...)`;
+   hosts provide `on_change`, `on_select`, `on_activate`, `on_action`,
+   `on_submit`, `on_close` and validator callbacks.
+4. Forward events with `handle_key(...)` and
+   `handle_mouse(row, col, button, action)`; hosts drive animation with
+   `tick(dt_ms)`.
+5. For Textual apps, wrap a widget with `adapt(widget)` and use
+   `theme_stylesheet(widget)`/`css_variables(widget)` for theme CSS values. The
+   same adapter API works when Textual is absent.
+6. Pass a theme name, `ThemeResolver`, tier, density, ASCII and reduced-motion
+   options to widget construction, or use `set_theme(...)` /
+   `set_reduced_motion(...)`. Token resolution degrades safely while sibling
+   Run 4 token modules are still landing.
 
-## Caveats
+## Verification and limitations
 
-- Per task hard rules, nothing was compiled, executed, or benchmarked. Correctness
-  and performance numbers above are analytical from the implementation's byte
-  formulas, not measurements; QA must compile and run tolerance tests before
-  claims.
-- Fast paths are not hand-tuned assembly: AVX2/NEON vectorize dot/AXPY/scale/
-  sum/max-abs, while norm/activation/softmax outer loops remain scalar and are
-  auto-vectorization candidates. Attention forward/backward use SIMD dot/AXPY
-  per head row with scalar tiling.
-- The fused linear kernel's current `row_block` cap is 64; for prefill with
-  large `M`, set `cfg.row_block` near the planner's `block_m` (clamped) to
-  approach the planner's weight-read-once assumption.
-- `qbin-v3.md` does not specify field layouts inside sections 155–157; the
-  48/128-byte record sizes and field semantics defined here are this run's
-  proposal and must stay synchronized with the qbin writer/reader implementers.
+- No execution environment was used for build/compile/run/test/lint checks by
+  instruction; correctness was checked by code review, export cross-checking
+  against every module `__all__`, and source-level inspection of event paths,
+  state dispatch and rendering fallbacks.
+- `docs/spec/studio-design.md` was unavailable; `cli-theme.md`, the existing
+  design widgets and the Run 4 tokens were the available references.
+- The Run 4 token package was still evolving during implementation, hence the
+  defensive resolver with internal fallbacks rather than hard token imports.
+- Widgets intentionally do not perform filesystem/network/clipboard I/O; host
+  callbacks handle copy, persistence, navigation and external side effects.
+- `Toast`/`Spinner`/`Progress`/`LoadingState` require host-called `tick(dt_ms)`
+  for animated behavior; no implicit timers are spawned.
+- `cli/src/studio/design/tokens/` and `docs/swarm/claims.md` were not edited;
+  the completed A08 claim is recorded in this owned report.
+
+## Own A08 commits
+
+Implementation commits (20 before this report commit):
+
+1. `1915b78` — A08: add studio widget theme, state base, bindings, and adapters
+2. `17c4bfd` — A08: add box, panel, and card widgets with stateful frames
+3. `a0cc5fd` — A08: add table, tree, and list widgets with navigation and live data
+4. `e6b5973` — A08: add input, select, and multiselect form widgets with validation
+5. `c674b95` — A08: add progress and spinner widgets with motion fallbacks
+6. `91b3a76` — A08: add sparkline widget with cursor inspection and live samples
+7. `c8f6ff2` — A08: add bar chart widget with responsive labels and live data
+8. `00e2dd1` — A08: add threshold-aware gauge widget with pointer interaction
+9. `b3f0999` — A08: add key-value widget with responsive pairs and selection
+10. `4943f4b` — A08: add code block widget with dependency-free highlighting
+11. `1ad9d4f` — A08: add diff widget with unified parsing and change navigation
+12. `579df27` — A08: add toast and host with timers, pause, and actions
+13. `737d0e8` — A08: add modal dialog with focus-trapped actions and close paths
+14. `ee04fb7` — A08: add tabs widget with overflow window and closeable panels
+15. `20fbde2` — A08: add resizable split pane with drag, collapse, and responsive layout
+16. `50aa10a` — A08: add shared state actions and empty-state widget
+17. `b56eef3` — A08: add loading-state widget with spinner, progress, and actions
+18. `eee6821` — A08: add error-state widget with details, code, and retry
+19. `3ff1215` — A08: export all studio widgets and helpers from package
+20. `5705d5d` — A08: freeze toast timers under reduced motion
+
+This report is committed as the final A08 commit.
