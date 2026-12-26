@@ -190,3 +190,21 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
   `--help`, `doctor`, `update`, and `project`.
 - Swarm agents do not compile, build, run, test, check, or lint during this
   specification pass; verification is by inspection only.
+
+## Run 4 — Notification / Toast System
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A15 | Notification / Toast System | `cli/src/studio/shell/toasts/`, `docs/swarm/A15-report.md` | claimed — implementing toast queue, severities, stacking, auto-dismiss, actions, history, persistent notifications, notification center, opt-in sound hooks, keyboard/mouse, empty/loading/error/help states, plain/16-color fallback |
+
+### Run 4 A15 conventions
+
+- `cli/src/studio/shell/toasts/` is self-contained: standard library only at
+  import time; Rich/Textual remain lazy optional layers. It may import the
+  existing Run 3 shell theme/glyph/canvas/models modules read-only but MUST NOT
+  edit them.
+- Existing Run 3 `cli/src/studio/shell/notifications.py` remains owned by its
+  Run 3 agent; the A15 package provides the new Run 4 notification system and
+  integration contract without modifying that file.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass;
+  verification is by inspection only.
