@@ -75,6 +75,15 @@ _SPARKS_ASCII: Tuple[str, ...] = ("_", "_", ".", ".", "-", "-", "+", "#")
 _SHADES: Tuple[str, ...] = (" ", "░", "▒", "▓", "█")
 _SHADES_ASCII: Tuple[str, ...] = (" ", ".", ":", "#", "#")
 
+
+def _cell_fill(pattern: str, cells: int, ambiguous_width: int = 1) -> str:
+    """Repeat *pattern* and clip to exactly *cells* display cells."""
+    if cells <= 0 or not pattern:
+        return ""
+    unit = max(1, text_width(pattern, ambiguous_width))
+    count = (cells + unit - 1) // unit
+    return truncate_text(pattern * count, cells, "", ambiguous_width=ambiguous_width)
+
 QWAN_WORDMARK_BLOCK: Tuple[str, ...] = (
     " ███  █   █  ███  █   █",
     "█   █ █   █ █   █ ██  █",
@@ -274,19 +283,14 @@ class GlyphSet:
         if label:
             label_text = f" {label} "
             if self.width(label_text) >= width:
-                return pattern * max(1, width // max(1, self.width(pattern)))
+                return _cell_fill(pattern, width, self.ambiguous_width)
             remaining = width - self.width(label_text)
             left = remaining // 2
             right = remaining - left
-            left_s = (pattern * ((left // max(1, self.width(pattern))) + 1))[:left]
-            right_s = (pattern * ((right // max(1, self.width(pattern))) + 1))[:right]
-            # pad in cells for multi-char ASCII patterns
-            left_s = self.pad("", left - self.width(left_s)) + left_s
-            right_s = right_s + self.pad("", right - self.width(right_s))
+            left_s = _cell_fill(pattern, left, self.ambiguous_width)
+            right_s = _cell_fill(pattern, right, self.ambiguous_width)
             return left_s + label_text + right_s
-        step = max(1, self.width(pattern))
-        count = max(1, (width + step - 1) // step)
-        return (pattern * count)[: width if step == 1 else None]
+        return _cell_fill(pattern, width, self.ambiguous_width)
 
     # -- progress / charts -------------------------------------------------
     def progress_bar(
