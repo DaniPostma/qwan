@@ -249,6 +249,23 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
 - No agent compiles, builds, runs, tests, checks, or lints during this pass;
   verification is by inspection only.
 
+## Run 4 — Chat / Run View
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A38 | Chat / Run View | `cli/src/studio/views/chat/`, `docs/swarm/A38-report.md` | claimed — implementing interactive chat/run view: prompt toolbar, streaming render, token stats, history, multi-session, save/load, slash commands, inline retrieval preview, tool call rendering, reasoning visibility toggle, personality indicator, keyboard+mouse, empty/loading/error/help states, plain/16-color fallback |
+
+### Run 4 A38 conventions
+
+- `cli/src/studio/views/chat/` is self-contained: standard library only at
+  import time; Rich/Textual remain lazy optional layers. It may import the
+  existing Run 3 shell/design modules read-only but MUST NOT edit them.
+- The view is local-only: no external AI service, hosted API, network call,
+  telemetry, or remote model fetch. Pluggable local backends are injected;
+  the standalone demo backend is explicitly labeled as local echo/demo.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass;
+  verification is by inspection only.
+
 ## Run 4 — Error / Diagnostics UX
 
 | Agent | Role | Owned paths | Status |
@@ -280,4 +297,18 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
 - `cli/src/studio/views/retrieval/search/` is self-contained: standard library only at import time; Rich/Textual remain lazy optional layers. It reads the Run 4 shell app retrieval snapshot models, shell canvas/theme/glyph modules, and design tokens read-only and MUST NOT edit them.
 - Hybrid search renders lexical and neural result lanes side by side with a fused ranking lane; every score exposes raw/normalized/weight/availability components and never turns unavailable components into zero.
 - All search data comes from an injected local search service or explicit deterministic fixture marked `DEMO DATA`; no network, telemetry, model download, or third-party AI dependency.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass; verification is by inspection only.
+
+## Run 4 — Similarity / Neighbor Explorer (A28)
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A28 | Similarity / Neighbor Explorer | `cli/src/studio/views/retrieval/similarity/`, `docs/swarm/A28-report.md`, claims entry in `docs/swarm/claims.md` | in progress — query-by-example, nearest neighbors, distance distribution, cluster map, index-version drift, anomaly highlighting, keyboard+mouse, empty/loading/error/help states, plain/16-color fallback, live chart visuals |
+
+### Run 4 A28 conventions
+
+- `cli/src/studio/views/retrieval/similarity/` is self-contained: standard library only at import time; Rich/Textual remain lazy optional layers. It reads design tokens, glyphs, widgets, and shell models read-only and MUST NOT edit them.
+- All data is local and deterministic: explicit JSON/JSONL index files, injected local service, or fixtures marked `DEMO DATA`; no network, telemetry, remote model, or third-party AI dependency.
+- Similarity, anomaly, cluster, and drift values are computed locally from index vectors and labeled with their method; unavailable or empty data is never coerced to a plausible zero.
+- `docs/swarm/A28-report.md` is rewritten for the Run 4 similarity explorer, superseding the Run 3 A28 compiler-backend report that previously occupied that path.
 - No agent compiles, builds, runs, tests, checks, or lints during this pass; verification is by inspection only.
