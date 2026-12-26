@@ -1490,6 +1490,183 @@ preview before commit:
   onboarding writes `ui.theme` to project config only if the user did not pick
   "keep default".
 
+---
+
+## 8. Empty, loading, error, and help standards
+
+### 8.1 Voice and copy rules
+
+Studio's voice is calm, direct, and specific — Anthropic-warm without
+cuteness, NVIDIA-precise without jargon dumps. Rules:
+
+- Sentence case for labels, headings, buttons, toasts, and empty states. No
+  exclamation marks. No anthropomorphizing the app ("Oops!", "I think…").
+- Lead with the **fact**, then the **cause** if known, then the **next action**.
+  Active voice, present tense, second person only when instructing
+  ("Add a corpus folder to build an index").
+- Always name the concrete object: file path, model name, index name, project,
+  command. Prefer `index "notes"` over `the index`.
+- Explain what a term means the first time in onboarding/help: qbin, corpus,
+  chunk, embedding, hybrid retrieval, RAG, adapter, trace.
+- Never blame the user ("Invalid input") — state the requirement and the
+  received value when safe ("Top-k must be between 1 and 50 (got 100)").
+- Local/offline truth: say "local index", "on this machine", "no network
+  request leaves this app" only where true. Never imply cloud sync or hosted
+  AI. Demo/mock data is labeled `DEMO DATA` in the same visual region and never
+  presented as measured output.
+- Numbers: use thousands separators in human text; show units with one space;
+  percentages with `%`; times with explicit zone or relative age. When an
+  estimate is shown, label it `estimated` and keep exact figures in detail.
+- Avoid unqualified "failed" without a subject; use `✕ Index rebuild failed
+  (E_INDEX_LOCKED)`.
+
+### 8.2 Empty states
+
+Every pane that can have zero items MUST define an empty state. Anatomy,
+centered in the pane (or left-aligned in a table body if narrow):
+
+1. Muted glyph `○` (ASCII `o`) or a semantic station glyph at `ink.muted`.
+2. Bold sentence-case title naming what is absent (`No index yet`,
+   `No candidates matched`, `No checkpoints saved`).
+3. One or two sentences of guidance: why it is empty and what to do next.
+4. One primary action (button or exact command hint with keycap), optionally a
+   secondary link (`Learn about indexing` → local help topic). Actions are
+   focusable and keyboard-activatable; no dead decorative art.
+
+Empty-state taxonomy (must not be conflated):
+
+| Kind | Example title | Guidance pattern |
+|---|---|---|
+| First-run / nothing created | `No project open` | `Run qwan init to create qwan.json and folders.` + `[ Initialize project ]` |
+| Nothing built yet | `No index yet` | `Add sources to the corpus, then build an index to search locally.` + `[ Ingest sources ]` |
+| No results | `No candidates matched "foo"` | `Try a shorter query, widen scope to the full corpus, or check the active filters.` + `[ Clear filters ]` |
+| Nothing selected | `Select a candidate` | `Choose a row to inspect its score breakdown, source passage, and citations.` |
+| Feature not applicable | `No adapters in this project` | `Training can save an adapter to adapters/.` + `[ Open Train ]` |
+| Plugin/extension absent | `No plugins installed` | `Plugins are local packages that can add views or themes.` + `[ Open plugins folder ]` |
+| Disabled by state | `Index unavailable` | Explain dependency (`Compile a model first` / `Add a model artifact`) + primary CTA. |
+
+Empty states MUST NOT use sad-face illustrations, exclamation marks, fake
+placeholder rows that look like real data, or zero-value charts presented as
+data. A pane with zero rows shows the empty state, not a bare header.
+
+### 8.3 Loading states
+
+- No full-screen spinner on a running app. Initial app boot may show a single
+  centered brand + `Loading workspace…` with a bounded timeout and error
+  recovery.
+- Pane-level loads: preserve the previous content when refreshing; show an
+  inline spinner + verb/object (`Refreshing index health…`, `Loading
+  tensors…`) in the pane header after 150 ms. First load with known shape may
+  show static skeleton rows (§6.5); unknown shape shows centered spinner +
+  label.
+- Long operations (compile, train, ingest, index rebuild, query over large
+  corpus, benchmark): show stage name, determinate progress when known
+  (percent + counts), elapsed time (1 Hz), and a **Cancel** action. Cancel is
+  Ctrl-C and a visible button in the pane; cancellation is honest (status
+  `cancelling…`, terminal state `cancelled`, partial artifacts labeled).
+- Loading must resolve: every async operation has a timeout/error path, a
+  terminal success/error/cancel state, and a max spinner duration before the
+  "Still working" banner (5 s stage detail; 30 s still-working notice + log
+  link).
+- Never show a progress bar that animates without real progress. If exact
+  progress is unknown, use indeterminate spinner + counts processed.
+- Optimistic UI is allowed only for local reversible toggles with rollback on
+  failure; destructive/irreversible operations show explicit `Working…` and
+  disable repeat activation.
+
+### 8.4 Error states
+
+Every error presents: **(1) code**, **(2) plain headline**, **(3) what
+happened**, **(4) consequence/current state**, **(5) next action**, and
+**`[Copy details]`** where technical detail exists.
+
+- **Inline field validation**: message under the field with `!` glyph and
+  `signal.danger` text; field border may use `border.danger` as a secondary
+  cue, never the only cue. Input remains editable; submit disabled with reason
+  or enabled to show all errors on submit; focus moves to first invalid field
+  with an announced summary.
+- **Pane error panel**: `ErrorPanel` with `✕ error[E_CODE]` lead, wrapped
+  detail, hint, actions `[Retry]` (only if retryable), `[Copy details]`,
+  `[Open logs]`; plugin/widget errors are contained to their pane. Tracebacks
+  live in logs, never in the panel; `--debug`/log view may show them.
+- **Toast errors**: transient/background failures use sticky error toasts
+  (with code, one-line message, optional action), never auto-dismiss; they
+  enter notification history (`F8`); modal-blocking errors use a modal only for
+  user-initiated actions that cannot proceed, never from background events.
+- **Backend/native failures**: map to stable `E_BACKEND_*` codes, show the
+  command/tool name, exit code if available, log path, and retry only if
+  idempotent; never print raw stack trace as primary copy. Missing
+  binary/toolchain shows actionable local install hint (`qwan install
+  --from …` / installer guidance) rather than "unexpected error".
+- **Integrity errors** (qbin checksum/malformed index): `✕ error[E_INTEGRITY]`
+  with artifact path, expected/actual short hash, and safe action `Verify
+  artifact`; never offer "ignore and continue" silently for integrity.
+- **Permission/disk errors**: state path, operation, and whether partial
+  writes were prevented (atomic write contract); offer `Choose another
+  location`/`Open logs` as appropriate.
+- **Cancellation** is not an error panel: status `cancelled`, affected pane
+  returns to its prior content, partial results clearly labeled and kept per
+  the operation contract.
+- **Offline/unavailable**: if an optional local service is down, show
+  `offline`/`not running` with `Start`/retry guidance; no automatic network
+  fallback.
+- Error copy never includes raw user secrets; redact paths/keys per redaction
+  policy and offer copy details with the same redaction note where relevant.
+
+### 8.5 Help and discoverability
+
+Help is a first-class surface with three tiers:
+
+1. **Inline** — one-line helper text under inputs, placeholder examples (not
+   labels), key hints row derived from live keymap, status-bar hints, empty
+   state guidance, and contextual descriptions in detail panes.
+2. **Contextual** — `?`/`F1` help overlay (§5.2) with tabs Overview,
+   Navigation, Screen, Commands, Mouse & Keys; every screen contributes its
+   screen-specific actions from live metadata. Help is searchable (`/`),
+   keyboard-navigable, and never executes destructive actions. It reflects
+   remapped/unbound keys, plugin actions, and active keymap (`default`/`vim`).
+3. **Deep** — local docs links (`qwan help …`, docs paths) and the onboarding
+   "Why so many knobs?" explainer. Links open local docs/help topics or show
+   the exact path; no dead external URLs, no hosted AI help.
+
+Help content requirements: each screen has a one-line summary, 3–5 key hints
+present in the hint row, every action has a palette entry with description and
+effective keys, every error code has a help topic mapping, and every widget
+with non-obvious behavior documents its keys in the help overlay and
+`accessible_summary`. Tooltip-only discovery is never the sole route.
+
+### 8.6 Confirmations, notifications, and status messages
+
+- Destructive confirmations state object + count + consequence + reversibility
+  (`Delete 3 adapters? This removes adapters/foo. This cannot be undone.`),
+  default focus Cancel, danger button label verb (`Delete 3 adapters`), Esc/Ctrl-C
+  cancel. Non-destructive confirmation may default to primary.
+- Confirmation by typing is reserved for catastrophic actions (e.g. purge all
+  project data), never routine deletes.
+- Success feedback is a concise toast/status (`✓ Index built · 1,240 chunks in
+  1.8 s`) and updated state, not a modal. Errors are never silently swallowed.
+- Toast max 4; newest top; errors sticky; warning 6 s; info/success 4 s; dwell
+  pauses while a modal is open; no toast steals focus. Every toast has a
+  keyboard route via notification center/palette.
+- Status bar transient message lasts 4 s then reverts to context summary;
+  errors persist until resolved/dismissed. Text always states the current
+  state, not just the last command.
+
+### 8.7 Standard microcopy examples (normative style reference)
+
+| Situation | Good copy | Avoid |
+|---|---|---|
+| No index | `No index yet` / `Add sources, then build the local index to enable search.` | `Nothing here!` |
+| Index stale | `Index is stale · built 2h ago · 4 sources changed` / `[Rebuild index]` | `Warning: index old` |
+| Query empty | `No candidates matched "alpha beta"` / `Filters: corpus=docs, model=local-q4.` / `[Clear filters]` | `No results` |
+| Query error | `✕ error[E_BACKEND_INDEX] Query could not run` / `The index file is unreadable (checksum mismatch).` / `[Verify index] [Copy details]` | `Something went wrong` |
+| RAG ungrounded | `Answer is not grounded` / `No citation supported 2 of 3 claims. Review sources before using this answer.` | `Hallucination detected` |
+| Ingest running | `Ingesting 12 of 48 documents · 3 failed` / `[Pause] [View failures]` | `Working…` |
+| Disabled action | `Rebuild disabled while index is building` | `Disabled` |
+| Onboarding | `Everything stays on this machine. You can change these settings later.` | `Unlock the power of AI!` |
+| Quit during job | `Leave while training is running?` / `The run will be cancelled and the latest checkpoint kept.` / `[Stay] [Cancel run and leave]` | `Are you sure?` |
+
+
 
 
 
