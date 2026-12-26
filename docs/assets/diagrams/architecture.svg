@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 900" width="1400" height="900" role="img" aria-labelledby="title desc">
+  <title id="title">QWAN Run 2 architecture</title>
+  <desc id="desc">Datasets and qms specs flow through compiler passes into qbin v2 sections, producing one model.qbin file loaded by a local mmap runtime.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#57e3c2"/></marker>
+    <marker id="arrow-dim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#6f7f94"/></marker>
+    <style>
+      .panel{fill:#0f1620;stroke:#223044;stroke-width:2}
+      .sub{fill:#0b111a;stroke:#223044;stroke-width:1.5}
+      .h{fill:#e8eef6;font-family:'DejaVu Sans',Arial,sans-serif;font-weight:700}
+      .m{fill:#9aa9bd;font-family:'DejaVu Sans Mono',Consolas,monospace}
+      .mt{fill:#e8eef6;font-family:'DejaVu Sans Mono',Consolas,monospace}
+      .tag{fill:#57e3c2;font-family:'DejaVu Sans Mono',Consolas,monospace;font-weight:700;letter-spacing:1.6px}
+      .pth{fill:none;stroke:#57e3c2;stroke-width:2.5;marker-end:url(#arrow)}
+      .pthd{fill:none;stroke:#6f7f94;stroke-width:2;stroke-dasharray:6 6;marker-end:url(#arrow-dim)}
+    </style>
+  </defs>
+  <rect width="1400" height="900" fill="#080c12"/>
+  <rect x="1" y="1" width="1398" height="898" rx="18" fill="none" stroke="#223044"/>
+
+  <text x="44" y="52" class="h" font-size="28">QWAN v2 architecture</text>
+  <text x="44" y="78" class="m" font-size="14">authoring → compile pipeline → one qbin v2 bundle → local mmap runtime</text>
+  <rect x="1090" y="34" width="266" height="36" rx="18" fill="#131c28" stroke="#223044"/>
+  <text x="1110" y="58" class="m" font-size="13" fill="#57e3c2">Python 3.11+ · Textual + Rich · local-only</text>
+
+  <!-- Authoring -->
+  <rect x="40" y="104" width="282" height="368" rx="14" class="panel"/>
+  <text x="62" y="136" class="tag" font-size="13">1 · AUTHORING INPUTS</text>
+  <rect x="62" y="154" width="238" height="42" rx="8" fill="#131c28" stroke="#2c3f57"/>
+  <text x="76" y="180" class="mt" font-size="14">model.qms <tspan class="m">spec</tspan></text>
+  <rect x="62" y="206" width="238" height="42" rx="8" fill="#131c28" stroke="#2c3f57"/>
+  <text x="76" y="232" class="mt" font-size="14">dataset/ <tspan class="m">train.bin</tspan></text>
+  <rect x="62" y="258" width="238" height="42" rx="8" fill="#131c28" stroke="#2c3f57"/>
+  <text x="76" y="284" class="mt" font-size="14">tokenizer config <tspan class="m">BPE / unigram</tspan></text>
+  <rect x="62" y="310" width="238" height="42" rx="8" fill="#131c28" stroke="#2c3f57"/>
+  <text x="76" y="336" class="mt" font-size="14">patterns / reasoning <tspan class="m">optional</tspan></text>
+  <text x="62" y="378" class="m" font-size="12">qwan init → template · qwan train → checkpoints</text>
+  <text x="62" y="397" class="m" font-size="12">Trained tensors re-enter the same compiler path.</text>
+  <text x="62" y="428" class="m" font-size="12" fill="#6f7f94">A07 tokenizer trainer emits sections 16–19.</text>
+  <text x="62" y="447" class="m" font-size="12" fill="#6f7f94">A10 index builder emits sections 64–70.</text>
+
+  <!-- Compiler -->
+  <rect x="366" y="104" width="388" height="368" rx="14" class="panel"/>
+  <text x="388" y="136" class="tag" font-size="13">2 · COMPILER PIPELINE</text>
+  <rect x="388" y="154" width="344" height="66" rx="10" class="sub"/>
+  <text x="404" y="180" class="mt" font-size="14" font-weight="700">A08 frontend</text>
+  <text x="404" y="202" class="m" font-size="12">lex · parse · resolve imports · check .qms → neural IR</text>
+  <rect x="388" y="232" width="344" height="66" rx="10" class="sub"/>
+  <text x="404" y="258" class="mt" font-size="14" font-weight="700">A09 IR + passes</text>
+  <text x="404" y="280" class="m" font-size="12">validate shapes/types · constant fold · optional fusion</text>
+  <rect x="388" y="310" width="344" height="66" rx="10" class="sub"/>
+  <text x="404" y="336" class="mt" font-size="14" font-weight="700">A10 backend</text>
+  <text x="404" y="358" class="m" font-size="12">serialize tensors · topo graph · attributes · index</text>
+  <path d="M404 372 L404 384" class="pth"/>
+  <rect x="388" y="394" width="344" height="54" rx="10" fill="#131c28" stroke="#57e3c2"/>
+  <text x="404" y="417" class="mt" font-size="13" fill="#57e3c2">A03 writer + A02 format</text>
+  <text x="404" y="436" class="m" font-size="12">alignment · CRC32C/CRC32 · header · directory · footer</text>
+  <text x="388" y="463" class="m" font-size="11" fill="#6f7f94">qwan compile stages: parse → lower → fold → fuse → layout → emit</text>
+
+  <!-- Sections -->
+  <rect x="800" y="104" width="250" height="368" rx="14" class="panel"/>
+  <text x="822" y="136" class="tag" font-size="13">3 · SECTION GROUPS</text>
+  <g font-family="'DejaVu Sans Mono',Consolas,monospace" font-size="13" fill="#e8eef6">
+    <rect x="822" y="154" width="206" height="34" rx="7" fill="#131c28" stroke="#2c3f57"/><text x="836" y="176">1, 2  Meta · Strings</text>
+    <rect x="822" y="194" width="206" height="34" rx="7" fill="#131c28" stroke="#2c3f57"/><text x="836" y="216" fill="#62b6ff">16–19  Tokenizer</text>
+    <rect x="822" y="234" width="206" height="34" rx="7" fill="#131c28" stroke="#2c3f57"/><text x="836" y="256" fill="#f6be5c">32–33  Tensors</text>
+    <rect x="822" y="274" width="206" height="34" rx="7" fill="#131c28" stroke="#2c3f57"/><text x="836" y="296" fill="#b49cff">48–52  Graph</text>
+    <rect x="822" y="314" width="206" height="34" rx="7" fill="#131c28" stroke="#2c3f57"/><text x="836" y="336" fill="#57e3c2">64–70  Index</text>
+    <rect x="822" y="354" width="206" height="34" rx="7" fill="#131c28" stroke="#2c3f57"/><text x="836" y="376" fill="#ff8fab">80–84  Patterns</text>
+    <rect x="822" y="394" width="206" height="34" rx="7" fill="#131c28" stroke="#2c3f57"/><text x="836" y="416" fill="#ff9e64">96–103  Reasoning</text>
+  </g>
+  <text x="822" y="452" class="m" font-size="11" fill="#6f7f94">Sorted directory · 64-byte aligned payloads</text>
+
+  <!-- qbin -->
+  <rect x="1090" y="140" width="266" height="184" rx="16" fill="#0f1620" stroke="#57e3c2" stroke-width="2.5"/>
+  <rect x="1090" y="140" width="266" height="38" rx="16" fill="#131c28"/>
+  <text x="1110" y="166" class="mt" font-size="16" font-weight="700" fill="#57e3c2">model.qbin</text>
+  <text x="1308" y="166" class="m" font-size="12" text-anchor="end">v2.0</text>
+  <text x="1110" y="206" class="m" font-size="13">QWBIN2\0\0 · header 128 B</text>
+  <text x="1110" y="230" class="m" font-size="13">directory · N × 64 B</text>
+  <text x="1110" y="254" class="m" font-size="13">payloads, aligned 64 B</text>
+  <text x="1110" y="278" class="m" font-size="13">QWFTR2\0\0 · footer 64 B</text>
+  <text x="1110" y="304" class="m" font-size="11" fill="#6f7f94">CRC32C + CRC32 integrity · single file</text>
+
+  <!-- arrows top -->
+  <path d="M322 288 L360 288" class="pth"/>
+  <path d="M754 288 L794 288" class="pth"/>
+  <path d="M1050 288 L1084 288" class="pth"/>
+  <path d="M1223 324 L1223 486" class="pth"/>
+
+  <!-- Runtime -->
+  <rect x="40" y="492" width="1316" height="368" rx="14" class="panel"/>
+  <text x="62" y="524" class="tag" font-size="13">4 · LOCAL RUNTIME · qwan-run / libqwan</text>
+  <rect x="62" y="540" width="240" height="82" rx="10" class="sub"/>
+  <text x="78" y="566" class="mt" font-size="14" font-weight="700">mmap loader</text>
+  <text x="78" y="588" class="m" font-size="12">validate header, directory,</text>
+  <text x="78" y="606" class="m" font-size="12">sections · zero-copy views</text>
+
+  <path d="M302 581 L334 581" class="pth"/>
+  <rect x="340" y="540" width="240" height="82" rx="10" class="sub"/>
+  <text x="356" y="566" class="mt" font-size="14" font-weight="700">scheduler</text>
+  <text x="356" y="588" class="m" font-size="12">topo execution order</text>
+  <text x="356" y="606" class="m" font-size="12">prefetch by alignment</text>
+
+  <path d="M580 581 L612 581" class="pth"/>
+  <rect x="618" y="540" width="260" height="82" rx="10" class="sub"/>
+  <text x="634" y="566" class="mt" font-size="14" font-weight="700">execution engine</text>
+  <text x="634" y="588" class="m" font-size="12">dense / ops / attention kernels</text>
+  <text x="634" y="606" class="m" font-size="12">reference f32 path + fusions</text>
+
+  <path d="M878 581 L910 581" class="pth"/>
+  <rect x="916" y="540" width="250" height="82" rx="10" class="sub"/>
+  <text x="932" y="566" class="mt" font-size="14" font-weight="700">in-bank tokenizer</text>
+  <text x="932" y="588" class="m" font-size="12">byte-level BPE / unigram</text>
+  <text x="932" y="606" class="m" font-size="12">sections 16–19, no external files</text>
+
+  <path d="M1166 581 L1190 581" class="pth"/>
+  <rect x="1196" y="540" width="138" height="82" rx="10" class="sub"/>
+  <text x="1212" y="566" class="mt" font-size="14" font-weight="700">BM25 index</text>
+  <text x="1212" y="588" class="m" font-size="12">sections 64–70</text>
+  <text x="1212" y="606" class="m" font-size="12">local retrieval</text>
+
+  <!-- outputs row -->
+  <rect x="340" y="686" width="240" height="82" rx="10" class="sub"/>
+  <text x="356" y="712" class="mt" font-size="14" font-weight="700">generation</text>
+  <text x="356" y="734" class="m" font-size="12">sampling · chat / code / explain</text>
+  <text x="356" y="752" class="m" font-size="12">qwan chat · qwan serve</text>
+  <path d="M460 622 L460 680" class="pth"/>
+
+  <rect x="618" y="686" width="260" height="82" rx="10" class="sub"/>
+  <text x="634" y="712" class="mt" font-size="14" font-weight="700">observability</text>
+  <text x="634" y="734" class="m" font-size="12">qwan bench · qwan inspect</text>
+  <text x="634" y="752" class="m" font-size="12">sections · tensors · graph views</text>
+  <path d="M748 622 L748 680" class="pth"/>
+
+  <rect x="916" y="686" width="250" height="82" rx="10" class="sub"/>
+  <text x="932" y="712" class="mt" font-size="14" font-weight="700">qwan doctor</text>
+  <text x="932" y="734" class="m" font-size="12">19 local health checks</text>
+  <text x="932" y="752" class="m" font-size="12">install · config · precedence</text>
+  <path d="M1041 622 L1041 680" class="pth"/>
+
+  <rect x="62" y="686" width="240" height="82" rx="10" fill="#0a1018" stroke="#2c3f57" stroke-dasharray="5 5"/>
+  <text x="78" y="712" class="mt" font-size="14" font-weight="700">qwan train</text>
+  <text x="78" y="734" class="m" font-size="12">dataset + model → tensors</text>
+  <text x="78" y="752" class="m" font-size="12">loops back to compiler pipeline</text>
+
+
+  <text x="62" y="824" class="m" font-size="13" fill="#57e3c2">Runtime contract: one model.qbin in, local execution out — no dataset lookup, no network, no external model runtime.</text>
+  <text x="62" y="846" class="m" font-size="12" fill="#6f7f94">Illustrative architecture diagram derived from docs/spec/qbin-v2.md and docs/spec/architecture.md. Not a benchmark or runtime capture.</text>
+</svg>

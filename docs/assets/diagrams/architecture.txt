@@ -1,0 +1,40 @@
+QWAN v2 ARCHITECTURE (ASCII OVERVIEW)
+=====================================
+Source: docs/spec/architecture.md, docs/spec/qbin-v2.md (illustrative summary)
+
+  AUTHORING INPUTS               COMPILER PIPELINE                 SECTION GROUPS
+  ----------------               -----------------                 --------------
+  model.qms spec   ──┐           A08 frontend (parse/check) ──┐   1, 2    Meta, Strings
+  dataset/         ──┼──────────▶ A09 IR + passes (validate,  │   16–19  Tokenizer
+  tokenizer config ──┤             fold, optional fusion)     │   32–33  Tensors
+  patterns/        ──┤           A10 backend (tensors, graph, ─┼──▶48–52  Graph
+  reasoning inputs ──┘             index, attributes)          │   64–70  Index
+                                  A03 writer + A02 format  ────┘   80–84  Patterns
+       │ qwan train (optional)                                     96–103 Reasoning (opt)
+       │ dataset + model → trained tensors/checkpoints                  │
+       └─────────────── re-enters compiler path ─────────────────────────┤
+                                                                         ▼
+                                                              ┌─────────────────────┐
+                                                              │     model.qbin      │
+                                                              │  qbin v2 · 2.0      │
+                                                              │  header · directory │
+                                                              │  aligned sections   │
+                                                              │  footer · CRCs      │
+                                                              └──────────┬──────────┘
+                                                                         │ mmap
+                                                                         ▼
+  LOCAL RUNTIME (qwan-run / libqwan)
+  ----------------------------------
+  ┌──────────────┐   ┌──────────────┐   ┌────────────────┐   ┌──────────────┐
+  │ mmap loader  │──▶│ scheduler    │──▶│ execution      │──▶│ in-bank      │
+  │ validate +   │   │ topo order + │   │ dense / ops /  │   │ tokenizer    │
+  │ zero-copy    │   │ prefetch     │   │ attention      │   │ 16–19        │
+  └──────────────┘   └──────┬───────┘   └────────────────┘   └──────────────┘
+                            │                                  ┌──────────────┐
+                            └─────────────────────────────────▶│ BM25 index   │
+                                                               │ 64–70        │
+                                                               └──────────────┘
+
+  Execution surface: qwan chat · qwan serve · qwan bench · qwan inspect · qwan studio
+  Runtime contract: one model.qbin in, local execution out. No dataset lookup,
+  no network access, no external model runtime required.

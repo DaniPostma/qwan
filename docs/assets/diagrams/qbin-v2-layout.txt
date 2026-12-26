@@ -1,0 +1,64 @@
+QBIN V2 ON-DISK LAYOUT (ASCII SCHEMATIC, NOT TO SCALE)
+=======================================================
+Authoritative bytes/rules: docs/spec/qbin-v2.md
+
+ file offset 0
+ ┌──────────────────────────────────────────────────────────────────────────┐
+ │ HEADER · 128 bytes                                                       │
+ │   magic "QWBIN2\0\0" · version 2.0 (major 2, minor 0 strict)              │
+ │   header_size=128 · section_count 0..4096 · flags · feature_bits         │
+ │   header_crc32c · directory_offset=128 · directory_size=N*64             │
+ │   directory_crc32c · file_size · footer_offset=file_size-64              │
+ │   created_unix · first_section_offset = align64(128 + directory_size)    │
+ ├──────────────────────────────────────────────────────────────────────────┤
+ │ DIRECTORY · N × 64 bytes, sorted ascending by offset                     │
+ │   id u32 · kind u16 · flags u16 · offset u64 · size u64 · count u64       │
+ │   crc32c u32 · crc32 u32 · alignment u32 (pow2 >= 64) · payload_ver=1     │
+ │   reserved                                                               │
+ ├─ align to 64 B ─────────────────────────────────────────────────────────┤
+ │ SECTION PAYLOADS · sorted by offset · no overlaps · zero gaps            │
+ │   each section starts on a 64-byte boundary, ends before footer          │
+ │   flags: REQUIRED(0) · BLOB(1) · COMPRESSED(2)                            │
+ ├──────────────────────────────────────────────────────────────────────────┤
+ │ FOOTER · 64 bytes @ file_size − 64                                       │
+ │   magic "QWFTR2\0\0" · footer_size=64 · checksum_alg=1 (CRC32C)          │
+ │   directory_offset · directory_size · directory_crc32c                   │
+ │   footer_crc32c · file_size · file_crc32c (covers [0, footer_offset))    │
+ │   end_magic "QEND2\0\0\0"                                                │
+ └──────────────────────────────────────────────────────────────────────────┘
+ file offset = file_size
+
+SECTION ID MAP
+--------------
+ Meta            1 Meta · 2 Strings                                  feature bit 0–1
+ Tokenizer      16 TokenizerConfig · 17 TokenizerVocab
+                18 TokenizerMerges · 19 TokenizerScores              feature bit 2
+ Tensors        32 TensorDirectory · 33 TensorData                  feature bit 3
+ Graph          48 GraphMeta · 49 GraphNodes · 50 GraphEdges
+                51 GraphAttrs · 52 GraphAttrData                    feature bit 4
+ Index          64 IndexConfig · 65 IndexDocs · 66 IndexDocContent
+                67 IndexTerms · 68 IndexPostings · 69 IndexSkip
+                70 IndexDocMap                                      feature bit 5
+ Patterns       80 PatternTable · 82 Aliases · 83 Pins · 84 Cues    feature bit 6
+ Reasoning      96 Symbols · 97 SymbolEdgeOff · 98 SymbolEdges
+ (optional)     99 Rules · 100 RuleConds · 101 EvidenceLinks
+                102 TypeSchema · 103 IntentSeeds                    feature bit 7
+
+SECTION 33 · TENSOR DATA STREAM (packed, 64-byte aligned sub-blocks)
+-------------------------------------------------------------------
+  TensorData[0] │ TensorData[1] │ ... │ TensorData[k-1]
+    · data (dtype-packed) at 64-byte aligned offset
+    · f32 scales at 64-byte aligned offset (if quantized)
+    · i32 zero points at 64-byte aligned offset (if quantized)
+
+  TensorDesc · 128 bytes
+    name_str · dtype (1=f32, 2=f16, 3=i8, 4=i4, 5=i32, 6=u8)
+    layout · rank · quant_scheme · quant_axis · flags · group_size
+    dims[8] · data_offset/data_size · scales_offset · zero_points_offset
+    scale_count · zero_point_count · data_crc32c
+
+INTEGRITY CHECKS
+----------------
+  header_crc32c · directory_crc32c · footer_crc32c · file_crc32c
+  per-section crc32c + crc32 · bounds/overflow-safe validation
+  unknown non-required sections may be skipped; required ones reject

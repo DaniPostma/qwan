@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 920" width="1320" height="920" role="img" aria-labelledby="title desc">
+  <title id="title">qbin v2 file layout</title>
+  <desc id="desc">Schematic of the qbin v2 header, directory, aligned section payloads, footer, section ID groups, directory entry, and tensor data layout.</desc>
+  <defs>
+    <style>
+      .panel{fill:#0f1620;stroke:#223044;stroke-width:2}
+      .sub{fill:#0b111a;stroke:#223044;stroke-width:1.5}
+      .h{fill:#e8eef6;font-family:'DejaVu Sans',Arial,sans-serif;font-weight:700}
+      .m{fill:#9aa9bd;font-family:'DejaVu Sans Mono',Consolas,monospace}
+      .mt{fill:#e8eef6;font-family:'DejaVu Sans Mono',Consolas,monospace}
+      .tag{fill:#57e3c2;font-family:'DejaVu Sans Mono',Consolas,monospace;font-weight:700;letter-spacing:1.6px}
+      .sz{fill:#080c12;font-family:'DejaVu Sans Mono',Consolas,monospace;font-weight:700}
+    </style>
+  </defs>
+  <rect width="1320" height="920" fill="#080c12"/>
+  <rect x="1" y="1" width="1318" height="918" rx="18" fill="none" stroke="#223044"/>
+
+  <text x="44" y="50" class="h" font-size="28">qbin v2 · on-disk layout</text>
+  <text x="44" y="76" class="m" font-size="14">Little-endian · packed records · no implicit padding · unused bytes are zero · spec: docs/spec/qbin-v2.md</text>
+
+  <!-- File strip -->
+  <text x="44" y="118" class="tag" font-size="13">FILE MAP (SCHEMATIC, NOT TO SCALE)</text>
+  <g font-family="'DejaVu Sans Mono',Consolas,monospace">
+    <rect x="44" y="134" width="140" height="90" rx="10" fill="#131c28" stroke="#57e3c2" stroke-width="2"/>
+    <text x="58" y="162" class="mt" font-size="14" font-weight="700">Header</text>
+    <text x="58" y="184" class="m" font-size="12">offset 0</text>
+    <text x="58" y="204" class="m" font-size="12" fill="#57e3c2">128 bytes</text>
+
+    <rect x="188" y="134" width="228" height="90" rx="10" fill="#131c28" stroke="#62b6ff" stroke-width="2"/>
+    <text x="202" y="162" class="mt" font-size="14" font-weight="700">Directory</text>
+    <text x="202" y="184" class="m" font-size="12">offset 128</text>
+    <text x="202" y="204" class="m" font-size="12" fill="#62b6ff">N × 64 bytes</text>
+
+    <rect x="420" y="134" width="94" height="90" rx="10" fill="#0a1018" stroke="#2c3f57" stroke-dasharray="5 5"/>
+    <text x="431" y="162" class="mt" font-size="12">align</text>
+    <text x="431" y="182" class="m" font-size="11">to 64 B</text>
+
+    <rect x="518" y="134" width="520" height="90" rx="10" fill="#131c28" stroke="#f6be5c" stroke-width="2"/>
+    <text x="532" y="160" class="mt" font-size="14" font-weight="700">Section payloads</text>
+    <text x="532" y="182" class="m" font-size="12">sorted by ascending offset · no overlaps · zero gaps · each starts on 64 B boundary</text>
+    <rect x="532" y="194" width="72" height="16" rx="4" fill="#5eb8ff"/>
+    <rect x="608" y="194" width="72" height="16" rx="4" fill="#f6be5c"/>
+    <rect x="684" y="194" width="72" height="16" rx="4" fill="#b49cff"/>
+    <rect x="760" y="194" width="72" height="16" rx="4" fill="#57e3c2"/>
+    <rect x="836" y="194" width="72" height="16" rx="4" fill="#ff8fab"/>
+    <rect x="912" y="194" width="72" height="16" rx="4" fill="#ff9e64"/>
+
+    <rect x="1042" y="134" width="130" height="90" rx="10" fill="#131c28" stroke="#ff6f7f" stroke-width="2"/>
+    <text x="1056" y="162" class="mt" font-size="14" font-weight="700">Footer</text>
+    <text x="1056" y="184" class="m" font-size="12">file_size − 64</text>
+    <text x="1056" y="204" class="m" font-size="12" fill="#ff6f7f">64 bytes</text>
+
+    <rect x="1176" y="134" width="100" height="90" rx="10" fill="#0b111a" stroke="#223044"/>
+    <text x="1190" y="160" class="mt" font-size="12">directory_</text>
+    <text x="1190" y="180" class="m" font-size="11">offset = 128</text>
+    <text x="1190" y="198" class="m" font-size="11">footer =</text>
+    <text x="1190" y="214" class="m" font-size="11">file_size−64</text>
+  </g>
+
+  <!-- Header / footer fields -->
+  <rect x="44" y="252" width="386" height="286" rx="14" class="panel"/>
+  <text x="66" y="282" class="tag" font-size="13">HEADER · 128 B @ FILE 0</text>
+  <g class="m" font-size="12.5">
+    <text x="66" y="308">magic <tspan class="mt">QWBIN2\0\0</tspan> · version 2.0</text>
+    <text x="66" y="330">header_size=128 · section_count 0..4096</text>
+    <text x="66" y="352">flags: LE(0), ZERO_COPY_CLEAN(1) default</text>
+    <text x="66" y="374">STRICT_CHECKSUMS(2), DETERMINISTIC_BUILD(3)</text>
+    <text x="66" y="396">header_crc32c · directory_crc32c</text>
+    <text x="66" y="418">directory_offset=128 · directory_size=N*64</text>
+    <text x="66" y="440">file_size · footer_offset=file_size-64</text>
+    <text x="66" y="462">created_unix · feature_bits · first_section_offset</text>
+    <text x="66" y="484" fill="#57e3c2">first_section_offset = align64(128 + directory_size)</text>
+    <text x="66" y="512" fill="#6f7f94">Unknown required sections/flags reject in strict mode.</text>
+  </g>
+
+  <rect x="450" y="252" width="386" height="286" rx="14" class="panel"/>
+  <text x="472" y="282" class="tag" font-size="13">DIRECTORY ENTRY · 64 B EACH</text>
+  <g class="m" font-size="12.5">
+    <text x="472" y="308"><tspan class="mt">id</tspan> u32 · numeric section identity</text>
+    <text x="472" y="328"><tspan class="mt">kind</tspan> u16 · 1..8 semantic group</text>
+    <text x="472" y="348"><tspan class="mt">flags</tspan> u16 · REQUIRED(0) BLOB(1) COMPRESSED(2)</text>
+    <text x="472" y="368"><tspan class="mt">offset / size / count</tspan> u64 each</text>
+    <text x="472" y="388"><tspan class="mt">crc32c / crc32</tspan> u32 each</text>
+    <text x="472" y="408"><tspan class="mt">alignment</tspan> u32 · power of two ≥ 64</text>
+    <text x="472" y="428"><tspan class="mt">payload_version</tspan> u32 · 1</text>
+    <text x="472" y="448"><tspan class="mt">reserved</tspan></text>
+    <text x="472" y="476" fill="#57e3c2">Entries sorted ascending by offset; IDs unique.</text>
+    <text x="472" y="498" fill="#6f7f94">Section identity is the numeric ID, never file order.</text>
+  </g>
+
+  <rect x="856" y="252" width="420" height="286" rx="14" class="panel"/>
+  <text x="878" y="282" class="tag" font-size="13">FOOTER · 64 B @ FILE_SIZE − 64</text>
+  <g class="m" font-size="12.5">
+    <text x="878" y="308">magic <tspan class="mt">QWFTR2\0\0</tspan> · end_magic <tspan class="mt">QEND2\0\0\0</tspan></text>
+    <text x="878" y="330">footer_size=64 · checksum_alg=1 (CRC32C)</text>
+    <text x="878" y="352">directory_offset · directory_size</text>
+    <text x="878" y="374">directory_crc32c · footer_crc32c</text>
+    <text x="878" y="396">file_size · file_crc32c</text>
+    <text x="878" y="424" fill="#57e3c2">file_crc32c covers [0, footer_offset)</text>
+    <text x="878" y="446">footer_crc32c covers the footer bytes</text>
+    <text x="878" y="474" fill="#6f7f94">Legacy v1 magics fail with a migration hint.</text>
+    <text x="878" y="494" fill="#6f7f94">Major must be 2; strict mode requires minor 0.</text>
+  </g>
+
+  <!-- Section ID map -->
+  <rect x="44" y="560" width="1232" height="172" rx="14" class="panel"/>
+  <text x="66" y="590" class="tag" font-size="13">SECTION ID MAP · FEATURE BITS 0..7</text>
+  <g font-family="'DejaVu Sans Mono',Consolas,monospace" font-size="12.5">
+    <rect x="66" y="604" width="188" height="48" rx="8" fill="#131c28" stroke="#5eb8ff"/>
+    <text x="78" y="624" class="mt" font-size="13">Meta (1) · Strings (2)</text><text x="78" y="642" class="m" font-size="11">feature bit 0, 1</text>
+    <rect x="266" y="604" width="204" height="48" rx="8" fill="#131c28" stroke="#62b6ff"/>
+    <text x="278" y="622" class="mt" font-size="12">Tokenizer 16 Config · 17 Vocab</text><text x="278" y="640" class="m" font-size="11">18 Merges · 19 Scores · bit 2</text>
+    <rect x="482" y="604" width="184" height="48" rx="8" fill="#131c28" stroke="#f6be5c"/>
+    <text x="494" y="622" class="mt" font-size="12">Tensors 32 Directory</text><text x="494" y="640" class="m" font-size="11">33 TensorData · bit 3</text>
+    <rect x="678" y="604" width="230" height="48" rx="8" fill="#131c28" stroke="#b49cff"/>
+    <text x="690" y="622" class="mt" font-size="12">Graph 48 Meta · 49 Nodes · 50 Edges</text><text x="690" y="640" class="m" font-size="11">51 Attrs · 52 AttrData · bit 4</text>
+    <rect x="920" y="604" width="334" height="48" rx="8" fill="#131c28" stroke="#57e3c2"/>
+    <text x="932" y="622" class="mt" font-size="12">Index 64 Config · 65 Docs · 66 DocContent · 67 Terms</text><text x="932" y="640" class="m" font-size="11">68 Postings · 69 Skip · 70 DocMap · bit 5</text>
+    <rect x="66" y="662" width="420" height="48" rx="8" fill="#131c28" stroke="#ff8fab"/>
+    <text x="78" y="680" class="mt" font-size="12">Patterns 80 PatternTable · 82 Aliases · 83 Pins · 84 Cues</text><text x="78" y="698" class="m" font-size="11">feature bit 6</text>
+    <rect x="498" y="662" width="756" height="48" rx="8" fill="#131c28" stroke="#ff9e64"/>
+    <text x="510" y="680" class="mt" font-size="12">Reasoning / symbols (optional) 96 Symbols · 97 SymbolEdgeOff · 98 SymbolEdges · 99 Rules</text><text x="510" y="698" class="m" font-size="11">100 RuleConds · 101 EvidenceLinks · 102 TypeSchema · 103 IntentSeeds · feature bit 7</text>
+  </g>
+
+  <!-- Tensor section inset -->
+  <rect x="44" y="752" width="1232" height="132" rx="14" class="panel"/>
+  <text x="66" y="780" class="tag" font-size="13">INSET · TENSOR SECTION 33 PAYLOAD STREAM</text>
+  <g font-family="'DejaVu Sans Mono',Consolas,monospace" font-size="12">
+    <rect x="66" y="796" width="256" height="48" rx="8" fill="#131c28" stroke="#f6be5c"/>
+    <text x="78" y="816" class="mt" font-size="12">TensorData[0]</text><text x="78" y="834" class="m" font-size="11">64 B aligned · data · f32 scales · i32 zps</text>
+    <rect x="336" y="796" width="256" height="48" rx="8" fill="#131c28" stroke="#f6be5c"/>
+    <text x="348" y="816" class="mt" font-size="12">TensorData[1]</text><text x="348" y="834" class="m" font-size="11">each sub-block aligned inside section</text>
+    <rect x="606" y="796" width="646" height="48" rx="8" fill="#0b111a" stroke="#223044"/>
+    <text x="618" y="816" class="mt" font-size="12">TensorDesc · 128 B · name_str · dtype 1=f32 2=f16 3=i8 4=i4 5=i32 6=u8</text>
+    <text x="618" y="834" class="m" font-size="11">layout · rank · quant_scheme/axis · flags · group_size · dims[8] · data/scales/zero offsets · sizes · crc32c</text>
+  </g>
+  <text x="44" y="904" class="m" font-size="11" fill="#6f7f94">Illustrative diagram derived from docs/spec/qbin-v2.md. Offset arithmetic and validation rules are normative in that spec.</text>
+</svg>

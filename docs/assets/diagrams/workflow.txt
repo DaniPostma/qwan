@@ -1,0 +1,46 @@
+QWAN V2 WORKFLOW (ASCII)
+========================
+
+  ┌────────────────────────────────────────────────────────────────────┐
+  │ 1  qwan init my-model                                              │
+  │    templates: language-model · classifier · embedding · blank      │
+  └───────────────────────────────┬────────────────────────────────────┘
+                                  ▼
+  ┌────────────────────────────────────────────────────────────────────┐
+  │ 2  author model.qms + inputs                                       │
+  │    meta · tokenizer · tensor · graph · optional train              │
+  │    dataset/, tokenizer config, optional patterns/reasoning         │
+  └───────────────────────────────┬────────────────────────────────────┘
+                                  ▼
+  ┌────────────────────────────────────────────────────────────────────┐
+  │ 3  qwan compile model.qms -o model.qbin                            │
+  │    parse → lower → fold → fuse → layout → emit                     │
+  └───────────────────────────────┬────────────────────────────────────┘
+                                  ▼
+  ┌────────────────────────────────────────────────────────────────────┐
+  │ 4  validate: qwan doctor · qwan inspect model.qbin                 │
+  │    checks, qbin integrity, graph/tensors/sections explorer         │
+  └───────────────────────────────┬────────────────────────────────────┘
+                                  ▼
+  ┌ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┐
+   5  optional: qwan train  (dataset + tokenizer + model)
+  │    checkpoints + trained tensors ──▶ recompile through step 3     │
+  └ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┘
+                                  ▼
+  ┌────────────────────────────────────────────────────────────────────┐
+  │ 6  run locally: qwan chat · qwan serve · qwan bench                │
+  │    inspect/workbench: qwan studio (Home, Models, Graph, Train,     │
+  │    Inspect, Compiler/Jobs, Settings)                               │
+  └────────────────────────────────────────────────────────────────────┘
+
+ARTIFACTS                         HONEST RUN 2 STATUS
+---------                         -------------------
+model.qms    source spec          chat demo backend = deterministic echo
+data/        training bytes       (no native runtime attached)
+model.qbin   compiled v2 bundle   train demo runs labelled DEMO DATA
+checkpoints/ optional training    doctor network checks are optional
+outputs                           no external AI / network dependency
+
+One compiled qbin v2 is the runtime contract: no dataset lookup, no
+network, no external model runtime. Illustrative diagram; see docs/swarm
+reports for landed status.
