@@ -217,7 +217,15 @@ class PaletteCommand:
         object.__setattr__(self, "keys", _str_tuple(self.keys))
         object.__setattr__(self, "keywords", _str_tuple(self.keywords))
         object.__setattr__(self, "aliases", _str_tuple(self.aliases))
-        object.__setattr__(self, "arguments", tuple(self.arguments))
+        normalized_args: list[ArgumentSpec] = []
+        for arg in self.arguments:
+            if isinstance(arg, ArgumentSpec):
+                normalized_args.append(arg)
+            elif isinstance(arg, Mapping):
+                normalized_args.append(ArgumentSpec(**dict(arg)))
+            else:
+                raise TypeError("PaletteCommand.arguments must contain ArgumentSpec values")
+        object.__setattr__(self, "arguments", tuple(normalized_args))
         if self.destructive and not self.confirm:
             object.__setattr__(
                 self,
@@ -310,6 +318,15 @@ class PaletteEntry:
         object.__setattr__(self, "keys", _str_tuple(self.keys))
         object.__setattr__(self, "keywords", _str_tuple(self.keywords))
         object.__setattr__(self, "aliases", _str_tuple(self.aliases))
+        normalized_args: list[ArgumentSpec] = []
+        for arg in self.arguments:
+            if isinstance(arg, ArgumentSpec):
+                normalized_args.append(arg)
+            elif isinstance(arg, Mapping):
+                normalized_args.append(ArgumentSpec(**dict(arg)))
+            else:
+                raise TypeError("PaletteEntry.arguments must contain ArgumentSpec values")
+        object.__setattr__(self, "arguments", tuple(normalized_args))
         if self.command is not None:
             cmd = self.command
             if self.disabled_reason == "" and cmd.disabled_reason:

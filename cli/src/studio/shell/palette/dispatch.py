@@ -270,7 +270,8 @@ class PaletteDispatcher:
                 inline_values = parse_inline_arguments(command, inline_tail)
                 for key, value in inline_values.items():
                     resolved_values.setdefault(key, value)
-            if values is None and not inline_tail:
+            required_fields = [arg for arg in command.arguments if arg.required]
+            if values is None and not inline_tail and required_fields:
                 prompt = build_argument_prompt(
                     command, history=self.history, previous=None
                 )
