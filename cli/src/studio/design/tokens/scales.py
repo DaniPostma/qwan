@@ -37,6 +37,7 @@ __all__ = [
     "SPACING_REM",
     "SPACING_SCALE",
     "SPACING_NAMED",
+    "Z_LAYERS",
     "Density",
     "DensityMetrics",
     "ElevationHint",
@@ -576,6 +577,23 @@ DENSITY_METRICS: Mapping[Density, DensityMetrics] = MappingProxyType(
 def density_metrics(density: Union[Density, str] = Density.COMFORTABLE) -> DensityMetrics:
     """Return metrics for ``compact`` or ``comfortable`` density."""
     return DENSITY_METRICS[Density.parse(density)]
+
+
+#: z-index stacking order (matches studio tokens.css).
+Z_LAYERS: Mapping[str, int] = MappingProxyType(
+    {
+        "base": 0,
+        "sticky": 100,
+        "sidebar": 200,
+        "panel": 250,
+        "topbar": 300,
+        "popover": 600,
+        "palette": 800,
+        "modal": 900,
+        "toast": 1000,
+        "tooltip": 1100,
+    }
+)
 
 
 # ---------------------------------------------------------------------------
