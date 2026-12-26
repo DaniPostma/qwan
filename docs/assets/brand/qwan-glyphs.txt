@@ -1,0 +1,26 @@
+QWAN brand glyphs (from the Run 2 glyph catalog; plain text reference)
+=======================================================================
+
+Compact Unicode:
+  ◆ QWAN
+
+Compact ASCII:
+  * QWAN
+
+Block wordmark:
+   ███  █   █  ███  █   █
+  █   █ █   █ █   █ ██  █
+  █   █ █ █ █ █████ █ █ █
+  █   █ █ █ █ █   █ █  ██
+   ████  █ █  █   █ █   █
+
+Emblem glyph:
+   ▄▀▄
+  █   █
+  █   █
+   ▀▀▀█
+
+Vector files in this directory:
+  qwan-mark.svg          emblem-only tile
+  qwan-lockup-dark.svg   horizontal lockup for dark backgrounds
+  qwan-lockup-light.svg  horizontal lockup for light backgrounds

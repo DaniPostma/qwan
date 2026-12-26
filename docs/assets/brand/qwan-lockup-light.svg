@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 200" width="820" height="200" role="img" aria-labelledby="title desc">
+  <title id="title">QWAN light lockup</title>
+  <desc id="desc">QWAN mark with dark QWAN wordmark for light surfaces.</desc>
+  <defs>
+    <linearGradient id="mint" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0aa58d"/>
+      <stop offset="1" stop-color="#078672"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(20 20)">
+    <rect x="0" y="0" width="160" height="160" rx="36" fill="#ffffff" stroke="#cfd9e4" stroke-width="3"/>
+    <g transform="translate(80 80) scale(0.62) translate(-116 -112)">
+      <path d="M116 34 L194 112 L116 190 L38 112 Z M116 76 L80 112 L116 148 L152 112 Z" fill="url(#mint)" fill-rule="evenodd"/>
+      <path d="M146 142 L198 194" stroke="url(#mint)" stroke-width="22" stroke-linecap="round"/>
+      <circle cx="198" cy="194" r="11" fill="#a8620a"/>
+    </g>
+  </g>
+  <text x="212" y="112" fill="#12202f" font-family="'DejaVu Sans','Segoe UI',Arial,sans-serif" font-size="96" font-weight="800" letter-spacing="9">QWAN</text>
+  <text x="217" y="150" fill="#078672" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="19" font-weight="600" letter-spacing="4">LOCAL MODEL WORKBENCH</text>
+  <text x="217" y="181" fill="#4b5f75" font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace" font-size="16" letter-spacing="1">.qms  →  compile  →  qbin v2  →  run locally</text>
+</svg>

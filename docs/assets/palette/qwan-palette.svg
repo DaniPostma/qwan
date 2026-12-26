@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 930" width="1180" height="930" role="img" aria-labelledby="title desc">
+  <title id="title">QWAN design token palette</title>
+  <desc id="desc">Dark-lab and light-lab surfaces, accents, signals, and graph node colors with hex values.</desc>
+  <rect width="1180" height="930" fill="#080c12"/>
+  <rect x="1" y="1" width="1178" height="928" rx="18" fill="none" stroke="#223044"/>
+  <g font-family="'DejaVu Sans Mono','SFMono-Regular',Consolas,monospace">
+    <text x="36" y="52" fill="#e8eef6" font-size="27" font-weight="700">QWAN palette</text>
+    <text x="36" y="78" fill="#9aa9bd" font-size="14">Studio design tokens · dark lab (default) and light lab mirror · see studio/src/design/tokens.css</text>
+
+    <g transform="translate(0 104)">
+      <text x="36" y="18" fill="#57e3c2" font-size="14" font-weight="700" letter-spacing="2">DARK LAB · SURFACES</text>
+      <g transform="translate(36 34)">
+        <g transform="translate(0 0)"><rect width="120" height="56" rx="10" fill="#080c12" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">canvas</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#080c12</text></g>
+        <g transform="translate(144 0)"><rect width="120" height="56" rx="10" fill="#0b111a" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">canvas-2</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#0b111a</text></g>
+        <g transform="translate(288 0)"><rect width="120" height="56" rx="10" fill="#0f1620" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">surface</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#0f1620</text></g>
+        <g transform="translate(432 0)"><rect width="120" height="56" rx="10" fill="#131c28" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">surface-raised</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#131c28</text></g>
+        <g transform="translate(576 0)"><rect width="120" height="56" rx="10" fill="#182331" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">elevated</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#182331</text></g>
+        <g transform="translate(720 0)"><rect width="120" height="56" rx="10" fill="#0a1018" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">inset</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#0a1018</text></g>
+        <g transform="translate(864 0)"><rect width="120" height="56" rx="10" fill="#070c12" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">code-bg</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#070c12</text></g>
+        <g transform="translate(1008 0)"><rect width="120" height="56" rx="10" fill="#090f17" stroke="#2c3f57"/><text x="0" y="76" fill="#e8eef6" font-size="12">graph-canvas</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#090f17</text></g>
+      </g>
+    </g>
+
+    <g transform="translate(0 248)">
+      <text x="36" y="18" fill="#57e3c2" font-size="14" font-weight="700" letter-spacing="2">ACCENTS · TEXT · SIGNALS</text>
+      <g transform="translate(36 34)">
+        <g transform="translate(0 0)"><rect width="120" height="56" rx="10" fill="#57e3c2"/><text x="0" y="76" fill="#e8eef6" font-size="12">mint (accent)</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#57e3c2</text></g>
+        <g transform="translate(144 0)"><rect width="120" height="56" rx="10" fill="#72eed1"/><text x="0" y="76" fill="#e8eef6" font-size="12">accent-hover</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#72eed1</text></g>
+        <g transform="translate(288 0)"><rect width="120" height="56" rx="10" fill="#3cc9a9"/><text x="0" y="76" fill="#e8eef6" font-size="12">accent-pressed</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#3cc9a9</text></g>
+        <g transform="translate(432 0)"><rect width="120" height="56" rx="10" fill="#e8eef6"/><text x="0" y="76" fill="#e8eef6" font-size="12">text</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#e8eef6</text></g>
+        <g transform="translate(576 0)"><rect width="120" height="56" rx="10" fill="#9aa9bd"/><text x="0" y="76" fill="#e8eef6" font-size="12">text-muted</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#9aa9bd</text></g>
+        <g transform="translate(720 0)"><rect width="120" height="56" rx="10" fill="#6f7f94"/><text x="0" y="76" fill="#e8eef6" font-size="12">text-subtle</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#6f7f94</text></g>
+        <g transform="translate(864 0)"><rect width="120" height="56" rx="10" fill="#223044"/><text x="0" y="76" fill="#e8eef6" font-size="12">border</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#223044</text></g>
+        <g transform="translate(1008 0)"><rect width="120" height="56" rx="10" fill="#7cefd6"/><text x="0" y="76" fill="#e8eef6" font-size="12">focus</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#7cefd6</text></g>
+
+        <g transform="translate(0 128)">
+          <rect width="120" height="56" rx="10" fill="#62b6ff"/><text x="0" y="76" fill="#e8eef6" font-size="12">info</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#62b6ff</text>
+        </g>
+        <g transform="translate(144 128)"><rect width="120" height="56" rx="10" fill="#47df9a"/><text x="0" y="76" fill="#e8eef6" font-size="12">success</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#47df9a</text></g>
+        <g transform="translate(288 128)"><rect width="120" height="56" rx="10" fill="#f6be5c"/><text x="0" y="76" fill="#e8eef6" font-size="12">warning</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#f6be5c</text></g>
+        <g transform="translate(432 128)"><rect width="120" height="56" rx="10" fill="#ff6f7f"/><text x="0" y="76" fill="#e8eef6" font-size="12">danger</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#ff6f7f</text></g>
+        <g transform="translate(576 128)"><rect width="120" height="56" rx="10" fill="#b49cff"/><text x="0" y="76" fill="#e8eef6" font-size="12">violet</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#b49cff</text></g>
+        <g transform="translate(720 128)"><rect width="120" height="56" rx="10" fill="#ff8fab"/><text x="0" y="76" fill="#e8eef6" font-size="12">rose</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#ff8fab</text></g>
+        <g transform="translate(864 128)"><rect width="120" height="56" rx="10" fill="#ff9e64"/><text x="0" y="76" fill="#e8eef6" font-size="12">coral / orange</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#ff9e64</text></g>
+        <g transform="translate(1008 128)"><rect width="120" height="56" rx="10" fill="#4dd4c6"/><text x="0" y="76" fill="#e8eef6" font-size="12">emerald</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#4dd4c6</text></g>
+      </g>
+    </g>
+
+    <g transform="translate(0 552)">
+      <text x="36" y="18" fill="#57e3c2" font-size="14" font-weight="700" letter-spacing="2">GRAPH NODE COLORS</text>
+      <g transform="translate(36 34)">
+        <g transform="translate(0 0)"><rect width="120" height="56" rx="10" fill="#5eb8ff"/><text x="0" y="76" fill="#e8eef6" font-size="12">input</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#5eb8ff</text></g>
+        <g transform="translate(144 0)"><rect width="120" height="56" rx="10" fill="#b49cff"/><text x="0" y="76" fill="#e8eef6" font-size="12">op</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#b49cff</text></g>
+        <g transform="translate(288 0)"><rect width="120" height="56" rx="10" fill="#f7c15c"/><text x="0" y="76" fill="#e8eef6" font-size="12">weights</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#f7c15c</text></g>
+        <g transform="translate(432 0)"><rect width="120" height="56" rx="10" fill="#ff8fab"/><text x="0" y="76" fill="#e8eef6" font-size="12">attention</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#ff8fab</text></g>
+        <g transform="translate(576 0)"><rect width="120" height="56" rx="10" fill="#57e3c2"/><text x="0" y="76" fill="#e8eef6" font-size="12">activation</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#57e3c2</text></g>
+        <g transform="translate(720 0)"><rect width="120" height="56" rx="10" fill="#ff9e64"/><text x="0" y="76" fill="#e8eef6" font-size="12">output</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#ff9e64</text></g>
+        <g transform="translate(864 0)"><rect width="120" height="56" rx="10" fill="#94a3b8"/><text x="0" y="76" fill="#e8eef6" font-size="12">control</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#94a3b8</text></g>
+        <g transform="translate(1008 0)"><rect width="120" height="56" rx="10" fill="#4dd4c6"/><text x="0" y="76" fill="#e8eef6" font-size="12">const</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#4dd4c6</text></g>
+      </g>
+    </g>
+
+    <g transform="translate(0 758)">
+      <text x="36" y="18" fill="#57e3c2" font-size="14" font-weight="700" letter-spacing="2">LIGHT LAB · SURFACES &amp; SIGNALS</text>
+      <g transform="translate(36 34)">
+        <g transform="translate(0 0)"><rect width="120" height="56" rx="10" fill="#eef2f6" stroke="#cfd9e4"/><text x="0" y="76" fill="#e8eef6" font-size="12">canvas</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#eef2f6</text></g>
+        <g transform="translate(144 0)"><rect width="120" height="56" rx="10" fill="#ffffff" stroke="#cfd9e4"/><text x="0" y="76" fill="#e8eef6" font-size="12">surface</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#ffffff</text></g>
+        <g transform="translate(288 0)"><rect width="120" height="56" rx="10" fill="#12202f"/><text x="0" y="76" fill="#e8eef6" font-size="12">text</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#12202f</text></g>
+        <g transform="translate(432 0)"><rect width="120" height="56" rx="10" fill="#078672"/><text x="0" y="76" fill="#e8eef6" font-size="12">accent</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#078672</text></g>
+        <g transform="translate(576 0)"><rect width="120" height="56" rx="10" fill="#1668c7"/><text x="0" y="76" fill="#e8eef6" font-size="12">info</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#1668c7</text></g>
+        <g transform="translate(720 0)"><rect width="120" height="56" rx="10" fill="#0f8a5f"/><text x="0" y="76" fill="#e8eef6" font-size="12">success</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#0f8a5f</text></g>
+        <g transform="translate(864 0)"><rect width="120" height="56" rx="10" fill="#a8620a"/><text x="0" y="76" fill="#e8eef6" font-size="12">warning</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#a8620a</text></g>
+        <g transform="translate(1008 0)"><rect width="120" height="56" rx="10" fill="#c72f45"/><text x="0" y="76" fill="#e8eef6" font-size="12">danger</text><text x="0" y="94" fill="#9aa9bd" font-size="12">#c72f45</text></g>
+      </g>
+    </g>
+  </g>
+</svg>
