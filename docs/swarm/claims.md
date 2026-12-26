@@ -138,6 +138,33 @@ agent for the duration of Run 2.
 - Shared/root files not listed above are coordinated through A44 and recorded
   in the conflict queue in `docs/swarm/coordination.md`.
 
+## Run 4 — Studio Design System / Ship-Grade Vertical
+
+Run 4 upgrades the Studio terminal experience into a premium, accessible,
+retrieval-first workbench. Run 3 Studio code lives in `cli/src/studio/` and is
+owned by its Run 3 agents; Run 4 design authority is A06 and widget/screen
+implementation authority is assigned in the Run 4 dispatch.
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A06 | Studio Design Architect / Spec | `docs/spec/studio-design.md`, `docs/swarm/A06-report.md` | in progress — design system spec published first |
+| A49 | Visual QA / Gate Reviewer | gate evidence under its assigned paths | assigned by Run 4 dispatch |
+| A50 | Integration / Ship Gate | gate evidence under its assigned paths | assigned by Run 4 dispatch |
+
+### Run 4 conventions
+
+- `docs/spec/studio-design.md` is normative for Run 4 Studio work and is
+  published before A08 widgets and Run 4 screen integrations are implemented.
+- The Run 4 design spec supersedes the Run 3 Studio shell's local visual
+  approximations only where it says so explicitly; `docs/spec/cli-theme.md`,
+  `cli-keybinds.md`, `cli-layout.md`, and `cli-output.md` remain authoritative
+  for non-Studio CLI behavior and are referenced, not silently rewritten.
+- The A06 claim permits edits only to `docs/spec/studio-design.md`,
+  `docs/swarm/A06-report.md`, and this Run 4 claim block. No Run 4 agent
+  compiles, builds, runs, tests, checks, or lints during the design pass;
+  verification is by inspection, static reasoning, and the executable gate
+  checklists in the spec.
+
 ## Run 4 — Installer Specification
 
 Run 4 defines the normative installer contract for shipping the QWAN
