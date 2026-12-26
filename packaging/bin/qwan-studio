@@ -1,0 +1,31 @@
+#!/bin/sh
+# qwan-studio - global Studio launcher.
+#
+# Source-tree and release-bundle installers install this launcher when the
+# release does not ship a native Studio executable. It resolves the sibling
+# qwan command first (system packages: /usr/bin/qwan, /usr/local/bin/qwan,
+# bundle: <root>/bin/qwan), then falls back to qwan on PATH, and opens the
+# Studio workbench through the canonical `qwan studio` subcommand.
+set -eu
+
+self_path="$0"
+if command -v readlink >/dev/null 2>&1; then
+    resolved="$(readlink -f -- "$0" 2>/dev/null || true)"
+    if [ -n "$resolved" ]; then
+        self_path="$resolved"
+    fi
+fi
+self_dir="$(CDPATH= cd -- "$(dirname -- "$self_path")" && pwd)"
+
+if [ -x "$self_dir/qwan" ]; then
+    exec "$self_dir/qwan" studio "$@"
+fi
+
+if command -v qwan >/dev/null 2>&1; then
+    exec qwan studio "$@"
+fi
+
+printf '%s\n' \
+    'qwan-studio: qwan executable not found next to this launcher or on PATH.' \
+    'Install QWAN with a platform package or the release installer, then retry.' >&2
+exit 127
