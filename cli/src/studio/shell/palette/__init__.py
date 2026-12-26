@@ -1,0 +1,220 @@
+"""Run 4 Studio command palette package (Ctrl-K / ':').
+
+Public surface::
+
+    from studio.shell.palette import (
+        PaletteController, PaletteModel, PaletteHook, PaletteState,
+        PaletteCommand, PaletteEntry, StudioPaletteRegistry,
+        PaletteDispatcher, HookRegistry, CommandHistory,
+        build_preview, format_palette_plain, render_palette,
+        CommandPaletteModal, PaletteSession,
+    )
+
+All modules are stdlib-only; Rich and Textual are imported lazily and every
+interactive renderer has a deterministic plain/ASCII fallback.
+"""
+
+from __future__ import annotations
+
+from .arguments import (
+    build_argument_prompt,
+    build_confirmation,
+    coerce_value,
+    parse_inline_arguments,
+    prompt_error,
+    resolve_route_template,
+    submit_prompt,
+    validate_arguments,
+)
+from .controller import (
+    ASCII_INLINE_HINTS,
+    INLINE_HELP,
+    PaletteController,
+    PaletteHook,
+    PaletteModel,
+)
+from .dispatch import (
+    E_CONFIRM_REQUIRED,
+    E_DISABLED,
+    E_FAILED,
+    E_NOT_FOUND,
+    E_VETO,
+    HOOK_TYPES,
+    HookEvent,
+    HookRegistry,
+    PaletteDispatcher,
+    report_error,
+)
+from .fuzzy import (
+    damerau_levenshtein,
+    did_you_mean,
+    fold,
+    fuzzy_match,
+    fuzzy_match_text,
+    match_entry,
+    match_positions_for_plain,
+    merge_positions,
+    normalize_text,
+)
+from .history import (
+    CommandHistory,
+    default_history_path,
+    utc_now,
+)
+from .models import (
+    ARGUMENT_ERROR,
+    ArgumentPrompt,
+    ArgumentSpec,
+    ConfirmationRequest,
+    EMPTY_QUERY_RECENT,
+    ExecutionResult,
+    GROUP_ORDER,
+    GROUP_RANK,
+    HistoryEntry,
+    MAX_VISIBLE_ROWS,
+    PaletteCommand,
+    PaletteEntry,
+    PaletteEvent,
+    PaletteGroup,
+    PaletteMatch,
+    PaletteState,
+    PreviewContent,
+    RETRIEVAL_STATIONS,
+    SCOPES,
+    STUDIO_ROUTES,
+)
+from .preview import (
+    build_preview,
+    build_preview_async,
+    command_preview_is_async,
+    format_preview_plain,
+)
+from .registry import (
+    StudioPaletteRegistry,
+    build_builtin_commands,
+    normalize_plugin_command,
+    palette_commands_from_legacy,
+    palette_entries_from_registry,
+    request_action,
+)
+from .render import (
+    RICH_AVAILABLE,
+    PaletteRenderer,
+    build_rich_renderable,
+    format_discoverability_plain,
+    format_keycap,
+    format_palette_plain,
+    format_palette_row_plain,
+    format_result_plain,
+    hint_row,
+    render_palette,
+)
+from .theme import (
+    PaletteTheme,
+    resolve_theme,
+    theme_names,
+)
+from .widget import (
+    CommandPaletteModal,
+    KEY_TO_TEXTUAL_ACTION,
+    PALETTE_BINDINGS,
+    PaletteSession,
+    TEXTUAL_AVAILABLE,
+    build_palette_widget,
+    launch_palette,
+)
+
+__version__ = "0.4.0"
+
+# Run 3 compatibility alias (plural spelling used by earlier shell code).
+EMPTY_QUERY_RECENTS = EMPTY_QUERY_RECENT
+
+__all__ = [
+    "__version__",
+    "ARGUMENT_ERROR",
+    "ASCII_INLINE_HINTS",
+    "ArgumentPrompt",
+    "ArgumentSpec",
+    "CommandHistory",
+    "CommandPaletteModal",
+    "ConfirmationRequest",
+    "E_CONFIRM_REQUIRED",
+    "E_DISABLED",
+    "E_FAILED",
+    "E_NOT_FOUND",
+    "E_VETO",
+    "EMPTY_QUERY_RECENT",
+    "EMPTY_QUERY_RECENTS",
+    "ExecutionResult",
+    "GROUP_ORDER",
+    "GROUP_RANK",
+    "HOOK_TYPES",
+    "HistoryEntry",
+    "HookEvent",
+    "HookRegistry",
+    "INLINE_HELP",
+    "KEY_TO_TEXTUAL_ACTION",
+    "MAX_VISIBLE_ROWS",
+    "PALETTE_BINDINGS",
+    "PaletteCommand",
+    "PaletteController",
+    "PaletteDispatcher",
+    "PaletteEntry",
+    "PaletteEvent",
+    "PaletteGroup",
+    "PaletteHook",
+    "PaletteMatch",
+    "PaletteModel",
+    "PaletteRenderer",
+    "PaletteSession",
+    "PaletteState",
+    "PaletteTheme",
+    "PreviewContent",
+    "RICH_AVAILABLE",
+    "RETRIEVAL_STATIONS",
+    "SCOPES",
+    "STUDIO_ROUTES",
+    "StudioPaletteRegistry",
+    "TEXTUAL_AVAILABLE",
+    "build_argument_prompt",
+    "build_builtin_commands",
+    "build_confirmation",
+    "build_palette_widget",
+    "build_preview",
+    "build_preview_async",
+    "build_rich_renderable",
+    "coerce_value",
+    "command_preview_is_async",
+    "damerau_levenshtein",
+    "default_history_path",
+    "did_you_mean",
+    "fold",
+    "format_discoverability_plain",
+    "format_keycap",
+    "format_palette_plain",
+    "format_palette_row_plain",
+    "format_preview_plain",
+    "format_result_plain",
+    "fuzzy_match",
+    "fuzzy_match_text",
+    "hint_row",
+    "launch_palette",
+    "match_entry",
+    "match_positions_for_plain",
+    "merge_positions",
+    "normalize_plugin_command",
+    "normalize_text",
+    "palette_commands_from_legacy",
+    "palette_entries_from_registry",
+    "parse_inline_arguments",
+    "prompt_error",
+    "render_palette",
+    "report_error",
+    "request_action",
+    "resolve_route_template",
+    "resolve_theme",
+    "submit_prompt",
+    "theme_names",
+    "utc_now",
+    "validate_arguments",
+]
