@@ -1,0 +1,42 @@
+qms 2.0;
+
+// Byte-level token embedder with normalization. The 268-entry vocabulary is
+// the fixed QWAN v2 tokenizer floor: 12 specials + 256 byte tokens, zero
+// learned merges. This keeps the compiled bank tiny for demos.
+
+model TinyEmbedder {
+  meta {
+    description = "Byte-level token embedder producing normalized 12-d vectors";
+    template = "embedding";
+    format_version = 2;
+    seed = 7;
+  }
+
+  tokenizer {
+    vocab_size = 268;
+    mode = "unigram";
+    normalization = "nfkc_v1";
+    merge_count = 0;
+    max_token_len = 32;
+    byte_fallback = true;
+    parse_special = false;
+    add_bos = false;
+    add_eos = false;
+  }
+
+  tensor embed_table : f32 [268, 12] = zeros();
+  tensor norm_w : f32 [12] = ones();
+
+  graph main {
+    input tokens : i32 [batch, seq];
+
+    node embedded = embedding(tokens, embed_table) {
+      vocab_size = 268;
+      dim = 12;
+      padding_idx = -1;
+    };
+    node normalized = rmsnorm(embedded, norm_w) { axis = -1; eps = 1e-5; };
+
+    output embeddings = normalized;
+  }
+}

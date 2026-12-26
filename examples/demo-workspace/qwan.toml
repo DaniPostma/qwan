@@ -1,0 +1,56 @@
+# QWAN demo workspace configuration.
+# Used by the example scripts from this directory. Paths are relative to the
+# workspace root; command-line flags override values in this file.
+
+schema = 1
+
+[project]
+name = "tiny-story"
+template = "language-model"
+generator = "qwan-cli/0.1.0"
+description = "Demo workspace for the QWAN CLI examples"
+
+[paths]
+spec = "model.qms"
+compiled = "compiled/tiny-story.qbin"
+data = "data"
+out = "out"
+models = "compiled"
+
+[model]
+name = "TinyStoryLM"
+vocab_size = 268
+dim = 16
+layers = 1
+seq_len = 16
+
+[dataset]
+path = "data/train.txt"
+hint = "Plain UTF-8 text; one short story or sentence per line."
+
+[train]
+dataset = "data/train.txt"
+checkpoint = "checkpoints/tiny-story.ckpt"
+epochs = 2
+batch_size = 4
+learning_rate = 0.001
+seed = 7
+optimizer = "adamw"
+
+[chat]
+temperature = 0.7
+max_tokens = 128
+
+[serve]
+host = "127.0.0.1"
+port = 8765
+
+[general]
+output = "rich"
+color = "auto"
+theme = "dark"
+log_level = "info"
+
+[compile]
+optimization_level = 2
+jobs = 2

@@ -1,0 +1,132 @@
+QWAN INSPECT — TUI walkthrough (illustrative 100x30 capture)
+================================================================================
+These are the screens opened by:
+
+  qwan compile examples/models/tiny-mlp.qms --out examples/.demo-out/tiny-mlp.qbin
+  qwan inspect model   examples/.demo-out/tiny-mlp.qbin
+  qwan inspect tensors examples/.demo-out/tiny-mlp.qbin
+
+On an interactive terminal `qwan inspect model` opens the full-screen inspect
+workbench; the tensors screen below is the workbench's Tensors tab. Redirected
+output or `--plain` prints the same information as text tables.
+`qwan inspect tensors FILE` prints the tensor directory directly. Keys in the
+TUI: Up/Down select, Enter opens, Esc goes back, q quits.
+================================================================================
+
+
+SCREEN 1 — MODEL OVERVIEW
+--------------------------------------------------------------------------------
+ ╭─ QWAN INSPECT ─ examples/.demo-out/tiny-mlp.qbin ───────────────────────────╮
+ │                                                                             │
+ │  MODEL  TinyMLP                    QWBIN2 · v2.0 · 6.7 KiB · checksum OK    │
+ │  Graph  main                       format.version 2.0 · template blank      │
+ │                                                                             │
+ │  ┌ Summary ─────────────────────┐  ┌ Sections ───────────────────────────┐  │
+ │  │ Name       TinyMLP            │  │  1  Meta              128 B         │  │
+ │  │ Graph      main               │  │  2  Strings           256 B         │  │
+ │  │ Inputs     1                  │  │ 32  Tensor Descriptors 256 B        │  │
+ │  │ Outputs    1                  │  │ 33  Tensor Data         64 B        │  │
+ │  │ Nodes      5                  │  │ 48  Graph Meta          64 B        │  │
+ │  │ Edges      4                  │  │ 49  Graph Nodes        320 B        │  │
+ │  │ Tensors    2                  │  │ 50  Graph Edges        128 B        │  │
+ │  │ Parameters 16                 │  │ 51  Graph Attrs         64 B        │  │
+ │  │ Quantized  no                 │  │ 52  Graph Attr Data     64 B        │  │
+ │  └──────────────────────────────┘  └─────────────────────────────────────┘  │
+ │                                                                             │
+ │  ┌ IO ────────────────────────────────────────────────────────────────────┐  │
+ │  │ Inputs                    Type              Shape                      │  │
+ │  │   x                       f32               [batch, 3]                 │  │
+ │  │ Outputs                   Type              Shape                      │  │
+ │  │   y                       f32               [batch, 4]                 │  │
+ │  └───────────────────────────────────────────────────────────────────────┘  │
+ │                                                                             │
+ │  [ Overview ]  Tensors  Graph  Sections  Metadata                           │
+ │  ←/→ switch tabs   ↑/↓ select   Enter open   q quit                         │
+ ╰─────────────────────────────────────────────────────────────────────────────╯
+
+
+SCREEN 2 — TENSOR TABLE  (Tensors tab)
+--------------------------------------------------------------------------------
+ ╭─ QWAN INSPECT ─ Tensors ────────────────────────────────────────────────────╮
+ │                                                                             │
+ │  Filter: (all)                                      2 tensors · 16 elements │
+ │                                                                             │
+ │  ┌─────────────────────────────────────────────────────────────────────────┐ │
+ │  │  Name      Dtype   Shape     Stride      Layout   Quant         Bytes   │ │
+ │  │▸ weight    f32     [4, 3]    [3, 1]      row-major none           48 B   │ │
+ │  │  bias      f32     [4]       [1]         row-major none           16 B   │ │
+ │  └─────────────────────────────────────────────────────────────────────────┘ │
+ │                                                                             │
+ │  Selected: weight                                                           │
+ │  Section 33 Tensor Data · offset 0x00000a00 · CRC32C 0x5f3a91c2             │
+ │                                                                             │
+ │  Enter inspect tensor · / filter · Esc back · q quit                        │
+ ╰─────────────────────────────────────────────────────────────────────────────╯
+
+
+SCREEN 3 — TENSOR INSPECTOR  (weight, Enter)
+--------------------------------------------------------------------------------
+ ╭─ QWAN INSPECT ─ weight ─────────────────────────────────────────────────────╮
+ │                                                                             │
+ │  f32 [4, 3] · 12 elements · 48 bytes · row-major · unquantized              │
+ │  [ Stats ]  Values  Histogram  Raw                                          │
+ │                                                                             │
+ │  ┌ Statistics ────────────────────┐  ┌ Values (first 12) ─────────────────┐  │
+ │  │ count          12              │  │ row 0   0.5      -0.25    0.125    │  │
+ │  │ min            -0.75           │  │ row 1  -0.5       0.25   -0.125    │  │
+ │  │ max             0.75           │  │ row 2   0.75     -0.375   0.25     │  │
+ │  │ mean            0              │  │ row 3  -0.75      0.375  -0.25     │  │
+ │  │ std             0.426957       │  └────────────────────────────────────┘  │
+ │  │ abs max         0.75           │                                          │
+ │  │ zeros           0              │  ┌ Histogram (8 bins) ────────────────┐  │
+ │  │ positive        6              │  │ [-0.75,-0.55)  ##           1      │  │
+ │  │ negative        6              │  │ [-0.55,-0.35)  ####         2      │  │
+ │  │ nan / inf       0 / 0          │  │ [-0.35,-0.15)  ####         2      │  │
+ │  └────────────────────────────────┘  │ [-0.15, 0.05)  ##           1      │  │
+ │                                      │ [ 0.05, 0.25)  ##           1      │  │
+ │  Pointer: f32[1, 0] = -0.5           │ [ 0.25, 0.45)  ######       3      │  │
+ │                                      │ [ 0.45, 0.65)  ##           1      │  │
+ │                                      │ [ 0.65, 0.75]  ##           1      │  │
+ │                                      └────────────────────────────────────┘  │
+ │                                                                             │
+ │  Tab switch panel · ↑/↓ move row · Esc back · q quit                        │
+ ╰─────────────────────────────────────────────────────────────────────────────╯
+
+
+SCREEN 4 — GRAPH TAB
+--------------------------------------------------------------------------------
+ ╭─ QWAN INSPECT ─ Graph ──────────────────────────────────────────────────────╮
+ │                                                                             │
+ │   INPUT x ──┐                                                               │
+ │             ├──▶ LINEAR dense ──▶ OUTPUT y                                  │
+ │   CONST weight ──┤     ▲                                                    │
+ │   CONST bias ────┘     │                                                    │
+ │                                                                             │
+ │  Node: LINEAR dense (op code 5)                                             │
+ │  Inputs   x (slot 0), weight (slot 1), bias (slot 2)                        │
+ │  Attrs    has_bias = true                                                   │
+ │  Output   f32 [batch, 4]                                                    │
+ │                                                                             │
+ │  Nodes 5 · Edges 4 · topological order verified · no cycles                 │
+ │  Esc back · q quit                                                          │
+ ╰─────────────────────────────────────────────────────────────────────────────╯
+
+
+TEXT FALLBACK (same data when stdout is not a terminal)
+--------------------------------------------------------------------------------
+$ qwan inspect model examples/.demo-out/tiny-mlp.qbin
+model:        TinyMLP
+graph:        main
+format:       qbin v2.0
+file:         examples/.demo-out/tiny-mlp.qbin (6.7 KiB)
+checksum:     ok
+tensors:      2 (16 elements, 64 payload bytes)
+graph:        5 nodes, 4 edges
+inputs:       x f32 [batch, 3]
+outputs:      y f32 [batch, 4]
+metadata:     description, format_version, seed, template
+
+$ qwan inspect tensors examples/.demo-out/tiny-mlp.qbin
+Tensor   Dtype  Shape   Layout      Quant  Bytes  Min      Max     Mean
+weight   f32    [4, 3]  row-major   none   48     -0.75    0.75    0
+bias     f32    [4]     row-major   none   16     0.1      0.4     0.25

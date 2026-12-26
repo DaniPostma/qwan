@@ -1,0 +1,74 @@
+qms 2.0;
+
+// Demo project spec for the examples/ demo workspace.
+// One residual block, a tied-width output projection, and a complete train
+// plan. All tensors start as zeros()/ones() so the spec compiles immediately;
+// `qwan train` updates the float tensors and writes checkpoints.
+
+model TinyStoryLM {
+  meta {
+    description = "Tiny byte-level causal language model for the QWAN demo workspace";
+    template = "language-model";
+    format_version = 2;
+    seed = 7;
+  }
+
+  tokenizer {
+    vocab_size = 268;
+    mode = "unigram";
+    normalization = "nfkc_v1";
+    merge_count = 0;
+    max_token_len = 32;
+    byte_fallback = true;
+    parse_special = false;
+    add_bos = true;
+    add_eos = true;
+  }
+
+  tensor token_embed : f32 [268, 16] = zeros();
+  tensor rms_w : f32 [16] = ones();
+  tensor block0_w : f32 [16, 16] = zeros();
+  tensor block0_b : f32 [16] = zeros();
+  tensor lm_head_w : f32 [268, 16] = zeros();
+  tensor lm_head_b : f32 [268] = zeros();
+
+  graph main {
+    input tokens : i32 [batch, seq];
+    input targets : i32 [batch, seq];
+
+    node emb = embedding(tokens, token_embed) {
+      vocab_size = 268;
+      dim = 16;
+      padding_idx = -1;
+    };
+    node h0 = rmsnorm(emb, rms_w) { axis = -1; eps = 1e-5; };
+    node h0_norm = rmsnorm(h0, rms_w) { axis = -1; eps = 1e-5; };
+    node h0_proj = linear(h0_norm, block0_w, block0_b) { has_bias = true; };
+    node h0_res = add(h0, h0_proj);
+    node logits_node = linear(h0_res, lm_head_w, lm_head_b) { has_bias = true; };
+    node loss = cross_entropy(logits_node, targets) {
+      ignore_index = -1;
+      reduction = "mean";
+    };
+
+    output logits = logits_node;
+    output train_loss = loss;
+  }
+
+  train {
+    dataset = "data/train.txt";
+    loss = cross_entropy(logits_node, targets) {
+      ignore_index = -1;
+      reduction = "mean";
+    };
+    optimizer = adamw {
+      lr = 0.001;
+      weight_decay = 0.01;
+    };
+    epochs = 2;
+    batch_size = 4;
+    seed = 7;
+    shuffle = true;
+    checkpoint = "checkpoints/tiny-story.ckpt";
+  }
+}

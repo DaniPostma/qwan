@@ -1,0 +1,28 @@
+qms 2.0;
+
+// Two-layer dense classifier over precomputed feature rows.
+// The model is inference-only; add a train block to fine-tune the weights.
+
+model TinyClassifier {
+  meta {
+    description = "Three-class dense classifier over eight f32 features";
+    template = "classifier";
+    format_version = 2;
+    seed = 7;
+  }
+
+  tensor w1 : f32 [16, 8] = zeros();
+  tensor b1 : f32 [16] = zeros();
+  tensor w2 : f32 [3, 16] = zeros();
+  tensor b2 : f32 [3] = zeros();
+
+  graph main {
+    input features : f32 [batch, 8];
+
+    node hidden = linear(features, w1, b1) { has_bias = true; };
+    node activated = gelu(hidden) { approximate = "tanh"; };
+    node logits_node = linear(activated, w2, b2) { has_bias = true; };
+
+    output logits = logits_node;
+  }
+}

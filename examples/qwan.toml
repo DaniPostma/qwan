@@ -1,0 +1,90 @@
+# Example QWAN user configuration for `qwan config`.
+# Use it explicitly:
+#   QWAN_CONFIG=/path/to/examples/qwan.toml qwan config list
+# or copy it to ~/.config/qwan/config.toml.
+# Every key below belongs to the built-in config schema.
+
+profile = "examples"
+
+[general]
+output = "rich"
+color = "auto"
+theme = "dark"
+non_interactive = false
+log_level = "info"
+quiet = false
+assume_yes = false
+
+[paths]
+models_dir = "~/.qwan/models"
+cache_dir = "~/.cache/qwan"
+state_dir = "~/.local/state/qwan"
+data_dir = "~/.qwan/data"
+studio_dir = "~/.qwan/studio"
+
+[runtime]
+backend = "auto"
+threads = 2
+memory_limit_mb = 0
+default_dtype = "f32"
+seed = 7
+deterministic = true
+
+[compile]
+optimization_level = 2
+target = "native"
+emit_debug_info = false
+jobs = 2
+strict = false
+include_dirs = []
+defines = {}
+
+[train]
+epochs = 2
+batch_size = 4
+learning_rate = 0.001
+optimizer = "adamw"
+weight_decay = 0.01
+seed = 7
+checkpoint_every = 25
+gradient_clip = 1.0
+mixed_precision = false
+warmup_steps = 0
+max_steps = 0
+validation_split = 0.2
+shuffle = true
+num_workers = 0
+
+[chat]
+temperature = 0.7
+top_p = 0.9
+top_k = 40
+max_tokens = 128
+repeat_penalty = 1.1
+stream = true
+context_length = 512
+system_prompt = "You are QWAN, a concise local assistant."
+
+[serve]
+host = "127.0.0.1"
+port = 8765
+workers = 1
+max_connections = 16
+cors_origins = []
+request_timeout = 30.0
+
+[models]
+default = ""
+directory = "~/.qwan/models"
+verify_checksums = true
+auto_clean = false
+
+[studio]
+host = "127.0.0.1"
+port = 7860
+auto_open = false
+theme = "dark"
+
+[telemetry]
+enabled = false
+retention_days = 7

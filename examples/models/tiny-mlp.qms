@@ -1,0 +1,28 @@
+qms 2.0;
+
+// Smallest useful numeric model: one biased linear layer with inline weights.
+// Compile with:
+//   qwan compile examples/models/tiny-mlp.qms --out examples/.demo-out/tiny-mlp.qbin
+
+model TinyMLP {
+  meta {
+    description = "Minimal numeric projection for compile and inspect demos";
+    template = "blank";
+    format_version = 2;
+    seed = 7;
+  }
+
+  tensor weight : f32 [4, 3] = inline [
+    0.5, -0.25, 0.125,
+    -0.5, 0.25, -0.125,
+    0.75, -0.375, 0.25,
+    -0.75, 0.375, -0.25
+  ];
+  tensor bias : f32 [4] = inline [0.1, 0.2, 0.3, 0.4];
+
+  graph main {
+    input x : f32 [batch, 3];
+    node dense = linear(x, weight, bias) { has_bias = true; };
+    output y = dense;
+  }
+}
