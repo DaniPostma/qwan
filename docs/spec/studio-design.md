@@ -1050,5 +1050,77 @@ render a distinct, documented visual + accessible form for that state;
 | **ErrorPanel** (`feedback.error`) | D, H, F, A, X, E, L, M | `✕ error[CODE]` lead, plain headline, wrapped detail, hint, actions Retry/Copy details/Open logs (Retry L while running, X when non-retryable); contained to pane; traceback in logs not panel; E is its primary state. |
 | **Banner / Callout** (`feedback.banner`) | D, H, F, A, X, L, E, S | Info/success/warning/error inline callout with glyph+word; dismiss X only for dismissible; actionable link; S stale notice. |
 
+### 5.5 Neural-retrieval hero widgets
+
+| Widget (A08 id) | Required states | Contract highlights |
+|---|---|---|
+| **RetrievalNetworkHero** (`retrieval.network-hero`) | D, H, F, A, X, L, E, M, S, R | Large network graph of the retrieval pipeline (source → ingest → chunk → index → query → candidates → score → RAG → explain); H node previews, F/Enter selects station, A current node, X disabled stage labeled, L live activity (optional motion, static under reduced motion), E failed stage `!` + reason, M no index onboarding action, S stale index badge/age; text/list fallback with identical information; full keyboard traversal of stations. |
+| **StationNode** (`retrieval.station`) | D, H, F, A, X, L, E, M, S | Semantic shape/glyph + stage label + count/health; F ring + label; A selected; L active spinner/static; E `✕`; M `0` + "not built yet"; S `stale`; accessible name/role includes stage, count, state. |
+| **NetworkEdge** (`retrieval.edge`) | D, H, F, A, X, L, E | Directional connector with label when focused (e.g. `8 chunks → index`); A live flow (motion optional); X inactive; E broken/error edge marked `!`; never color-only. |
+| **QueryComposer** (`retrieval.query-composer`) | D, H, F, A, P, X, L, E, R | Query input + scope selector (index/corpus/model) + run/cancel; `/` focus, Enter runs (Ctrl-Enter always runs), Esc blurs; X no index (`Build index` CTA); L `Querying…` with cancel; E backend/empty-index error with code; R shows last query in detail views; history accessible via Up/Down or palette. |
+| **QueryHistoryList** (`retrieval.query-history`) | D, H, F, A, X, L, E, M, S | Recent queries with timestamp/latency/result count; A selected; M "No queries yet" guidance; S stale index context badge; E failed query marked `✕` with retry; delete/clear with confirm. |
+| **CandidateTable** (`retrieval.candidate-table`) | H, F, A, P, X, L, E, M, S | Rank, document/chunk id, score, breakdown sparkbar, source path, evidence state; H previews, F row, A selected opens detail/citation; X filtered-out row reason; L searching skeleton only on first load; E candidate load error with retry; M no candidates with query-fix guidance; S stale index warning; sort by score/rank; copy citation; multi-select for compare. |
+| **ScoreBreakdown** (`retrieval.score-breakdown`) | D, H, F, A, X, L, E, M, S | Stacked/segmented bar + table of lexical/semantic/fusion/rerank contributions, raw vs normalized values, weights, and delta; legend labels + patterns; E missing component labeled `unavailable`, not zero-filled silently; M "Select a candidate"; S index/embedding version mismatch warning; accessible numeric summary. |
+| **ScoreBar** (`retrieval.score-bar`) | D, H, F, A, X, L, E, M | Inline bar with label, value 0–1/0–100 and component markers; includes text value always; E out-of-range/missing shows `—`; M no score; reduced motion no fill animation. |
+| **PipelineTrace** (`retrieval.trace`) | D, H, F, A, X, L, E, M, S | Stage timeline: query normalize → lexical search → semantic search → fusion → rerank → context pack → answer; each stage with duration, in/out counts, parameters, warnings, and expandable raw events; F stage expands, A selected; E failed stage; L running with current stage; M no trace; S trace from old index labeled. |
+| **CitationList / CitationCard** (`retrieval.citation`) | D, H, F, A, X, L, E, M, S | Numbered `[n]`, source path + chunk span, snippet, verified badge `✓ cited`; A opens document at span; E citation cannot resolve `✕`; X source removed (still shows stored snippet); M "No citations — answer is ungrounded" warning; S source changed since indexing. |
+| **DocumentPreview** (`retrieval.document`) | D, H, F, A, X, L, E, M, R | Source viewer with highlighted cited span, line/chunk numbers, metadata, open-in-editor action; R read-only; L fetch/parse; E missing/binary/unsupported with reason; M empty document. |
+| **IngestQueue** (`retrieval.ingest-queue`) | D, H, F, A, P, X, L, E, M, S | Source rows with status (`queued/running/done/failed/skipped`), progress, chunk counts, retries; H/F/A rows; P pause/resume; X cancel disabled while committing; L live progress; E failed item with error + retry; M "Nothing queued" + add-source CTA; S stale source (changed on disk); destructive removal confirmed. |
+| **IndexHealthCard** (`retrieval.index-health`) | D, H, F, A, X, L, E, M, S | Index name/version, chunk/doc counts, embedding model, freshness timestamp, size, build status, verify/rebuild controls; E corrupt/verify failed with code + safe action; M no index with build CTA; S stale warning + age; L rebuilding progress; X rebuild disabled when no corpus. |
+| **GroundingBadge** (`retrieval.grounding`) | D, H, F, A, X, L, E, M, S | `✓ grounded (3 citations)`, `! partial (1 unsupported)`, `✕ ungrounded`, `… checking`; never color-only; tooltip/detail lists claims; E grounding check failed separately from `ungrounded`. |
+| **EvidencePanel** (`retrieval.evidence`) | D, H, F, A, X, L, E, M, S | Per-claim support: claim text, supporting citations, contradiction/unsupported labels, confidence wording ("high/medium/low" not just %), link to source span; E evidence retrieval failed; M no claims. |
+| **RetrievalSettingsStrip** (`retrieval.settings-strip`) | D, H, F, A, X, L, E, R, S | Compact current retrieval config summary (top-k, hybrid weights, reranker on/off, embedding model, index path) with "Edit" action; R read-only summary; E invalid config with link; S restart-required badge. |
+| **FeedbackControl** (`retrieval.feedback`) | D, H, F, A, P, X, L, E, S | Mark candidate/answer helpful/useful/irrelevant with reason; writes only local adaptation/feedback record, never sent to network; L saving; E failed save with retry; X unavailable in read-only/demo mode; confirms what changed locally. |
+
+### 5.6 Uniform state behavior rules
+
+1. **Loading**: no full-screen blanking on refresh. First load may show
+   skeletons (static, no shimmer) or `Loading…` after 150 ms; refresh keeps
+   prior content with an inline top-right spinner/static `…`. Any operation
+   exceeding 5 s MUST show a progress stage or elapsed time + cancel route;
+   exceeding 30 s MUST show a still-working notice with backend log link.
+2. **Error**: errors always carry a code (`E_*` or backend code), plain
+   headline, consequence, and next action. Inline validation errors appear
+   below the field and in a summary if multiple. Error state never replaces
+   focusable recovery actions with dead text; Retry only when retryable.
+3. **Empty**: distinguish "no data yet" (onboarding action), "no matches"
+   (filter reset), "no selection" (pick an item), and "unavailable" (reason).
+   Empty state is an invitation to act, never a blank rectangle or sad face.
+4. **Disabled**: never focusable; label stays readable; an adjacent/detail
+   explanation states why (`disabled: no model selected`). Hover/tooltip may
+   show the reason without being the only path.
+5. **Stale**: any data derived from an index/model/config snapshot shows age
+   and a `stale` marker once beyond its freshness threshold; actions that
+   depend on stale data warn before destructive commits (e.g. rebuild).
+6. **Selection & focus coexist**: selection is persistent row identity;
+   focus is transient keyboard position. A selected row scrolled offscreen
+   retains a header count (`1 selected`); focus moving elsewhere does not
+   clear selection. Bulk actions act on selection, single actions on focus
+   when no selection exists, and the target count is always shown in the
+   confirm/action label (`Delete 3 artifacts`).
+7. **Optimistic vs confirmed**: UI may show pending edit state distinct from
+   saved (`*` dirty, `saving…`, `saved` toast) but MUST NOT claim success
+   before the service confirms. Failed saves preserve the user's input.
+8. **Widget error containment**: a widget exception is caught at pane
+   boundary, logged with component id, replaced by `ErrorPanel` with Retry
+   and Copy details; shell chrome and other panes remain interactive.
+9. **Determinism**: same props/state/theme/tier/size produce identical
+   rendered cells. No timestamps except injected clock, no random ids in
+   display, no unordered set iteration in visible lists.
+10. **No hidden state**: every actionable widget state (loading/error/empty/
+    disabled/stale/read-only) is reachable through explicit props for static
+    review and fixture rendering; tests/fixtures can render any state without
+    a live backend.
+
+### 5.7 State coverage gate (A49/A50)
+
+Every widget listed in §5.2–5.5 MUST be represented in the widget gallery
+fixture in every required state, at 80×24 and 120×36, in `qwan-dark`,
+`qwan-light`, `qwan-high-contrast`, and `qwan-mono`, with ASCII counterparts
+for structural widgets. The gallery is the canonical visual gate artifact and
+must not require network, Textual, or a live project to render. Missing
+widget IDs or states are gate failures (see Section 13).
+
+
 
 
