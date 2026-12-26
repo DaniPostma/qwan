@@ -2131,4 +2131,243 @@ manifest_add() {
     printf '%s\t%s\n' "$1" "$2" >> "$INSTALLED_MANIFEST_TMP" || die "failed to write install manifest"
 }
 
-# __QWAN_APPEND_7__
+# ---------------------------------------------------------------------------
+# Install helpers
+# ---------------------------------------------------------------------------
+
+read_existing_manifest() {
+    OLD_MANIFEST="$TMP_DIR/old-manifest"
+    OLD_VERSION=""
+    OLD_BIN_DIR=""
+    OLD_DATA_DIR=""
+    OLD_CONFIG_DIR=""
+    OLD_CONFIG_CREATED="0"
+    OLD_PRESENT=0
+    if [ -f "$MANIFEST" ]; then
+        cp "$MANIFEST" "$OLD_MANIFEST" || die "failed to read existing install manifest"
+        OLD_PRESENT=1
+        while IFS="$TAB" read -r _om_key _om_val; do
+            [ -n "${_om_key:-}" ] || continue
+            case "$_om_key" in
+                \#*) continue ;;
+                version) OLD_VERSION="$_om_val" ;;
+                bin_dir) OLD_BIN_DIR="$_om_val" ;;
+                data_dir) OLD_DATA_DIR="$_om_val" ;;
+                config_dir) OLD_CONFIG_DIR="$_om_val" ;;
+                created_config_dir) OLD_CONFIG_CREATED="$_om_val" ;;
+            esac
+        done < "$OLD_MANIFEST"
+    fi
+}
+
+stage_python_payload() {
+    # stage_python_payload STAGE_DEST
+    _spp_dest="$1"
+    [ "$HAS_PY_PAYLOAD" -eq 1 ] || return 0
+    rm -rf -- "$_spp_dest" 2>/dev/null || true
+    mkdir -p "$_spp_dest" || die "failed to stage Python CLI payload"
+    if [ "$PY_LAYOUT" = "root" ]; then
+        for _spp_pkg in qwan_cli design shell commands studio platform project; do
+            if [ -d "$PY_SRC/$_spp_pkg" ]; then
+                cp -R "$PY_SRC/$_spp_pkg" "$_spp_dest/$_spp_pkg" || die "failed to stage Python package $_spp_pkg"
+            fi
+        done
+    else
+        cp -R "$PY_SRC/." "$_spp_dest/" || die "failed to stage bundled Python CLI tree"
+    fi
+    if [ ! -f "$_spp_dest/qwan_cli/__main__.py" ] && [ ! -f "$_spp_dest/cli/src/qwan_cli/__main__.py" ]; then
+        die "bundled Python payload does not contain qwan_cli/__main__.py"
+    fi
+}
+
+install_completions() {
+    _ic_dir="$1"
+    if [ "$NO_COMPLETIONS" -eq 1 ]; then
+        verbose "skipping shell completions (--no-completions)"
+        return 0
+    fi
+    for _ic_pair in bash:"$COMP_BASH_FILE":"$COMP_BASH_DIR":qwan.bash \
+                    zsh:"$COMP_ZSH_FILE":"$COMP_ZSH_DIR":qwan.zsh \
+                    fish:"$COMP_FISH_FILE":"$COMP_FISH_DIR":qwan.fish; do
+        _ic_shell="${_ic_pair%%:*}"
+        _ic_rest="${_ic_pair#*:}"
+        _ic_file="${_ic_rest%%:*}"
+        _ic_rest="${_ic_rest#*:}"
+        _ic_cdir="${_ic_rest%%:*}"
+        _ic_src="$_ic_dir/${_ic_rest##*:}"
+        [ -f "$_ic_src" ] || die "staged completion missing: $_ic_src"
+        atomic_install_file "$_ic_src" "$_ic_file" 0644
+        manifest_add "file" "$_ic_file"
+        manifest_add "completion_dir" "$_ic_cdir"
+    done
+}
+
+install_archive_payload() {
+    stage "Preparing installation"
+    ROLLBACK_ACTIVE=1
+
+    _iap_shim_dir="$TMP_DIR/shims"
+    mkdir -p "$_iap_shim_dir" || die "failed to create shim staging directory"
+    make_qwan_shim "$_iap_shim_dir/qwan"
+    make_qwan_studio_shim "$_iap_shim_dir/qwan-studio"
+
+    _iap_comp_dir="$TMP_DIR/completions"
+    mkdir -p "$_iap_comp_dir" || die "failed to create completion staging directory"
+    if [ "$NO_COMPLETIONS" -eq 0 ]; then
+        stage_completions "$ARCHIVE_ROOT" "$_iap_comp_dir"
+    fi
+
+    ensure_dir "$BIN_DIR"
+    ensure_dir "$DATA_DIR"
+    _iap_config_created="0"
+    if [ ! -d "$CONFIG_DIR" ]; then
+        ensure_dir "$CONFIG_DIR"
+        _iap_config_created="1"
+    fi
+
+    manifest_begin
+    manifest_add "created_config_dir" "$_iap_config_created"
+
+    # Install optional payload trees.
+    for _iap_payload in share lib include; do
+        if [ -d "$ARCHIVE_ROOT/$_iap_payload" ]; then
+            atomic_install_tree "$ARCHIVE_ROOT/$_iap_payload" "$DATA_DIR/$_iap_payload"
+            manifest_add "tree" "$DATA_DIR/$_iap_payload"
+        fi
+    done
+
+    if [ "$HAS_PY_PAYLOAD" -eq 1 ]; then
+        stage "Installing bundled Python CLI"
+        _iap_py_stage="$TMP_DIR/python-stage"
+        stage_python_payload "$_iap_py_stage"
+        atomic_install_tree "$_iap_py_stage" "$DATA_DIR/python"
+        manifest_add "tree" "$DATA_DIR/python"
+        ok "bundled Python CLI staged at $DATA_DIR/python"
+    fi
+
+    if [ -d "$ARCHIVE_ROOT/libexec" ]; then
+        atomic_install_tree "$ARCHIVE_ROOT/libexec" "$DATA_DIR/libexec"
+        manifest_add "tree" "$DATA_DIR/libexec"
+    fi
+
+    ensure_dir "$LIBEXEC_DIR"
+
+    if [ "$HAS_QWAN_EXE" -eq 1 ]; then
+        stage "Installing prebuilt CLI runtime"
+        ensure_dir "$LIBEXEC_DIR"
+        atomic_install_file "$QWAN_EXE_SRC" "$LIBEXEC_DIR/qwan-app" 0755
+        manifest_add "file" "$LIBEXEC_DIR/qwan-app"
+        ok "installed prebuilt runtime at $LIBEXEC_DIR/qwan-app"
+    fi
+
+    if [ "$HAS_STUDIO_EXE" -eq 1 ]; then
+        ensure_dir "$LIBEXEC_DIR"
+        atomic_install_file "$STUDIO_EXE_SRC" "$LIBEXEC_DIR/qwan-studio-app" 0755
+        manifest_add "file" "$LIBEXEC_DIR/qwan-studio-app"
+    fi
+
+    for _iap_native in qwan-compile qwan-run; do
+        _iap_native_src=""
+        if [ -f "$ARCHIVE_ROOT/bin/$_iap_native" ]; then
+            _iap_native_src="$ARCHIVE_ROOT/bin/$_iap_native"
+        elif [ -f "$ARCHIVE_ROOT/$_iap_native" ]; then
+            _iap_native_src="$ARCHIVE_ROOT/$_iap_native"
+        fi
+        if [ -n "$_iap_native_src" ]; then
+            atomic_install_file "$_iap_native_src" "$BIN_DIR/$_iap_native" 0755
+            manifest_add "file" "$BIN_DIR/$_iap_native"
+        fi
+    done
+
+    stage "Installing QWAN commands"
+    atomic_install_file "$_iap_shim_dir/qwan" "$BIN_DIR/qwan" 0755
+    manifest_add "file" "$BIN_DIR/qwan"
+    atomic_install_file "$_iap_shim_dir/qwan-studio" "$BIN_DIR/qwan-studio" 0755
+    manifest_add "file" "$BIN_DIR/qwan-studio"
+    ok "installed $BIN_DIR/qwan and $BIN_DIR/qwan-studio"
+
+    if [ "$NO_COMPLETIONS" -eq 0 ]; then
+        stage "Installing shell completions"
+        install_completions "$_iap_comp_dir"
+        ok "installed bash, zsh, and fish completions"
+    fi
+
+    stage "Configuring shell PATH"
+    apply_path_configuration
+
+    stage "Writing install manifest"
+    ensure_dir "$DATA_DIR"
+    backup_target "$MANIFEST"
+    _iap_manifest_stage="${MANIFEST%/*}/.qwan-manifest.$$.tmp"
+    cp "$INSTALLED_MANIFEST_TMP" "$_iap_manifest_stage" || die "failed to stage install manifest"
+    mv -f -- "$_iap_manifest_stage" "$MANIFEST" || { rm -f -- "$_iap_manifest_stage" 2>/dev/null || true; die "failed to write install manifest: $MANIFEST"; }
+    verbose "wrote $MANIFEST"
+
+    stage "Verifying installed command"
+    _installed_qwan="$BIN_DIR/qwan"
+    [ -f "$_installed_qwan" ] || die "expected installed command is missing: $_installed_qwan"
+    [ -x "$_installed_qwan" ] || chmod 0755 "$_installed_qwan" 2>/dev/null || die "installed qwan is not executable"
+    if ! _verify_out="$("$_installed_qwan" --version 2>&1)"; then
+        die "installed qwan failed verification ('qwan --version' exited non-zero): ${_verify_out:-no output}"
+    fi
+    [ -n "${_verify_out:-}" ] || die "installed qwan --version produced no output"
+    ok "qwan --version: $_verify_out"
+
+    _installed_studio="$BIN_DIR/qwan-studio"
+    [ -f "$_installed_studio" ] && [ -x "$_installed_studio" ] || die "installed qwan-studio shim is missing or not executable: $_installed_studio"
+
+    ROLLBACK_ACTIVE=0
+
+    if [ "$OLD_PRESENT" -eq 1 ] && [ -f "$OLD_MANIFEST" ]; then
+        cleanup_stale_from_old_manifest
+    fi
+
+    if [ "$OLD_PRESENT" -eq 1 ]; then
+        if [ -n "$OLD_VERSION" ] && [ "$OLD_VERSION" != "$VERSION" ]; then
+            log ""
+            ok "Upgraded QWAN $OLD_VERSION -> $VERSION"
+        elif [ -n "$OLD_VERSION" ]; then
+            log ""
+            ok "Reinstalled QWAN $VERSION"
+        fi
+    fi
+
+    log ""
+    ok "QWAN $VERSION installed successfully ($PLATFORM_LABEL/$ARCH)"
+    info "command:  $BIN_DIR/qwan"
+    info "studio:   $BIN_DIR/qwan-studio"
+    info "data:     $DATA_DIR"
+    info "config:   $CONFIG_DIR"
+    info "manifest: $MANIFEST"
+    info "verified: $_verify_out"
+    print_path_instructions
+    log ""
+    log "Try:  qwan --version  |  qwan studio"
+}
+
+install_from_archive() {
+    stage "Fetching release archive"
+    info "$ARTIFACT_URL"
+    fetch_to "$ARTIFACT_URL" "$TMP_DIR/archive.tar.gz"
+
+    stage "Verifying release integrity"
+    resolve_expected_sha
+    info "expected SHA-256: $EXPECTED_SHA"
+    verify_archive_checksum "$TMP_DIR/archive.tar.gz"
+    verify_archive_signature "$TMP_DIR/archive.tar.gz"
+
+    stage "Extracting release archive"
+    extract_and_validate_archive "$TMP_DIR" "$TMP_DIR/archive.tar.gz"
+    locate_archive_root "$TMP_DIR"
+    verbose "archive root: $ARCHIVE_ROOT"
+    if [ "$HAS_QWAN_EXE" -eq 1 ]; then
+        verbose "prebuilt qwan runtime: $QWAN_EXE_SRC"
+    fi
+    if [ "$HAS_PY_PAYLOAD" -eq 1 ]; then
+        verbose "bundled Python CLI: $PY_SRC ($PY_LAYOUT)"
+    fi
+
+    install_archive_payload
+}
+
+# __QWAN_APPEND_8__
