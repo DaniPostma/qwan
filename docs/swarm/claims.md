@@ -229,3 +229,22 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
   existing callers continue to work without edits.
 - No agent compiles, builds, runs, tests, checks, or lints during this pass;
   verification is by inspection only.
+
+## Run 4 — Help / Inline Docs System
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A17 | Help / Inline Docs System | `cli/src/studio/shell/help/`, `docs/swarm/A17-report.md` | claimed — implementing context help overlay, inline hints, tooltips, topics, man-page export, docs links, command/widget help, searchable help index, what-is-this mode, keyboard/mouse, empty/loading/error states, plain/16-color fallback, retrieval network help topics |
+
+### Run 4 A17 conventions
+
+- `cli/src/studio/shell/help/` is self-contained: standard library only at import
+  time; Rich/Textual remain lazy optional layers. It may import the existing Run 3
+  shell theme/glyph/canvas/models/registry modules read-only but MUST NOT edit
+  them.
+- The package shadows the Run 3 `cli/src/studio/shell/help.py` module and preserves
+  its public API (`HelpEntry`, `HelpModel`, `HelpSection`, `HelpState`,
+  `HelpController`, `CANONICAL_HELP`) so existing callers continue to work without
+  edits.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass;
+  verification is by inspection only.
