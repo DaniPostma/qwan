@@ -2646,6 +2646,172 @@ strings for linear/plain output.
   at ≥100 cols, only in truecolor, only with a mouse, or only with motion is
   not accepted as "polish follow-up".
 
+---
+
+## 12. Implementation, integration, and change-control contracts
+
+### 12.1 Module boundaries and ownership
+
+| Area | Owner (Run 4) | May depend on | Must not |
+|---|---|---|---|
+| Design spec (`docs/spec/studio-design.md`) | A06 | CLI specs, `design/` contracts | Contain implementation code |
+| Semantic tokens / theme loader / glyph resolver / motion constants | Design system modules (`cli/src/design/**`, `studio/design/**`) | stdlib, schema constants | Import Textual/Rich at module import; read app config directly |
+| A08 widget library (`WidgetState`, `WidgetSpec`, `StudioWidget`, concrete widgets) | A08 widget owner | Theme/glyph/motion interfaces, view models | Read config files, spawn jobs, call retrieval/training backends, contain literal colors/glyphs |
+| Views/screens (Home, Retrieval, Ingest, Index, Chat, Run, Train, Inspect, Graph, Compiler, Doctor, Settings, Plugins, Onboarding) | Screen owners per dispatch | A08 widgets, services, pure helpers | Duplicate token values; bypass layout plan; directly write project files without service |
+| Services (retrieval, ingest, index, project, settings, plugins, doctor) | Service owners | Core libraries | Emit UI escapes; assume terminal; initiate network AI |
+| CLI entry/launcher (`qwan`, `qwan-studio`) | Entry/install owners | Route schema, keymap schema, command schema | Require Textual for `--help`/`--version`/plain routes |
+
+Import rule: core view models, token/theme/glyph modules, widget specs, and
+palette/keymap schemas MUST be importable without Textual or Rich. Textual
+imports stay inside the rendering adapter modules; this keeps `--plain`,
+`--help`, `--version`, static gates, and widget-state tests terminal-free.
+
+### 12.2 Token and glyph migration contract
+
+- Canonical tokens are the dotted names in §2.1–§2.2; legacy Run 3 names are
+  resolved through a single alias table (`background`→`surface.default`,
+  `text_primary`→`ink.strong`, `error`→`signal.danger`,
+  `focus_ring`→`focus.ring`, `accent_soft`→`accent.soft`,
+  `border_subtle`→`border.subtle`, `code_bg`→`code.bg`, etc.). New code MUST
+  use canonical names; alias resolution emits a one-time dev diagnostic and
+  no second token vocabulary is added.
+- Raw hex, ANSI codes, box-drawing/braille/arrow literals, and key labels MUST
+  appear only in token/theme/glyph/keymap definition modules. A static gate
+  scans all other Studio modules and fixtures for `#[0-9a-fA-F]{6}`, `\x1b[`,
+  and glyph literal ranges; matches fail except in allow-listed definitions.
+- Themes are registered through one resolver returning an immutable
+  `ThemeTokens` plus resolved tier + glyph set; widgets receive that object
+  through `apply_theme`. Unknown token names fail closed to `ink.default` and
+  add a doctor diagnostic; unknown theme names fail startup with exit 3 naming
+  available themes (§7.5).
+- Custom theme schema version is `qwan-studio-theme/1`; any breaking change
+  to required tokens/fields bumps the schema and keeps a loader for the prior
+  version for at least one release. Built-in names are reserved.
+- Glyph names and ASCII mappings are closed sets; adding a glyph requires a
+  one-cell Unicode glyph (or documented width), an ASCII fallback, and a
+  semantic use. Private-use/emoji glyphs are rejected at validation.
+
+### 12.3 Shared runtime interfaces
+
+```python
+@dataclass(frozen=True)
+class LayoutPlan:
+    cols: int; rows: int
+    breakpoint: Breakpoint
+    density: Density
+    regions: Mapping[str, Rect]          # topbar, spine, breadcrumbs, sidebar, main, context, hints, status
+    panes: tuple[PanePlan, ...]          # id, rect, min_w, min_h, collapsed, scrollable, focus_order
+    overlays: tuple[Rect, ...]           # empty unless overlay open; scrim rect separate
+
+def plan_layout(cols: int, rows: int, screen: ViewSpec, state: UiState) -> LayoutPlan: ...
+```
+
+Rules: pure function, deterministic integer cells, no terminal query; every
+rendered rectangle comes from `LayoutPlan`; `ViewSpec` declares screens/panes,
+collapse priorities, min sizes, retrieval-spine mode, focus order, key hints,
+palette action ids, and persistence keys. Renderers MUST NOT compute alternate
+geometry. Widget ids are stable kebab ids from §5; `WidgetSpec.states` must be
+a subset of defined `WidgetState` and each state must have a gallery fixture.
+
+Shared event/notification contract:
+
+```python
+@dataclass(frozen=True)
+class UiEvent:
+    kind: Literal["job.started","job.progress","job.finished","job.failed",
+                  "job.cancelled","index.stale","ingest.failed","theme.changed",
+                  "toast","error","status"]
+    source: str                  # component/service id
+    severity: Literal["info","success","warning","error"]
+    message: str                 # plain sentence-case, no raw traceback
+    code: str | None             # E_* when error
+    target: tuple[str, str] | None   # (route, focus hint)
+    progress: tuple[float | None, str | None] | None
+```
+
+Events are queued to the UI loop, coalesced for progress (≤10 Hz visual, ≤0.5 Hz
+accessible text), never steal focus, never open modals, and always land in
+NotificationCenter. Errors remain sticky until dismissed/resolved. Job handles
+expose `cancel()`; cancellation is idempotent and results in a terminal
+`cancelled` event. UI components never call blocking job methods on the render
+loop; long work runs via the service's job/async interface.
+
+### 12.4 State, configuration, and persistence
+
+| Path (platform-resolved) | Contains | Written by | Rules |
+|---|---|---|---|
+| `$XDG_CONFIG_HOME/qwan/config.toml` | user defaults (`ui.theme`, `ui.density`, `ui.keymap`, `ui.motion`, etc.) | `qwan config set`, Settings save | atomic write; no UI-only ephemeral state |
+| `<project>/qwan.json` (or project config) | project config incl. retrieval/UI overrides per schema | `qwan init`, onboarding Finish, Settings | atomic write; never overwritten silently; schema-validated |
+| `$XDG_CONFIG_HOME/qwan/themes/*.toml` | user custom themes | user/ Settings theme editor | validated as whole; no remote fetch |
+| `$XDG_STATE_HOME/qwan/studio/studio.json` (shell state) | non-sensitive route, focus, pane sizes, density/theme session cache, last target id | Studio shell | atomic; ignored with `--no-state`/`--no-restore`; never secrets |
+| `$XDG_STATE_HOME/qwan/studio/onboarding.json` | onboarding progress/completion marker (§10.5) | Onboarding flow | atomic; no secrets; safe on malformed input |
+| `$XDG_STATE_HOME/qwan/studio/gallery/` (dev/fixtures optional) | gate snapshot artifacts when requested by QA | QA tooling | not shipped user data |
+| `$XDG_CACHE_HOME/qwan/...` | rebuildable caches only | services | deletable at any time without data loss |
+
+Rules: state (machine/session UI preferences) is never mixed into project
+files; config is never written by mere preview or navigation; every write is
+atomic (temp file in target dir + `os.replace`) with schema validation before
+rename; permission failures produce `E_PERMISSION`/exit 6 copy with path and
+remediation; no config/state write occurs under `--no-state` (config still
+reads). Secret values are never written to state or logs.
+
+### 12.5 Gallery and fixture contract
+
+The visual gate consumes a deterministic fixture set that does not require a
+live backend, project, network, or Textual:
+
+1. `GalleryManifest` enumerates every widget id in §5.2–5.5 and every
+   `ViewSpec` screen, with each required state, and asserts uniqueness and
+   completeness against the schema/constants (not a hand-maintained second
+   list).
+2. `WidgetFixture`: `{widget_id, state, props, size:{cols,rows}, theme,
+   tier, glyph_mode, density, reduced_motion, expected_accessible_name,
+   expected_keyboard_actions, expected_mouse_actions, expected_palette_ids}`.
+   Fixtures cover every widget/state at 80×24 and 120×36 in all four themes
+   and mono/ASCII counterparts; data-display/retrieval widgets also include
+   loading/error/empty/stale/read-only where declared.
+3. `ScreenFixture`: deterministic `RetrievalSnapshot`/view models + UI state
+   (focus target, split sizes, scroll, modal presence, selection), rendered
+   for each screen at 48×16, 60×20, 80×24, 100×30, 120×36 in each theme/tier,
+   plus ASCII/mono and reduced-motion variants. Fixtures include at least:
+   cold start (no project), empty project, healthy index, stale index, ingest
+   running with partial failure, query with grounded answer, query partial/
+   ungrounded, query error, RAG off, modal confirm, palette, help, toast
+   error, onboarding steps.
+4. `CellSnapshot`: resolved text grid + style roles (semantic token names per
+   cell, never raw hex) + layout plan + focus/selection order + accessible
+   summary. Gates compare invariants/expectations, not brittle pixel art;
+   artifacts stored under QA-owned evidence paths with manifest hash.
+5. `ExpectedContract`: per capture, required visible strings (state words,
+   codes, counts, units), forbidden strings (TODO, lorem, raw tracebacks,
+   fake metrics, "undefined"/"None"), required focus marker, required action
+   labels/palette ids, contrast pairs used, and motion declarations. Fixture
+   builders use the same schema constants as production.
+
+### 12.6 Cross-spec authority and change control
+
+- Hierarchy on conflict: `studio-design.md` (Run 4 Studio UI) >
+  `cli-theme.md`/`cli-keybinds.md`/`cli-layout.md`/`cli-output.md` (general
+  CLI) > Run 3 Studio implementation/reports. `installer-spec.md`/
+  `cli-commands.md` govern non-UI command/installer contracts; §10 extends
+  their Studio-facing routes/UX and MUST stay aligned with their exit codes
+  and flags.
+- Amendments to this spec are made by A06 edits to `docs/spec/studio-design.md`
+  with an `A06:` commit and a note in `docs/swarm/A06-report.md` describing
+  what changed and which sections/agents are affected. Downstream agents
+  requiring a deviation record it in their report with the exact section and
+  reason; A49/A50 reject unrecorded deviations.
+- Naming/API stability: widget ids, route names, station ids, palette action
+  ids, theme schema name, token names, and state enum values are versioned
+  public contracts. Renames require an alias/deprecation path; removals require
+  a spec amendment.
+- Run 4 agents MUST NOT introduce network AI, telemetry, model auto-downloads,
+  build-time fetches, or hidden external endpoints anywhere in Studio surfaces.
+- Verification for the design pass is by inspection and static reasoning;
+  runtime/build/test commands are forbidden for A06. Gate execution belongs to
+  A49/A50 and uses the checklist in §13.
+
+
 
 
 
