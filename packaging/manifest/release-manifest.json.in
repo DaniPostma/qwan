@@ -31,13 +31,13 @@
       "share/applications/qwan-studio.desktop",
       "share/icons/hicolor/scalable/apps/qwan-studio.svg",
       "share/metainfo/io.qwan.Studio.metainfo.xml",
+      "share/doc/qwan/README.md",
+      "share/doc/qwan/CHANGELOG.md",
       "lib/qwan"
     ],
     "optional_paths": [
       "bin/qwan-compile",
-      "bin/qwan-run",
-      "share/doc/qwan/README.md",
-      "share/doc/qwan/CHANGELOG.md"
+      "bin/qwan-run"
     ],
     "payload_dir": "lib/qwan",
     "python_env": {
