@@ -33,6 +33,12 @@ from .controller import (
     PaletteHook,
     PaletteModel,
 )
+from .enablement import (
+    DEFAULT_RULES,
+    EnablementContext,
+    apply_enablement,
+    disabled_reason_for,
+)
 from .discoverability import (
     CompletenessReport,
     binding_index,
@@ -170,6 +176,7 @@ __all__ = [
     "CommandPaletteModal",
     "CompletenessReport",
     "ConfirmationRequest",
+    "DEFAULT_RULES",
     "E_CONFIRM_REQUIRED",
     "E_DISABLED",
     "E_FAILED",
@@ -177,6 +184,7 @@ __all__ = [
     "E_VETO",
     "EMPTY_QUERY_RECENT",
     "EMPTY_QUERY_RECENTS",
+    "EnablementContext",
     "ExecutionResult",
     "GROUP_ORDER",
     "GROUP_RANK",
@@ -211,6 +219,7 @@ __all__ = [
     "SimplePaletteContext",
     "StudioPaletteRegistry",
     "TEXTUAL_AVAILABLE",
+    "apply_enablement",
     "attach_to_engine",
     "binding_index",
     "build_argument_prompt",
@@ -233,6 +242,7 @@ __all__ = [
     "damerau_levenshtein",
     "default_history_path",
     "did_you_mean",
+    "disabled_reason_for",
     "effective_keys",
     "fold",
     "format_discoverability_plain",

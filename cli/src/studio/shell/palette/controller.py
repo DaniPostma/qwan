@@ -648,6 +648,13 @@ class PaletteController:
             self.model.refresh_enablement()
         return changed
 
+    def apply_state(self, snapshot: Any = None) -> list[dict[str, Any]]:
+        """Apply enablement rules from a host state snapshot."""
+
+        from .enablement import apply_enablement
+
+        return apply_enablement(self, snapshot)
+
     # -- state accessors ---------------------------------------------------
 
     @property
