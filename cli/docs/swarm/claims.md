@@ -1,0 +1,52 @@
+# Claims
+
+- A01: Installer Spec - pending
+- A02: Installer Script - pending
+- A03: Global Command Shim - pending
+- A04: Packaging - pending
+- A05: Self-Update/Doctor/Uninstall - pending
+- A06: Doctor Command - pending
+- A07: Design Architect - pending
+- A08: Design Tokens - pending
+- A09: Widget Library - pending
+- A10: Layout Engine - pending
+- A11: Motion Engine - pending
+- A12: Theme System - pending
+- A13: Glyphs/Typography - pending
+- A14: App Shell - pending
+- A15: Command Palette - pending
+- A16: Notification/Toast - pending
+- A17: Modal/Overlay - pending
+- A18: Help/Inline Docs - pending
+- A19: Error/Diagnostics - pending
+- A20: Status Bar/Breadcrumbs - pending
+- A21: Retrieval Dashboard - cli/src/studio/views/retrieval/dashboard
+- A22: Index Viewer - cli/src/studio/views/retrieval/index
+- A23: Embedding Explorer - cli/src/studio/views/retrieval/embeddings
+- A24: Hybrid Search UI - cli/src/studio/views/retrieval/search
+- A25: RAG Pipeline View - cli/src/studio/views/retrieval/rag
+- A26: Corpus Viewer - cli/src/studio/views/retrieval/corpus
+- A27: Explain/Why View - cli/src/studio/views/retrieval/explain
+- A28: Chunk Inspector - cli/src/studio/views/retrieval/chunks
+- A29: Similarity/Neighbor Explorer - cli/src/studio/views/retrieval/similarity
+- A30: Project Home - cli/src/studio/views/project
+- A31: Settings Browser - cli/src/studio/views/settings
+- A32: Graph Viewer - cli/src/studio/views/graph
+- A33: Model Explorer - cli/src/studio/views/model
+- A34: Training Dashboard - cli/src/studio/views/train
+- A35: Reasoning Viewer - cli/src/studio/views/reasoning
+- A36: Tool/Function Viewer - cli/src/studio/views/tools
+- A37: Adapter Manager - cli/src/studio/views/adapters
+- A38: Chat/Run View - cli/src/studio/views/chat
+- A39: Render Pipeline - cli/src/studio/render
+- A40: Live Data/Streaming - cli/src/studio/live
+- A41: Reactive State Model - cli/src/studio/state
+- A42: Focus/Keybind/Mouse - cli/src/studio/input
+- A43: Persistence/Session - cli/src/studio/session
+- A44: First-Run/Onboarding - cli/src/studio/onboarding
+- A45: Project Wizard - cli/src/studio/views/wizard
+- A46: Inline Help/Tours - cli/src/studio/tours
+- A47: Docs Integration - cli/src/studio/docs
+- A48: Settings Schema - cli/schema/qwan.schema.json
+- A49: Project Command - cli/src/commands/wizard, cli/src/project
+- A50: Integration Captain/QA - cli/docs/swarm
