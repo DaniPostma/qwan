@@ -1,0 +1,148 @@
+.TH QWAN-STUDIO 1 "December 2026" "qwan 2.0.0" "User Commands"
+.SH NAME
+qwan-studio \- global entry point for the QWAN Studio workbench
+.SH SYNOPSIS
+.B qwan-studio
+[\fIOPTIONS\fR]
+.br
+.B qwan-studio
+\fBsettings\fR | \fBexplorer\fR | \fBtrain\fR | \fBgraph\fR [\fIOPTIONS\fR]
+.SH DESCRIPTION
+.B qwan-studio
+is the installed global command for QWAN Studio, the local workbench for
+projects, models, training, graph inspection, and the 1,110-knob settings
+browser. It is installed alongside
+.BR qwan (1)
+by every QWAN platform package.
+.PP
+The command opens the full-screen Textual interface when an interactive
+terminal and the Textual runtime are available, and falls back to a plain or
+JSON session overview otherwise. It also routes the standalone subviews
+.BR settings ,
+.BR explorer ,
+.BR train ,
+and
+.BR graph
+to the corresponding Studio modules.
+.PP
+QWAN Studio operates only on local files. It does not contact a hosted model
+service, hosted inference API, or telemetry endpoint.
+.SH OPTIONS
+.TP
+.BR -h ", " --help
+Show help for the Studio command or the selected subview.
+.TP
+.B --version
+Print the QWAN Studio version and exit.
+.TP
+.BR -w ", " --workspace " " \fIPATH\fR
+Open \fIPATH\fR as the workspace. Defaults to the restored workspace or the
+current directory.
+.TP
+.BR -m ", " --model " " \fIPATH\fR
+Select a local model artifact (\fI.qbin\fR, \fI.qms\fR, or similar) on launch.
+.TP
+.BR -t ", " --tab " " \fITAB\fR
+Open \fITAB\fR on launch. Valid tabs are
+.BR home ,
+.BR models ,
+.BR graph ,
+.BR train ,
+.BR inspect ,
+.BR compiler ,
+and
+.BR settings .
+.TP
+.B --theme " " \fIdark\fR|\fIlight\fR
+Choose the initial Studio theme.
+.TP
+.B --no-splash
+Skip the boot splash screen.
+.TP
+.B --tui
+Force the interactive Textual interface. Fails over to the overview if the
+TUI cannot start.
+.TP
+.BR --no-tui ", " --overview
+Print the session overview without launching the TUI.
+.TP
+.B --plain
+With the overview, force plain line-oriented output even on a TTY.
+.TP
+.B --json
+Print the session overview as JSON. Implies
+.BR --no-tui .
+.SH SUBVIEWS
+.TP
+.B settings
+Open the schema-driven settings browser.
+.TP
+.B explorer
+Open the model and graph explorer.
+.TP
+.B train
+Open the live training and adaptation view.
+.TP
+.B graph
+Open the graph view.
+.SH ENVIRONMENT
+.TP
+.I QWAN_HOME
+Override the QWAN state directory. Defaults to
+.I ~/.qwan
+for Studio session state.
+.TP
+.I NO_COLOR
+Disable color output when set to a non-empty value.
+.TP
+.I TERM=dumb
+Forces the plain overview path.
+.SH FILES
+.TP
+.I ~/.qwan/studio-state.json
+Persisted Studio session state: workspace, selected tab and model, theme, and
+recent entries.
+.TP
+.I qwan.json
+Project settings file read and edited by the settings browser.
+.TP
+.I .qwan/
+Project-local QWAN state directory.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 2
+Command-line usage error.
+.TP
+.B 7
+Native backend or Studio view module unavailable.
+.TP
+.B 12
+Interactive TUI unavailable because Textual/Rich or a suitable terminal is
+missing; use
+.B --no-tui
+or
+.B --plain
+for the overview.
+.TP
+.B 127
+The launcher could not locate the
+.B qwan
+executable; reinstall QWAN.
+.SH EXAMPLES
+.TP
+.B qwan-studio
+Open Studio in the current directory.
+.TP
+.B qwan-studio -w ~/projects/notes -t settings
+Open the settings browser in a specific workspace.
+.TP
+.B qwan-studio --no-tui --plain
+Print the Studio session overview without starting the TUI.
+.TP
+.B qwan-studio explorer --json
+Run the explorer view with JSON output where supported.
+.SH SEE ALSO
+.BR qwan (1)

@@ -13,8 +13,8 @@ qwan \- self-contained neural retrieval and inference CLI
 .SH DESCRIPTION
 .B qwan
 is the command-line and terminal user interface (TUI) front end for QWAN,
-a local neural retrieval and inference engine built around the qbin v2
-bank format. The CLI is written in Python and uses Textual for interactive
+a local neural retrieval and inference engine built around the qbin
+model bank format. The CLI is written in Python and uses Textual for interactive
 screens and Rich for styled console output.
 .PP
 QWAN operates on local files and local processes. It does not require a
@@ -108,7 +108,7 @@ Declarative model specification files consumed by
 .BR compile .
 .TP
 .I *.qbin
-qbin v2 model banks produced by
+qbin model banks produced by
 .B compile
 and consumed by runtime commands.
 .SH EXIT STATUS
@@ -139,8 +139,12 @@ Run local environment diagnostics.
 .B qwan train --tui
 Open the interactive training workbench.
 .SH SEE ALSO
+.BR qwan-studio (1)
+.PP
 Product documentation and architecture notes are distributed with the
 repository. Shell completions for bash, zsh, and fish and this manual page
 are installed by the platform packages.
 .SH VERSION
-This manual page documents qwan 2.0.0.
+This manual page documents qwan 2.0.0. For the Studio entry point installed
+by platform packages, see
+.BR qwan-studio (1).
