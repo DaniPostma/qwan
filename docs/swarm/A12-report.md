@@ -1,110 +1,122 @@
-# A12 (Run 3) — One-Pass Knowledge Compilation
+# A12 — Run 4: Studio Glyph/Icon Set + Typography
 
-Owner: A12 (Run 3). Owned paths written: `src/train/onepass/` and this report.
-No compile, build, run, test, lint, or git command was executed; verification
-was static review only. C++17 stdlib; no third-party AI, hosted calls, or TODO
-stubs.
+Owner: A12 (Run 4). Claimed paths written (only):  
+`cli/src/studio/design/glyphs/`, `cli/src/studio/design/type/`, and this report
+(`docs/swarm/A12-report.md`, Run 4; supersedes the Run 3 one-pass report that
+previously occupied this path).
+
+No compile, build, run, test, check, lint, or third-party AI dependency was
+used; verification was by static inspection only. Python 3.10+ stdlib only.
+No TODO stubs. Committed in 14 `A12:` commits before this report.
 
 ## Shipped files
 
+### `cli/src/studio/design/glyphs/`
+
 | File | Responsibility |
 | --- | --- |
-| `src/train/onepass/types.hpp` | Public configs/results: objectives, curriculum, chunking/objective/model/early-stop/budget/quality configs, `CorpusDocument`, `TokenChunk`, `PredictionRow`, `BudgetState`, `EvaluationMetrics`, `CompiledKnowledge`, `OnePassResult`, `OnePassConfig`, corpus/hook types, `PlateauDetector` declaration. |
-| `src/train/onepass/chunking.hpp/.cpp` | `HashingTokenizer` (deterministic word tokenizer with reserved ids 0..3, first-seen vocabulary growth, hash fallback, stopword ids), `chunk_tokens` (fixed windows with overlap, min/max chunk bounds, optional prepend/append ids, difficulty score), `extract_keyword_positions`, chunk config validation. |
-| `src/train/onepass/objective.hpp/.cpp` | `build_prediction_rows` for `NextToken` (causal window), `MaskedLM` (deterministic `mask_prob` selection seeded per doc/chunk; context excludes selected positions), and `KnowledgePrediction` (predict extracted keywords from remaining chunk context), plus deterministic per-chunk row subsampling. |
-| `src/train/onepass/fast_model.hpp/.cpp` | `FastWeightModel`: flat-parameter linear context model `h = mean(E[context])`, `logits = h*P + bias`, exact cross-entropy forward/backward via `qwan::train::cross_entropy_loss_grad`, top-k softmax prediction, deterministic init (`SplitMix64`), value copy/restore, finite checks. |
-| `src/train/onepass/metrics.hpp/.cpp` | `PlateauDetector`, `evaluate_predictions` (loss, perplexity `exp(loss)`, top-1 accuracy, keyword retention at top-k, weighted quality score), `order_chunks_for_training` (sequential, difficulty ascending, Efraimidis-Spirakis weighted sampling without replacement, stage ranks). |
-| `src/train/onepass/adapter.hpp/.cpp` | A11-style `KnowledgeAdapter` interface (`name`/`supports`/`compile`), `AdapterOutput`, `FastWeightCodec` (little-endian self-describing container with CRC32C, file save/load), `FastWeightAdapter`, `CallbackAdapter`, `compile_to_adapter`. |
-| `src/train/onepass/pipeline.hpp/.cpp` | `BudgetTracker` (steps/microbatches/tokens/rows/documents/chunks + injectable clock), `OnePassKnowledgeCompiler` (ingest document/text/tokens/file/streaming `CorpusSource`, hooks, curriculum, grad accumulation, LR scheduler, optimizer steps, periodic/final eval, early stop/plateau, best restore, budget/time accounting, compiled artifact), one-call APIs `train_on_document`, `train_on_file`, `train_on_this_file`, `train_on_corpus`, `train_on_files`, `train_on_corpus_source`. |
-| `src/train/onepass/onepass.hpp` | Umbrella include. |
+| `unicode_width.py` | Self-contained UAX #11 width tables: wide/fullwidth, ambiguous, zero-width/combining, emoji, regional indicators, modifiers; `split_clusters` (combining/VS/emoji-modifier/ZWJ/flag/keycap clustering), `char_width`, `cluster_width`, `text_width`, `iter_cells`, `display_slice`, `truncate_text`, `pad_text`, `width_table`, predicates (`is_combining`, `is_wide`, `is_ambiguous`, `is_emoji`, `is_private_use`, …). |
+| `catalog.py` | `Glyph(name, category, unicode, ascii, nerd, description, ambiguous)` catalog; ~250 entries in `box`, `arrows`, `status`, `brand`, `charts`, `retrieval`, `ui`; aliases; `resolve_name`, `get_glyph`, maps (`unicode_map`, `ascii_fallback_map`, `nerd_font_map`, `char_to_ascii_map`, `char_to_nerd_map`), `validate_catalog`. |
+| `capabilities.py` | `TerminalCapabilities`, `detect_capabilities(environ, mode, stream, is_tty)`, `normalize_mode`, `color_mode`, `terminal_size`. Detects UTF-8/locale, `TERM`, color depth, `NO_COLOR`/`FORCE_COLOR`, ambiguous width, reduced motion, emoji support, and opt-in Nerd Font. |
+| `glyphset.py` | `GlyphSet` mode-aware resolver + `glyph`/`g`/`entry`/`sequence`; `BoxChars` and `BOX_STYLES`; `box` (title/padding/alignment/truncation), `separator`, `progress_bar`, `sparkline`, `bar_chart_row`, `shade`, brand helpers (`brand_wordmark`, `brand_mark`, `wordmark_block`, `emblem`), `sanitize_to_ascii`, `get_glyphset`, `default_glyphset`, `render_brand`, QWAN wordmark/emblem constants. |
+| `__init__.py` | Complete package exports (`glyph`, `icon`, `brand_lines`, maps, width and capability helpers). |
+| `README.md` | Catalog overview, modes/fallback rules, width semantics, integration notes. |
 
-## Contracts exposed
+### `cli/src/studio/design/type/`
 
-- **One-pass semantics:** ingestion tokenizes and chunks each document once
-  (buffered as chunks for the single ordered training pass). Training visits
-  each chunk at most once; there is no epoch loop. `clear_documents()` resets
-  corpus state; `train()` can be re-run deterministically on the same chunks.
-- **`train on this file`:** `train_on_file(path, cfg, &result, &error)` and the
-  explicit alias `train_on_this_file(...)`; also `add_file` on the compiler.
-- **Corpus pipeline hooks:** `OnePassConfig::tokenizer` (text -> ids override),
-  `on_document`, `on_chunk`, `on_progress` (per chunk and per eval),
-  `CorpusSource` streaming source for `add_corpus` / `train_on_corpus_source`.
-- **Determinism:** SplitMix64 seeds flow from `seed` into tokenizer/hash-free
-  chunk ordering, weighted sampling, MaskedLM selection, eval sampling, and
-  model init (`model.init_seed`); no timestamps or host pointers are written
-  to artifacts. Wall-clock `BudgetConfig::max_seconds` is the only inherently
-  non-deterministic gate; omit it (0) for reproducible cutoff by step/token/
-  micro-batch budgets. Best-snapshot restore restores parameter values only
-  (optimizer moments continue from the latest step).
-- **Objectives:** `NextToken` (causal window of `objective_cfg.context_window`),
-  `MaskedLM` (`mask_prob`, deterministic selection with at least one target),
-  `KnowledgePrediction` (keyword targets from `extract_keyword_positions`,
-  stopwords/special ids excluded).
-- **Training controls:** gradient accumulation via existing
-  `GradAccumulator` (`grad_accum.accumulation_steps`, loss scale, noise,
-  averaging); LR from existing `LRScheduler` (`schedule`); parameter updates
-  via existing `Optimizer`; trailing partial accumulation is flushed unless
-  stopped by early stop, time budget, or step budget.
-- **Early stop/plateau:** `EarlyStopConfig::patience`, `min_delta`,
-  `eval_every_steps`, `eval_max_chunks`, `restore_best`; periodic evaluations
-  on a deterministic sample of trained chunks, loss plateau stops the pass.
-- **Quality metrics:** `EvaluationMetrics` reports loss, perplexity, top-1
-  accuracy, keyword retention (fraction of keyword-target rows whose target
-  is in top-k), and `quality_score` = weighted mean of accuracy,
-  keyword retention (when keyword rows exist), and `1/perplexity` using
-  `QualityWeights`.
-- **Compile result / fast weights:** `CompiledKnowledge` holds embed/proj/
-  bias plus metrics/provenance; `FastWeightCodec` serializes to a
-  CRC32C-checked blob (magic `QWFP\0\0\0\1`, container version 1);
-  `FastWeightAdapter` emits it; `compile_to(adapter, out)` or
-  `compile_to_adapter(knowledge, adapter, out)` delivers to any
-  `KnowledgeAdapter` (callback adapter included).
-- **Budget/time tracking:** `BudgetTracker` and `BudgetState` expose
-  step/microbatch/token/row/document/chunk counters, elapsed seconds, and
-  per-limit exhaustion flags; stop reason is recorded in `OnePassResult` and
-  `CompiledKnowledge::stop_reason`.
+| File | Responsibility |
+| --- | --- |
+| `scale.py` | Browser type scale mirroring `studio/src/design/tokens.ts` (`2xs`–`4xl`, weights 400–700, leading 1.2/1.4/1.6, spacing), `size_rem`/`size_px`/`size_css`, `spacing_px`, `line_height_px`, `type_scale_css_vars`, and 16 terminal `TypeRole`s (`TYPE_ROLES`): `brand`, `screen_title`, `section_heading`, `subsection_heading`, `eyebrow`, `label`, `body`, `secondary`, `caption`, `mono`, `code_header`, `table_header`, `numeric`, `key_cap`, `status`, `hint`; `get_role`, `role_names`, `roles_with_emphasis`, `apply_transform`. |
+| `fonts.py` | `FontStack`, `FontDetection`; `resolve_font_stack(kind, environ, available)`, `detect_fonts(environ, scan, use_fc_list, platform)`, `discover_font_families`, `font_directories`, `css_font_family`, `quote_family`, `terminal_font_stack`, `is_monospace_family`; env overrides `QWAN_FONT_SANS`/`QWAN_FONT_MONO`/`QWAN_TERMINAL_FONT`. |
+| `text.py` | Cell-aware `wrap`/`wrap_text`, `truncate` (`right`/`left`/`middle`), `truncate_right/left/middle`, `ellipsize`, `pad`/`pad_left/right/center`, `fit`, `justify`, `indent`, `dedent`, `expand_tabs`, `center_in_width`, `normalize_newlines`. |
+| `markup.py` | `strip_ansi`, `strip_control`, `sanitize_inline`, `escape_markup`, `unescape_markup`, `strip_markup`, `has_markup`, `plain_text`/`visible_text`, `visible_width`, `safe_format`, `safe_join`, `escape_braces`, `inline_code`, `heading_markup`, `truncate_plain`. |
+| `headings.py` | `ansi_wrap` (SGR emphasis only), `apply_role`, `heading_lines`, `render_heading` (levels 1–4), `render_section`, `render_eyebrow`, `render_status`, `render_key_cap`, `code_lines`, `code_block`, `format_numeric`, `table_header`, `parse_heading_level`. |
+| `__init__.py` | Complete package exports. |
+| `README.md` | Scale/role rules, font fallback rules, text layout rules, markup-safety contract, integration notes. |
 
-## Infrastructure vs research hypothesis
+## Glyph catalog summary
 
-**Infrastructure (deterministic, testable C++ contracts):** tokenizer/chunking,
-keyword extraction, objective row builders, gradient accumulation/optimizer/
-scheduler integration, curriculum ordering and weighted sampling, budget/time
-tracking, plateau/early-stop mechanics, metric computation, plugin adapter
-seam, fast-weight container with checksums, file/corpus ingestion APIs, and
-error/validation paths.
+- **Box drawing** (`box`): light, rounded (`╭╮╰╯`, Studio default), heavy,
+  double, mixed, dashed, plus ASCII box style (`+ - |`, heavy `+ = |`).
+- **Arrows** (`arrows`): cardinal/diagonal arrows, double arrows, exchange,
+  cycle, return, enter (`⏎`), chevrons, triangles, prompt caret, tab/outdent.
+- **Status** (`status`): `success`/`check` `✓` (`+`), `error`/`cross` `✕` (`x`),
+  `warning` `!`, `info` `i`, `running` `●` (`*`), `queued` `○` (`o`), `idle`
+  `•` (`.`), `skipped` `–` (`-`), `blocked` `⊘`, dots/star/clock/lock/flag,
+  `spinner_static` `…` (`...`), `ellipsis` `…` (`...`), `plus`/`minus`/`close`.
+- **Brand** (`brand`): `brand_diamond` `◆`/`*`, `brand_diamond_outline` `◇`,
+  `brand_signal` `◈`, `brand_dot` `●`, `brand_wordmark` `◆ QWAN`/`* QWAN`,
+  `brand_mark` `▞`/`Q`, emblem rows (matches `docs/assets/brand/qwan-glyphs.txt`),
+  plus 5-row `QWAN_WORDMARK_BLOCK` / ASCII fallback.
+- **Charts** (`charts`): full/eighth blocks, sparkline levels 1–8 (`▁▂▃▄▅▆▇█`
+  / `_ . - + #`), shades (`░▒▓` / `. : #`), series markers (`● ◆ ▲ ■ × +`),
+  axis/tick/line/candle/trend/gauge/histogram glyphs, braille base.
+- **Retrieval / neural motifs** (`retrieval`): search/query, document, chunk,
+  index, vector, embedding, dimension, cosine, similarity, top-k, rank, rerank,
+  recall, threshold, hybrid fusion, evidence, context window, memory, KV cache,
+  token/sequence, node/active node, layer, weights, tensor, attention/head,
+  edge/directed/dashed, graph, router, merge, signal, threshold/gate,
+  quantized, projection, activation, embedding space.
+- **UI** (`ui`): home, file, folder, settings, terminal, copy, edit, save,
+  trash, link, download, upload, play/stop/pause, refresh, eye/eye-off, lock,
+  key, menu, more, connect, active/inactive markers.
 
-**Research hypothesis (needs empirical evaluation, not claimed as validated):**
-that a one-pass bag-of-context linear model (mean token embedding -> linear
-vocabulary logits) trained with this schedule captures enough keyword/cloze
-structure to serve as a compiled fast-weight memory or knowledge adapter.
-Domain assumptions that remain to be tested: keyword-frequency extraction
-approximates salient knowledge; whole-chunk-context prediction transfers to
-query-time recall; top-k keyword retention is a meaningful proxy for
-"retained knowledge"; and the chosen default capacity (`vocab_size=512`,
-`embedding_dim=32`) is sufficient. Tokenization in the default path is
-hash/first-seen word-based, not the repo BPE/unigram tokenizer; an integrator
-should inject a tokenizer hook and supply matching vocab/stopword ids.
+Aliases cover common names (`ok`, `pass`, `fail`, `warn`, `search`, `graph`,
+`node`, `token`, `home`, `file`, `play`, …).
+
+## Fallback rules
+
+1. Mode precedence: explicit `mode` → `QWAN_GLYPH_MODE` / `QWAN_GLYPHS` → ASCII
+   if UTF-8 unsupported or `TERM=dumb` → `nerd` if opted in → `unicode`.
+2. Nerd Font is opt-in only: `QWAN_NERD_FONT=1`/`QWAN_NERD_FONTS=1`, a `nerd`
+   hint in `QWAN_TERMINAL_FONT`/`TERM_PROGRAM`, or explicit `mode="nerd"`.
+   Entries without a Nerd variant use their Unicode glyph.
+3. Every glyph has a printable-ASCII fallback; `GlyphSet.downgrade` /
+   `sanitize_to_ascii` replace known glyphs, strip ANSI, drop combining/zero
+   width residue, and replace unknown non-ASCII clusters with `?`.
+4. Status is always paired with a word (`✓ ok`, `✕ fail`, `! warn`,
+   `● running`); color and glyph never carry meaning alone.
+5. Width: ambiguous = 1 by default, configurable with
+   `QWAN_AMBIGUOUS_WIDTH=2` or `EAST_ASIAN_WIDTH=ambiguous`; wide/fullwidth
+   and emoji/ZWJ/flag/keycap clusters = 2; combining/VS/control = 0.
+6. Type roles never hardcode colors: `tone` is a semantic token for the theme
+   layer; ANSI helpers emit only reset/bold/dim/italic/underline/reverse.
+7. Text helpers measure display cells, so ASCII/Unicode switches do not shift
+   layout (`GlyphSet.box` truncates/pads in cells).
 
 ## Integration notes
 
-- Root `CMakeLists.txt` uses `GLOB_RECURSE src/train/*.cpp`, so the new
-  `.cpp` files under `src/train/onepass/` are discovered without build-file
-  edits; include `src/train/onepass/onepass.hpp` or individual headers.
-- Reuses existing `src/train/` infrastructure (`Parameter`, `SplitMix64`,
-  `cross_entropy_loss_grad`, `GradAccumulator`, `Optimizer`, `LRScheduler`,
-  `crc32c`) with no changes to those owned files.
-- `KnowledgeAdapter` mirrors the pluggable compile-adapter (A11-style) seam:
-  runtime/compiler adapters can wrap `CompiledKnowledge` into their own
-  artifact, and A10's fast-weight store can consume the serialized weights or
-  the flat `embed/proj/bias` vectors through a dedicated adapter without this
-  module depending on unfinished sibling symbols.
-- For corpus-pipeline integration, drive `add_corpus` with a streaming source
-  or call `add_tokens` if the pipeline already tokenizes; if using the repo
-  tokenizer, pass `OnePassConfig::tokenizer` and set `vocab_size` to the
-  tokenizer's vocabulary size (special ids must be within range and
-  `pad_token_id != mask_token_id`).
-- `on_chunk` fires during ingestion, before curriculum stage assignment;
-  `on_progress` observes training/eval events with final stage and budget
-  snapshots.
-- Runtime verification (build/unit tests) remains for the integration stage;
-  no build/test commands were run here.
+- Import as `from studio.design.glyphs import GlyphSet, glyph` and
+  `from studio.design.type import wrap, truncate, render_heading, safe_format` when
+  `cli/src` is on `sys.path` (top-level implicit namespace packages per Run 2
+  layout). No parent `__init__.py` was added outside owned paths; `studio` /
+  `studio.design` resolve as namespace packages.
+- New views should resolve glyphs via `GlyphSet` (or `glyph(name, mode)`) and
+  roles via `TYPE_ROLES`/`apply_role`; do not embed Unicode literals directly.
+- For Rich/Textual output pass `ansi=False` and let the theme apply colors, or
+  use `GlyphSet`/role emphasis; interpolate untrusted values with
+  `sanitize_inline` + `escape_markup`, `safe_format`, or `safe_join`.
+- Browser/studio surfaces can inject `type_scale_css_vars()` and
+  `detect_fonts().css_variables()` as CSS custom properties; font stacks close
+  with `sans-serif`/`monospace`.
+- No build-file edits were required (Python packages); no files outside the
+  claimed paths were modified.
+
+## Limitations
+
+- Not executed/tested per swarm rules; integrators should run their own unit
+  checks (catalog validation, width edge cases, wrap/truncate cuts, markup
+  escaping).
+- Width tables are a curated Unicode range subset (version-agnostic) covering
+  common scripts, combining marks, emoji and East Asian wide ranges; newest
+  Unicode additions may fall back to width 1 until the tables are refreshed.
+- Emoji capability detection is heuristic (`QWAN_EMOJI=0/1` override);
+  default glyph/catalog output avoids emoji entirely.
+- Font discovery reads filenames and optional `fc-list` output only; it does
+  not parse font metadata, so unusual filenames may be missed. Unknown env
+  overrides stay at the head of the CSS stack for browser resolution.
+- `wrap`/`truncate` operate on plain text; styled strings should be stripped
+  (`plain_text`) or truncated before styling. `truncate_middle` splits ends
+  evenly in cells and may drop a combining mark at the cut.
+- `sanitize_to_ascii` maps unknown non-ASCII clusters to `?` rather than
+  transliterating; ASCII mode should prefer the catalog fallbacks.
