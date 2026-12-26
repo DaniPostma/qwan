@@ -1,312 +1,227 @@
-# A07 Report — Design Themes (Run 2, CLI)
+# A07 Report — Run 3: Continuous Batching / Scheduler
 
-Status: complete. All code lives under `cli/src/design/themes/`; this report is
-`docs/swarm/A07-report.md`. Per swarm rules no compile, build, run, test,
-check, lint, or git command was executed. Verification was limited to source
-inspection and cross-file consistency review. No third-party imports are
-required at module import time; Rich is imported lazily only when a Rich
-`Theme`/`Style` object is requested.
+Status: complete. Owned paths: `src/runtime/scheduler/` and this report.
+Per swarm rules no compile, build, run, test, check, lint, or git command was
+executed; verification was limited to source inspection and cross-checking the
+contracts against `docs/spec/perf-budget.md` and the existing
+`src/runtime/attention/kv_cache.*` / `loader/scheduler.*` interfaces. This
+report replaces the prior Run 2 A07 Design Themes report at this path.
 
 ## Shipped files
 
 | file | contents |
 |---|---|
-| `__init__.py` | Public API re-exports and `__version__` (`"1.0.0"`). |
-| `color.py` | Immutable `Color` (hex 3/4/6/8, `rgb()`, `rgba()`, `hsl()`, named colours, RGB tuples), alpha compositing, mixing, WCAG relative luminance and contrast ratio, redmean distance, XTerm 16/256 palettes, nearest-index quantisation, `ColorMode` (`truecolor` / `256` / `16`). |
-| `tokens.py` | Canonical semantic token vocabulary (`TOKEN_SPECS`, 74 tokens), groups, aliases, A02-style extraction/mapping (`map_semantic_tokens`, `extract_token_mapping`, `canonical_token_name`). |
-| `builtin.py` | Complete data for 5 built-in themes: `default-dark`, `default-light`, `high-contrast`, `nord`, `solarized-light` (all 74 canonical tokens each). |
-| `theme.py` | `Theme` value object with normalisation, alias lookup, mapping access, quantization (`quantized_tokens`/`quantized_color`), contrast helpers, serialisation (`to_dict`), `with_tokens`, `theme_from_mapping` A02 bridge. |
-| `validation.py` | `Severity`, `ValidationIssue`, `ValidationReport`, `ThemeValidationError`, WCAG contrast rules, truecolor + 256/16 fallback contrast checks, raw-data validation (`validate_theme`, `validate_theme_data`, `assert_valid_theme`). |
-| `loader.py` | Stdlib JSON loader, TOML-ish parser (tables, dotted keys, strings, arrays, inline tables, comments), inheritance (`extends`), `ThemeRegistry`, `ThemeLoader`, custom-theme discovery, `load_theme_file`/`load_theme`, `load_theme_string`, `parse_theme_data`, `discover_theme_files`, `load_discovered_themes`. |
-| `quantize.py` | Theme/token/palette quantisation wrappers, `palette_for_mode`, `palette_index`, `format_terminal_color` (SGR foreground sequences), re-exports of colour tables. |
-| `css.py` | CSS custom-property generator (`--qw-*`), multi-theme stylesheet, Textual TCSS variable/rule generator (`$primary` etc. + `$qw-*`), Rich style strings, lazy Rich `Theme`/`Style` builders and `apply_rich_theme`. |
-| `manager.py` | `ThemeManager` / `ActiveThemeManager`, terminal capability detection (`detect_color_mode`), active theme switching/cycling/light-dark toggle, listeners, global accessors (`get_theme_manager`, `get_active_theme`, `set_active_theme`, `get_color`, `active_css_variables`, …). |
+| `scheduler_types.hpp` | `PriorityClass` (`Interactive`/`Normal`/`Batch`/`Background` + parse/name), `RequestState`, `FinishReason` (incl. deadline/context-limit), `PreemptMode`, `BatchPhase`, `Request`, `SchedulerConfig`, `ModelProfile` (+ `model_c_profile()`), deterministic `effective_priority()` with integer aging, deadline/timeout predicates. |
+| `request_queue.hpp/.cpp` | Waiting queue keyed by id; deterministic order `(effective_priority, arrival_seq, id)`; aging promotion; `collect_expired()` for deadline/per-request timeout; snapshots and lookup. No clock inside the queue. |
+| `kv_slots.hpp/.cpp` | `KvSlotSnapshot`, abstract `KvHooks`, concrete `KvCacheHooks` adapter over `attention::KvCache`, and `KvSlotPool` (lowest-free-slot allocation, growth/reservation, append accounting, eviction/reset, host snapshot/restore swap accounting). Works with null hooks for dry-run planning. |
+| `accounting.hpp/.cpp` | `AggregateBudgetInputs`/`AggregateBudgetResult` and `evaluate_aggregate_budget()` implementing perf-budget §4.2 equations with bandwidth/KV-share/compute-memory gates; `model_c_30k_inputs()`; deterministic `LatencySummary` percentiles (nearest-rank p50/p95/p99). |
+| `batch_scheduler.hpp/.cpp` | `BatchScheduler` continuous-batching engine: submit/cancel/cancel_all, `make_step()` admission + chunked prefill/decode token-step batch, preemption/eviction/recompute/swap, `commit_step()` outcome accounting and finish handling, KV hook integration, per-step analytical bandwidth accounting, metrics/stats, finished-request history. |
+| `scheduler.hpp` | Umbrella include for the module. |
 
-This report replaces the Run 1 A07 tokenizer report at the same path for Run 2.
+Module namespace is `qwan::runtime::scheduling` to avoid colliding with the
+existing graph-execution `qwan::runtime::Scheduler` in `loader/scheduler.hpp`.
 
-## Built-in themes
+## Request queue and priority/fairness contract
 
-| name | label | mode | aliases |
-|---|---|---|---|
-| `default-dark` | QWAN Dark | dark | `default`, `dark`, `qwan-dark`, `qwan` |
-| `default-light` | QWAN Light | light | `light`, `qwan-light` |
-| `high-contrast` | High Contrast | dark | `hc`, `contrast`, `high_contrast`, `accessible` |
-| `nord` | Nord | dark | `nord-dark`, `arctic` |
-| `solarized-light` | Solarized Light | light | `solarized`, `solar`, `paper` |
+- `Request` fields: caller-supplied `priority`, `priority_bias`, `prompt_tokens`,
+  `max_new_tokens`, `token_budget`, `max_context_tokens`, absolute
+  `deadline_ms`, relative `timeout_ms`, `client_id`, `allow_preempt`,
+  `allow_chunked_prefill`, `tag`; scheduler assigns monotonic `id`,
+  `arrival_seq`, `arrival_ms`, normalized budgets and KV position counters.
+- Ordering is deterministic: lower `effective_priority` first, then earlier
+  `arrival_seq`, then lower `id`. Aging subtracts `aging_step` per complete
+  `aging_interval_ms` since `queued_at_ms` (waiting/preempted) or admission
+  (active), clamped to `[priority_floor, priority_ceiling]`. This prevents
+  starvation of Batch/Background requests without affecting equal-priority
+  FIFO determinism.
+- `token_budget == 0` derives from `max_new_tokens`; `max_new_tokens == 0`
+  derives from `SchedulerConfig::default_max_new_tokens`. Effective output cap
+  is `min(token_budget, max_new_tokens)`; prompt must be >= 1 token and fit
+  `max_context_tokens`/`kv_tokens_per_slot`.
+- Waiting requests advance only when the caller supplies `now_ms`; there are no
+  wall-clock calls, RNGs, floating-point comparisons in scheduling decisions,
+  or unordered-container iteration in any ordering path.
 
-`default-dark` / `default-light` mirror the Studio design system palette
-(minus browser-only shadows); `high-contrast` uses pure black/white with
-yellow accent and black accent foreground; `nord` and `solarized-light` are the
-two bonus themes.
+## Continuous batching lifecycle
 
-## Semantic token vocabulary (74 tokens)
+1. `make_step(now_ms)`:
+   - Enforces global `total_token_budget` if configured, then expires waiting
+     and active requests by deadline/per-request timeout, releases their KV
+     slots, and records them in `StepPlan::finished_ids`.
+   - Admits from `RequestQueue` while `active.size() < max_running_requests`
+     and a KV slot is free; under slot pressure preempts a strictly
+     lower-priority preemptable active request before retrying. Swap snapshots
+     are restored first if present; failed restore falls back to recompute.
+   - Orders active requests by `(effective_priority, decode-before-prefill
+     within equal priority (configurable), arrival_seq, id)`.
+   - Forms one token-step batch up to `max_batch_size` sequence entries and
+     `max_batched_tokens` compute tokens. Prefill entries are chunked to
+     `max_prefill_chunk_tokens` (unless chunked prefill is disabled or the
+     request disallows it on its first prompt), bounded by step budget,
+     context limit, and KV watermark. The chunk that completes prefill marks
+     `prefill_complete` and `produces_token` (1 output). Decode entries reserve
+     up to `max_decode_tokens_per_request` tokens (default 1) and produce that
+     many outputs unless outcomes report otherwise.
+   - Enforces the KV watermark `floor(kv_slots * kv_tokens_per_slot *
+     kv_watermark)`: preempts lower-priority active requests first; if no victim
+     exists, a chunked prefill shrinks its chunk to fit remaining watermark
+     headroom, otherwise the candidate is deferred to a later step. The step
+     loop rechecks context limits and output budgets and can finish requests
+     with `ContextLimit` / `TokenBudget` while planning.
+   - Grows the per-slot KV capacity and records `tokens_used` via hooks at plan
+     time so resident-token projections match the produced batch.
+   - Each `BatchEntry` exposes `request_id`, `arrival_seq`, `client_id`,
+     `priority`, `priority_key`, `phase`, `kv_slot`, `token_start`,
+     `token_count`, `prefill_complete`, `produces_token`,
+     `planned_output_tokens`, `kv_tokens_before/after`,
+     `attention_read_tokens`, and `context_tokens` — sufficient for an engine
+     to run paged/contiguous attention on the exact slot/token ranges.
+2. Engine executes the plan externally.
+3. `commit_step(StepExecution)`:
+   - Matches outcomes by `request_id` (missing outcomes default to the plan's
+     planned output count; duplicate outcome ids keep the first).
+   - Applies `produced_tokens` clamped to remaining request and global token
+     budgets, records TTFT / inter-token latency samples and per-class generated
+     tokens, transitions completed prefills to Decode, honors
+     EOS/`finished` and engine errors, and enforces token/context limits.
+   - Releases KV slots and swap snapshots for finished/cancelled requests and
+     records `CommitReport` ids.
+   - Clears the in-flight plan. `make_step()` returns `valid == false` if
+     called again before commit; empty plans are non-blocking and may be
+     committed as no-ops.
 
-Groups: `surface` (12), `border` (4), `text` (7), `accent` (7), `status` (13),
-`code` (13), `graph` (13), `interactive` (5).
+### Preemption / eviction / recompute-swap
 
-- Surfaces: `bg.canvas`, `bg.canvas-alt`, `bg.surface`, `bg.surface-raised`,
-  `bg.elevated`, `bg.inset`, `bg.hover`, `bg.active`, `bg.overlay`, `bg.scrim`,
-  `bg.topbar`, `bg.glass`
-- Borders: `border.subtle`, `border.default`, `border.strong`, `border.accent`
-- Text: `text.primary`, `text.muted`, `text.subtle`, `text.inverse`,
-  `text.on-accent`, `text.link`, `text.disabled`
-- Accent: `accent.default`, `accent.hover`, `accent.pressed`,
-  `accent.contrast`, `accent.soft`, `accent.border`, `accent.glow`
-- Status: `info.default/soft/border`, `success.default/soft/border`,
-  `warning.default/soft/border`, `danger.default/soft/border`, `neutral.soft`
-- Code: `code.bg`, `code.bg-header`, `code.border`, `code.text`, `code.muted`,
-  `code.keyword`, `code.string`, `code.number`, `code.comment`,
-  `code.function`, `code.type`, `code.operator`, `code.variable`
-- Graph: `graph.canvas`, `graph.grid`, `graph.edge`, `graph.edge-active`,
-  `graph.selection`, `graph.node-input/op/weights/attention/activation/output/control/const`
-- Interactive: `focus.ring`, `selection.bg`, `scrollbar.track`,
-  `scrollbar.thumb`, `scrollbar.thumb-hover`
+`PreemptMode::Recompute` (default): release/evict the victim's KV slot,
+reset `computed_tokens = 0`, set `prefill_target = prompt_tokens +
+generated_tokens`, requeue as `Preempted`, and later re-prefill that context
+(tracked by `recompute_tokens`). `PreemptMode::Swap`: snapshot the slot's KV
+state to host memory via `KvHooks::snapshot_slot`, release the slot, requeue,
+and restore into a newly acquired slot on admission via `restore_slot`; if
+restore fails, counts `swap_restore_failures` and falls back to recompute.
+`PreemptMode::Reject`: never preempt; admission/watermark pressure defers.
+Victims are `allow_preempt` active requests selected by worst effective
+priority, prefill-before-decode, newest arrival_seq, then highest id
+(deterministic). `KvSlotPool` also supports explicit `release(slot, evict)` and
+`reset()` for slot eviction on completion/cancellation.
 
-All are required for a complete theme; extra custom tokens are preserved
-under their normalised dotted name and included in generated CSS/Rich/Textual
-output.
+### Cancellation / deadlines / timeouts
 
-### A02 compatibility
+- `cancel(id, now_ms, report)` removes waiting requests immediately; active
+  requests not in an in-flight plan finish immediately; active requests present
+  in the in-flight plan set `cancel_requested`/`cancel_pending_` and finish as
+  `Cancelled` during `commit_step` (engine work for that step is not counted as
+  generated output). `cancel_all` cancels all waiting and non-in-flight active
+  requests deterministically by id, deferring in-flight entries the same way.
+- Deadline (`now >= deadline_ms`) and timeout (`now - arrival_ms >= timeout_ms`)
+  expire waiting and active requests in `make_step`, release KV, and count
+  separately (`timed_out`, `deadlines_expired`). If both are true, deadline
+  takes precedence.
 
-A02 (`cli/src/design/tokens/`) had not landed when this package was written,
-so mapping is adapter-based rather than a hard import:
+## KV cache slot integration hooks
 
-- `canonical_token_name(name)` normalises camelCase, `_`, `-`, `/`, spaces,
-  prefixes (`color.`, `theme.`, `qw.`, `semantic.`, `token.`) and common
-  synonyms into canonical tokens. Examples: `surface-canvas` → `bg.canvas`,
-  `foreground`/`fg`/`ink` → `text.primary`, `primary` → `accent.default`,
-  `error`/`danger` → `danger.default`, `syntax.keyword` → `code.keyword`,
-  `graph.node.input` → `graph.node-input`, `focus-ring` → `focus.ring`.
-- `map_semantic_tokens(source)` accepts flat mappings, nested mappings
-  (`{"bg": {"canvas": "#..."}}`), mappings of `Color` values, wrappers with a
-  `tokens`/`colors`/`semantic` key, sequences of `{name, value}` mappings, and
-  dataclass-like token objects exposing `.name`/`.token`/`.key` and
-  `.value`/`.color`/`.hex`.
-- `theme_from_mapping(name, tokens, mode=...)` creates a `Theme` directly from
-  an A02 token map.
-- If A02's final names differ, adding aliases in `TOKEN_ALIASES`
-  (`tokens.py`) is the single place to update; theme files and built-ins are
-  all authored in canonical names.
+`KvCacheHooks` adapts an initialized `attention::KvCache` (requires
+`max_batch >= kv_slots`):
 
-## Theme file format and discovery
+- `reset_slot(slot)` -> `KvCache::reset_slot`.
+- `ensure_capacity(slot, tokens)` -> `KvCache::reserve(tokens)` (global per-slot
+  capacity growth; existing live data is preserved by `KvCache::reserve`).
+- `capacity(slot)` -> `KvCache::capacity()`.
+- `snapshot_slot()` copies each layer's live `keys_for`/`values_for` rows
+  `[layer_length, Hkv, Dhead]` into a `KvSlotSnapshot`.
+- `restore_slot()` resets the slot, reserves `token_count`, and appends each
+  layer back through `KvCache::append` with shape `[T, Hkv, Dhead]`.
 
-JSON (`.json`) or TOML-ish (`.toml`, `.tml`, `.conf`, `.theme`) files. Example:
+To use a different KV store, implement `KvHooks` and pass it to
+`BatchScheduler::initialize(&hooks)`. Passing `nullptr` keeps logical slots
+only (useful for planning/accounting tests without attention memory).
 
-```json
-{
-  "name": "midnight-teal",
-  "label": "Midnight Teal",
-  "mode": "dark",
-  "extends": "default-dark",
-  "aliases": ["teal"],
-  "tokens": {
-    "accent.default": "#5eead4",
-    "text.on-accent": "#042f2e"
-  }
-}
-```
+## Throughput / bandwidth accounting
 
-```toml
-# TOML-ish custom theme inheriting default-light
-name = "paper-rose"
-mode = "light"
-extends = "default-light"
+`StepPlan` carries analytical accounting when `SchedulerConfig::model.usable()`
+(default `model_c_profile()`):
 
-[tokens]
-"accent.default" = "#b4235a"
-"text.on-accent" = "#ffffff"
-"accent.hover" = "#c83a70"
-```
+- Weight bytes are read **once per batch step**:
+  `B_weights_step = P_active * b_w / 8`, then amortized over the step's
+  `planned_output_tokens` (prefill completion tokens + decode tokens).
+- KV read bytes sum `attention_read_tokens * kv_bytes_per_token` across
+  entries where `kv_bytes_per_token = L * 2 * H_kv * D_head * (b_kv / 8)`.
+- Activation bytes = `total_compute_tokens * activation_bytes_per_token`
+  (or a direct per-step value in aggregate math).
+- `modeled_tok_per_s = (B_wall * eta / B_step) * planned_output_tokens`, and
+  `required_gflops` derives from `2 * P_active * total_compute_tokens` plus
+  `4 * L * H * D_head * sum(token_count * attention_read_tokens)`, divided by
+  the modeled step time. Stats accumulate weight/KV/activation/modeled bytes,
+  modeled output tokens, and a bytes-weighted average modeled tok/s.
+- This directly expresses the batching win: adding concurrent decode requests
+  leaves `B_weights_step` fixed and raises `tokens_step`, while adding
+  `N_batch * C * KV_model_token` of KV traffic and memory; the scheduler caps
+  batch token budget, batch size, KV watermark, and preempts to stay within
+  the configured concurrency envelope.
 
-Behaviour:
+## 30k aggregate math (`evaluate_aggregate_budget`)
 
-- Missing metadata name falls back to the filename stem. Missing `mode`
-  inherits the base theme's appearance; otherwise defaults to `dark`.
-- `extends` / `base` may reference any built-in or another discovered custom
-  theme; `"extends": "none"` (or `null`) disables the implicit base. With no
-  explicit `extends`, themes inherit `default-dark` or `default-light` by mode
-  and only need to override tokens.
-- TOML-ish parser supports `#` comments, `[table]` / dotted table headers,
-  dotted and quoted keys, double/single/triple-ish strings with basic escapes,
-  booleans, numbers, arrays, inline tables, and multi-line arrays/inline
-  tables. It rejects array-of-tables syntax, unterminated strings/arrays and
-  non-mapping token tables with `ThemeLoadError` (path/line/code context).
-- Unknown base themes, missing required tokens (`require_complete=True`),
-  invalid colour syntax and invalid modes raise `ThemeLoadError` with `code`
-  (`unknown-base`, `missing-token`, `invalid-tokens`, `invalid-mode`,
-  `parse-error`, `not-found`, …).
+Implements `docs/spec/perf-budget.md` §4.2/§5.3 G2a checks with
+`model_c_30k_inputs()` defaults (Model C: `P_active = 3.28M`, `b_w = 5`,
+`b_kv = 16`, `L = 4`, `query_heads = 4`, `kv_heads = 1`, `head_dim = 64`;
+`C = 256`, `N_batch = 8`,
+`N_requests = 32`, `B_wall = 40 GB/s`, `eta = 0.70`, `compute = 300 GFLOP/s`,
+4 GiB with 0.85 safety factor):
 
-Discovery order (increasing precedence):
+- `KV_model_token = 4 * 2 * 1 * 64 * 2 = 1,024 B/token`.
+- `B_weights = 3,280,000 * 5/8 = 2,050,000 B`.
+- `B_kv = 8 * 256 * 1,024 = 2,097,152 B`.
+- `tokens_step = 8`; `B_act = 8 * 20,000 = 160,000 B`.
+- `B_step = 4,307,152 B`; `B_eff = 28 GB/s`.
+- `modeled_tok_per_s = (28e9 / 4,307,152) * 8 ≈ 52,006 tok/s` (>= 30,000 pass).
+- `kv_fraction = 2,097,152 / 4,307,152 ≈ 48.7%` (<= 50% pass).
+- `flops/token = 2*3.28M + 4*4*4*64*256 = 7,608,576`;
+  `required = 30,000 * 7,608,576 ≈ 228.26 GFLOP/s`; at 300 GFLOP/s headroom
+  ≈ 31.4% (>= 10% pass). At the CPU-only 80 GFLOP/s planning value this
+  profile fails compute (228 GFLOP/s required), matching the spec warning that
+  Model C at 30k needs iGPU offload or smaller active count/lower context.
+- Working set: `2,100,000 + 32 * 256 * 1,024 + 200,000 = 10,688,608 B`
+  (~10.2 MiB) <= 4 GiB * 0.85 (pass).
 
-1. `$XDG_CONFIG_HOME/qwan/themes` (default `~/.config/qwan/themes`)
-2. `~/.qwan/themes`
-3. `$XDG_DATA_HOME/qwan/themes` (default `~/.local/share/qwan/themes`)
-4. `<cwd>/.qwan/themes`
-5. entries in `$QWAN_THEME_DIRS` / `$QWAN_THEME_PATH` / `$QWAN_THEME_DIR`
-   (`os.pathsep` separated)
+All values above are analytical budget arithmetic, not measurements. Context
+length is the dominant KV constraint: at `C = 512`, `N_batch = 8` yields
+`B_kv = 4.19 MB`, pushing KV share above 50% and reducing modeled throughput;
+the evaluator reports per-gate booleans so a claim can attribute failure
+(`kv_share`, `compute`, `bandwidth`, `memory`) honestly.
 
-Files are sorted deterministically; a custom theme with the same name as a
-built-in overrides it in the registry, and `reload_custom()` restores the
-built-in if the custom file disappears. Dependencies between custom themes
-(theme A extends theme B) are resolved with retry passes; failures are
-collected in `registry.errors` instead of aborting the whole scan.
+`SchedulerMetrics` reports measured `generated_tokens`, per-phase tokens,
+batch/token maxima, KV resident/reserved/utilisation, latency summaries
+(TTFT, inter-token, wait, E2E), and measured total/decode tok/s over the
+active step span, separate from modeled values.
 
-## Contrast validation
+## Integration notes / open items
 
-`validate_theme(theme, min_contrast=4.5, large_contrast=3.0,
-check_quantized=True, unknown_tokens="warning")` returns a `ValidationReport`:
-
-- Errors: missing required tokens, invalid metadata/colours, missing
-  name/mode, identical foreground/background pairs, critical contrast failures
-  (`text.primary` on canvas/surfaces, `text.muted` on panels, `text.on-accent`
-  and `accent.contrast` on accent, `code.text` on code background,
-  `focus.ring` on panel), and 16/256 fallback collapse of critical pairs.
-- Warnings: unknown tokens, non-critical contrast (`text.subtle`, links,
-  status signals, accent on canvas, muted on canvas), and contrast loss after
-  256-/16-colour quantisation.
-- `contrast_ratio()` / `wcag_level()` helpers expose raw WCAG math; contrast
-  calculation flattens alpha tokens over the base background before ratio
-  computation.
-- `validate_theme_data(raw_mapping)` validates unresolved raw JSON/TOML-ish
-  data (syntax, completeness, duplicate alias mappings, contrast when all
-  required tokens are present) without needing a registry.
-- `assert_valid_theme()` raises `ThemeValidationError` on errors.
-
-## Colour modes and fallback generation
-
-`ColorMode` = `truecolor`, `256` (`ansi256`), `16` (`ansi16`); `ColorMode.parse`
-accepts common spellings (`24bit`, `rgb`, `8bit`, `4bit`, `basic`, `tty`, …).
-
-- Truecolor: CSS carries `rgba()`/hex; terminal/Rich flatten alpha over the
-  base background to `#rrggbb`.
-- 256-colour: nearest entry of the XTerm 256 palette (16 ANSI + 6×6×6 cube +
-  24 greys), weighted redmean distance.
-- 16-colour: nearest ANSI 16 palette entry.
-- `Theme.quantized_tokens(mode, flatten=True)` applies the conversion per
-  token (translucent tokens composited over `bg.canvas`).
-- `format_terminal_color()` emits SGR sequences: `38;2;r;g;b`, `38;5;N`, or
-  30–37 / 90–97 for basic/bright ANSI-16.
-
-## Generated styles
-
-- `css_variables(theme, mode=..., prefix="qw", flatten=False,
-  include_meta=False)` → `{"--qw-bg-canvas": "#080c12", ...}`. Alpha is kept as
-  `rgba(...)` in truecolor CSS unless `flatten=True`.
-- `render_css_variables` → `:root[data-theme="name"] { ... }` block (also
-  `color-scheme`, `--qw-theme-name`, `--qw-theme-mode`, `--qw-color-mode`).
-- `render_theme_stylesheet(themes)` → multiple theme blocks plus default
-  `:root` block for the first theme.
-- `textual_css_variables` / `textual_variables` → mapping of Textual built-in
-  variables (`$primary`, `$surface`, `$background`, `$foreground`, `$panel`,
-  `$boost`, `$success`, `$warning`, `$error`, `$border`, `$focus`,
-  `$scrollbar*`, `$footer-*`, `$input-*`, `$table-*`, `$toast-*`, …) plus
-  `$qw-*` variables for all semantic tokens.
-- `render_textual_css` → variable declaration block plus base `Screen` rule
-  (`background: $background; color: $foreground;`), optional extra rules.
-- `rich_styles` → dict of ~47 named Rich style strings (`qw.title`,
-  `qw.header`, `qw.code.keyword`, `qw.node.*`, `qw.diff.*`, …) using `#hex`
-  in truecolor or `color(N)` in fallback modes; `rich_theme` /
-  `rich_style_objects` / `apply_rich_theme` construct/apply real Rich objects
-  lazily.
-- `Theme` also exposes convenience methods `.css_variables()`, `.render_css()`,
-  `.textual_css()`, `.rich_styles()`, `.validate()`.
-
-## Active theme manager
-
-- `ThemeManager(registry=None, theme=None, mode=None, env=None,
-  auto_discover=True, theme_dirs=None)`:
-  - `active_theme` / `theme`, `active_name`, `set_theme()` / `use()`,
-    `get_theme()`, `available(mode=...)`, `themes()`
-  - `cycle(delta)`, `next_theme()`, `previous_theme()`, `toggle_light_dark()`
-  - `mode` / `set_mode()`; `mode=None` or `"auto"` re-detects from env on each
-    access
-  - `color(token, mode=None, flatten=True)` quantises the active token;
-    `get_token_color()` returns raw alpha-preserving value; `tokens()` returns
-    the full quantised map
-  - `css_variables()`, `render_css()`, `textual_variables()`, `textual_css()`,
-    `rich_styles()`, `rich_theme()`, `apply_rich_theme(console)`
-  - `register(theme)`, `load_file(path, activate=False)`,
-    `load_string(..., activate=False)`, `reload()`
-  - `subscribe(callback)` / `add_listener`, `unsubscribe` /
-    `remove_listener`; callbacks receive the manager after theme/mode changes
-  - `snapshot()` → `{theme, label, mode, color_mode}`
-- `detect_color_mode(env=None)` precedence: `QWAN_COLOR_MODE` /
-  `QWAN_COLOR_DEPTH` explicit value → `NO_COLOR` (16-colour safe) →
-  `COLORTERM` (`truecolor`/`24bit`) → `TERM` (`*256color` → 256;
-  `xterm`/`screen`/`tmux`/`rxvt`/`vt100`/`linux`/`ansi` → 16;
-  `dumb`/unknown → 16). Default when unset is 16-colour safe.
-- Module-level singleton helpers: `get_theme_manager(refresh=False)`,
-  `reset_theme_manager()`, `get_active_theme()`, `set_active_theme(name)`,
-  `get_theme(name=None)`, `get_color(token)`, `list_themes(mode=None)`,
-  `active_css_variables()`, `subscribe_theme(callback)`.
-
-## Usage sketch
-
-```python
-from design.themes import (
-    ThemeManager, get_theme_manager, get_color,
-    rich_styles, render_textual_css,
-)
-
-mgr = ThemeManager(mode="truecolor")
-mgr.set_theme("high-contrast")            # built-in or alias
-mgr.set_theme("nord")
-mgr.toggle_light_dark()                   # default-light
-mgr.cycle(1)
-token_color = mgr.color("accent.default") # Color quantised for mgr.mode
-
-# Custom theme (JSON or TOML-ish) from a user directory or explicit path:
-theme = mgr.load_file("~/.config/qwan/themes/midnight-teal.toml",
-                      activate=True)
-assert "midnight-teal" in mgr.available()
-
-# Styles for consumers:
-css_props = mgr.css_variables()           # dict of --qw-* properties
-tcss = render_textual_css(mgr.active_theme, mode=mgr.mode)
-styles = rich_styles(mgr.active_theme, mode=mgr.mode)
-```
-
-Custom theme example (TOML-ish):
-
-```toml
-name = "midnight-teal"
-mode = "dark"
-extends = "default-dark"
-aliases = ["teal"]
-
-[tokens]
-"accent.default" = "#5eead4"
-"accent.hover" = "#7ff0e0"
-"accent.pressed" = "#3fd4bd"
-"accent.contrast" = "#042f2e"
-"text.on-accent" = "#042f2e"
-```
-
-## Open items / notes for integrator
-
-1. **A02 token names:** not present at implementation time. The canonical
-   vocabulary and alias table cover the Studio design-system names and
-   common token conventions; if A02 lands with new names, add entries in
-   `TOKEN_ALIASES` (or pass its mapping through `map_semantic_tokens` /
-   `theme_from_mapping`) rather than rewriting built-ins.
-2. **Textual variable injection:** `render_textual_css` emits TCSS variable
-   declarations (`$name: value;`) plus base rules, matching Textual's design
-   token substitution. If the pinned Textual version expects variables via
-   `App.CSS`/`Theme` instead of `.tcss` declarations, the mapping
-   (`TEXTUAL_TOKEN_MAP` / `textual_css_variables`) is reusable directly.
-3. **No Rich/Textual import cost:** `rich_theme`, `rich_style_objects` and
-   `apply_rich_theme` import Rich lazily and raise `ImportError` if Rich is
-   unavailable; string/CSS generators work with stdlib only.
-4. **Alpha in terminals:** terminal/CSS/Rich generators flatten translucent
-   overlays over `bg.canvas` by default (`flatten=True` for Textual/Rich,
-   `flatten=False` optional for CSS to preserve `rgba()`); this is intentional
-   because terminals and Rich do not alpha-composite against arbitrary
-   widgets. Consumers wanting browser-native transparency should use
-   `css_variables(..., flatten=False)`.
-5. **Validation thresholds:** defaults are WCAG AA (`4.5:1` normal, `3:1`
-   large/non-text); pass `min_contrast=7.0` for AAA when desired. Border
-   alphas in Studio's palette are deliberately decorative and are not
-   enforced at 3:1.
-6. **Distribution:** discovery reads standard XDG/home/project paths and
-   environment overrides; no files are written outside the package by this
-   module (no auto-creation of user directories).
+1. **CMake ownership:** `CMakeLists.txt` currently lists runtime source globs
+   per subdirectory for `QWAN_LIB_SOURCES` (`dense`, `ops`, `attention`,
+   `loader`); it does not yet include `src/runtime/scheduler/*.cpp`. The
+   `QWAN_RUN_SOURCES` glob (`src/runtime/*.cpp`, recursive) would pull
+   scheduler sources into the `qwan-run` executable only. Integrator should add
+   `${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/scheduler/*.cpp` to
+   `QWAN_LIB_SOURCES` and exclude scheduler objects from `QWAN_RUN_SOURCES`
+   (via a `list(FILTER ... EXCLUDE REGEX "/scheduler/")`) so the module is in
+   the static library without duplicate compilation in the run target.
+2. **Attention/KV caller:** initialize `attention::KvCache` with
+   `max_batch >= config.kv_slots` and `initial_capacity` >= first prefill
+   chunk; wrap it in `KvCacheHooks`, call
+   `BatchScheduler::initialize(&hooks)`. Engine must append KV for the tokens
+   in each `BatchEntry` (`token_start .. token_start+token_count`) into
+   `entry.kv_slot` before/while producing its outputs; the scheduler tracks
+   lengths/reservations and snapshot/restore.
+3. **Token storage:** the scheduler is token-id agnostic (int32 ids are only
+   carried in optional `EntryOutcome::tokens`). The serving engine owns output
+   buffers/tokenizer state; for recompute it must retain
+   `prompt_tokens + generated_tokens` token ids so a preempted request can be
+   re-prefilled. Swap restores KV without tokens but recompute fallback needs
+   the token history.
+4. **Step contract:** callers must commit every plan with work before the next
+   `make_step`; empty plans are committable no-ops. If engine execution is
+   asynchronous, cancellation before commit defers to the commit report.
+5. **Time source:** all latency/deadline/aging behavior depends on the
+   caller's monotonic integer millisecond clock; nothing reads the system clock.
+   Modeled bandwidth accounting is planning-only and must not be reported as
+   measured tok/s per perf-budget §5.
