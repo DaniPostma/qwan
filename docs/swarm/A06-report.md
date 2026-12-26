@@ -1,328 +1,328 @@
-# A06 Report — QBIN Graph Store
+# A06 Report — Design Input / Keybind System (Run 2)
 
 ## Scope delivered
 
-All files are under `src/qbin/graph/` (C++17 standard library only, no
-third-party code, no build/compile/test commands were run):
+Owned paths only:
 
-- `op_registry.hpp/.cpp`
-- `attributes.hpp/.cpp`
-- `graph_ir.hpp/.cpp`
-- `graph_codec.hpp/.cpp`
+- `cli/src/design/input/keys.py`
+- `cli/src/design/input/chords.py`
+- `cli/src/design/input/keymap.py`
+- `cli/src/design/input/defaults.py`
+- `cli/src/design/input/config.py`
+- `cli/src/design/input/hints.py`
+- `cli/src/design/input/mouse.py`
+- `cli/src/design/input/focus.py`
+- `cli/src/design/input/adapter.py`
+- `cli/src/design/input/__init__.py`
 - `docs/swarm/A06-report.md` (this report)
 
-`include/qbin/` was not present in the repo at implementation time, and
-`docs/spec/qbin-v2.md` currently ends at section 10 (`APPEND MARKER`), so the
-graph section payload details (sections 48–52) were defined locally and are
-documented below as assumptions. The layout keeps the v2 conventions: little
-endian, fixed records with no implicit padding, CRC32C + IEEE CRC32,
-deterministic ordering, and zero-copy read descriptors.
+No compile/build/run/test/check/lint commands were executed (swarm rule).
+Verification was by inspection and static reading. Textual and Rich are imported
+lazily so the package imports cleanly in non-TUI/CI contexts; there are no
+external AI/network dependencies.
+
+> Historical note: this path previously held the Run 1 A06 graph-store report;
+> Run 2 reassigns A06 to the CLI design input subsystem per `claims.md`.
 
 ---
 
-## 1. Public API summary
+## Module contracts
 
-### `attributes.hpp/.cpp`
+### `keys.py` — key event model
 
-- `ByteSpan`: C++17 non-owning read-only byte view (`data`, `size`, `subspan`).
-- `AttrType`: `I64`, `F64`, `String`, `Bool`, `IntList`, `FloatList`, `Bytes`
-  with `attr_type_name` / `attr_type_from_name`.
-- `AttributeValue`: typed value with `make_i64`, `make_f64`, `make_string`,
-  `make_bool`, `make_int_list`, `make_float_list`, `make_bytes`; equality and
-  `attribute_value_is_valid`.
-- `NamedAttribute { name, value }`.
-- Packed deterministic encoding:
-  - `append_uvarint` / `read_uvarint` (canonical unsigned LEB128, max 10
-    bytes, rejects overlong encodings and overflow);
-  - `append_ivarint` / `read_ivarint` (ZigZag + uvarint);
-  - `append_attr_value`, `encode_attr_value`, `decode_attr_value`,
-    `decode_attr_value_exact`.
-  - Wire format: 1-byte type tag then:
-    - `I64`: ZigZag varint
-    - `F64`: 8-byte little-endian binary64
-    - `String` / `Bytes`: uvarint length + bytes
-    - `Bool`: uvarint `0`/`1` (values >1 rejected)
-    - `IntList`: uvarint count + count ZigZag varints
-    - `FloatList`: uvarint count + count little-endian binary64
-  - Decoder checks bounds, canonical varints, bool range, list count against
-    remaining bytes, and rejects trailing bytes in `decode_attr_value_exact`.
+- `Modifiers(IntFlag)`: `CTRL`, `ALT`, `SHIFT`, `META` with aliases
+  `CONTROL`, `OPTION`, `CMD`, `COMMAND`, `SUPER`, `WIN`.
+- `KeyEvent(key, modifiers, printable, repeat)` frozen dataclass:
+  - canonical key names (letters lower-case; upper-case letters auto-add
+    `SHIFT`; `return -> enter`, `escape -> esc`, `spacebar -> space`,
+    `page_up -> pageup`, `f1..f24`, etc.);
+  - `printable` derived when omitted (`g` → `"g"`, `Shift-G` → `"G"`,
+    `space` → `" "`, Ctrl/Meta chords → `""`);
+  - `repeat >= 0` integer (0 = initial press, >0 = auto-repeat count);
+  - constructors `from_char`, `named`, `from_mapping`; helpers `to_dict`,
+    `matches` (with optional punctuation-SHIFT folding), `with_modifiers`,
+    `add_modifiers`, `without_modifiers`; properties `ctrl/alt/shift/meta`,
+    `is_printable`, `is_repeat`, `character`, `text`, `signature`.
+- `normalize_key_name`, `modifier_for_name`, `parse_modifier_string`,
+  `is_printable_key`, `KeyNameError`.
 
-### `op_registry.hpp/.cpp`
+### `chords.py` — chord parsing and serialization
 
-- Built-in IDs 1–23: `matmul(1)`, `linear(2)`, `embedding(3)`,
-  `layernorm(4)`, `rmsnorm(5)`, `relu(6)`, `gelu(7)`, `silu(8)`,
-  `softmax(9)`, `attention(10)`, `cross_entropy(11)`, `mse(12)`, `add(13)`,
-  `mul(14)`, `reshape(15)`, `transpose(16)`, `concat(17)`, `cast(18)`,
-  `quantize(19)`, `dequantize(20)`, `const(21)`, `input(22)`, `output(23)`.
-- `OpDesc { id, name, min_arity, max_arity, attrs }`.
-- `AttrSchema { name, type, required, has_default, default_value }`.
-- Built-in schemas include optional defaults (for example `layernorm.eps`,
-  `attention.causal`, `softmax.axis`, `reshape.shape` required, etc.).
-- `OpRegistry`:
-  - `with_builtins()`, `register_builtins()`, `empty()`;
-  - `find(id)`, `find(name)`, `find_id(name)`, `name_of(id)`;
-  - `ops()`, `sorted_ops()`;
-  - `register_op` collision checks: id 0 reserved, built-in IDs/names
-    reserved, custom IDs must be `>= 1000` (and not `UINT32_MAX`), duplicate
-    id/name rejected, arity range and attribute schema validated (unique
-    non-empty names, valid types, default type match, required attributes
-    cannot declare defaults);
-  - `register_custom(...)` auto-assigns from 1000 upward;
-  - `register_custom_with_id(...)` for decoding op tables;
-  - `validate_node_attributes(op, attrs)` rejects unknown/duplicate/wrong-type
-    attributes and missing required attributes.
+- `Chord(steps)` immutable chord; one or more `KeyEvent` steps; equality/hash
+  by key/modifier signature; `is_sequence`, `first`, `last`, `steps`,
+  `matches_event`, `matches`, `starts_with`, `serialize`, `Chord.parse`.
+- `parse_chord` / `try_parse_chord` / `parse_chord_list`:
+  - accepts `Ctrl-K`, `Ctrl+K`, `Cmd+K` (Meta/Cmd), `Alt+1`, `Shift-Tab`,
+    `?`, `Space`, `PageUp`, `F3`, `Ctrl-Shift-P`, quoted tokens;
+  - whitespace separates sequence steps: `g g`, `Ctrl+X Ctrl+S`;
+  - bare upper-case letter adds SHIFT (`G` == Shift+G); upper-case after
+    Ctrl/Alt/Cmd is spelling only (`Ctrl-G` == Ctrl+g);
+  - leading modifier words are consumed greedily with `+` or `-` separators,
+    and literal `-`/`+` keys are supported (`Ctrl+-`, `Ctrl-+`).
+- `serialize_chord` canonical output matches prompt examples:
+  `Ctrl-K`, `Cmd-K`, `Alt-1`, `g g`, `Ctrl-X Ctrl-S`, `G`, `Shift-Tab`,
+  `Ctrl-Shift-P`; modifier order Ctrl, Alt, Shift, Cmd.
+- Helpers: `chord_from_event`, `chord_from_events`, `event_from_chord`,
+  `is_prefix_chord`, `ChordParseError`.
 
-### `graph_ir.hpp/.cpp`
+### `keymap.py` — registry, scopes/modes, resolution, conflicts
 
-- `NodeId = EdgeId = uint32_t`; `kInvalidNodeId`, `kInvalidEdgeId`,
-  `kGraphAttributeOwner = 0xFFFFFFFF`, `kMetadataOwner = 0xFFFFFFFE`.
-- `DType` (`Unknown`, `F32`, `F16`, `BF16`, `I32`, `I64`, `U8`, `Bool`,
-  `U32`, `F64`) and `TensorType { dtype, shape }`.
-- `Node { id, op, name, input_edges, outputs (TensorType list), attributes,
-  flags }`.
-- `Edge { id, src_node, src_port, dst_node, dst_port, flags }`.
-- `SubgraphRef { id, node, entry, name, flags }`.
-- `Graph { flags, nodes, edges, inputs, outputs, attributes, metadata,
-  subgraphs }`.
-- Helpers: `find_node`, `find_edge`.
-- Validation / topology:
-  - `graph_validate_structure`: unique node/edge ids, reserved id checks,
-    non-zero op id, valid dtype and dims (`>= -1`), duplicate/dangling edge
-    checks, node `input_edges` consistency when populated, graph input/output
-    node existence and uniqueness, attribute name/value validation, subgraph
-    reference checks.
-  - `graph_has_cycle` (structural error => false + error; cycle => true).
-  - `graph_topological_sort`: deterministic Kahn order, ties by ascending
-    `NodeId`; false on cycle or structural error.
-  - `graph_validate`: structure + acyclicity.
-  - `graph_validate_with_ops`: structure + op existence + incoming-edge arity
-    against `min_arity..max_arity` + attribute schema validation + acyclicity.
+- `Mode(str, Enum)`: `DEFAULT`, `VIM_NORMAL` (`vim.normal`), `VIM_INSERT`,
+  `VIM_VISUAL`, `VIM_COMMAND`; `Mode.coerce` accepts aliases
+  (`vim`, `normal`, `insert`, `visual`, `command`, underscores/hyphens).
+- `Scope`: well-known string constants (`global`, `default`, `vim.normal`,
+  `vim.insert`, `vim.visual`, `vim.command`, `dialog`, `palette`, `search`,
+  `input`, `help`, `list`, `tree`, `graph`, `table`, `train`, `chat`,
+  `inspect`, `settings`); custom scopes are plain strings.
+- `KeyContext(scopes, mode)` with `active_scopes()` order: caller scope stack
+  (most specific first) → mode scope → `global`.
+- `Binding(action, chord, scope, description, mode, hidden, priority,
+  allow_repeat, group)`:
+  - accepts `Chord`, `KeyEvent`, or chord string; `to_dict`/`from_dict`;
+  - `key` property returns serialized chord.
+- `KeymapRegistry`:
+  - `register` (duplicate detection/replace), `bind`, `unbind`,
+    `remove_action`, `clear`, `copy`;
+  - `scopes`, `bindings`, `bindings_for_action`, `active_bindings`;
+  - `resolve_chord`, `resolve_sequence` → `Resolution(status, binding,
+    pending, candidates, consumed)` with statuses `MATCH`, `PREFIX`,
+    `NO_MATCH`; precedence: priority, scope specificity, mode specificity,
+    registration order;
+  - `possible_continuations(prefix, ctx)` for sequence-aware hints;
+  - `find_conflicts(include_shadowed=True)` → `Conflict` list:
+    - `DUPLICATE` error: same chord in same scope+mode;
+    - `PREFIX` warning: single key is prefix of a multi-key chord in same
+      scope+mode;
+    - `SHADOWED` warning: explicit mode shadows wildcard, or non-global scope
+      shadows global (when precedence allows);
+  - `validate(raise_on_error=True)` raises `KeymapConflictError` on errors;
+    `format_conflicts` renders diagnostics.
+- `KeySequenceResolver(registry, context, timeout=1.5, clock=None)`:
+  - stateful `feed(event, context=None, now=None)` handling multi-key
+    prefixes, fallback exact binding during `PREFIX`, repeat rejection for
+    `allow_repeat=False`, timeout expiry, and fresh-start retry on failed
+    sequence extension;
+  - `flush(now=None, force=False)` emits fallback exact match or no-match on
+    timeout; `reset`, `pending`, `pending_chord`, `candidates`, `set_context`.
+- Errors: `KeymapError`, `KeymapConflictError`.
 
-### `graph_codec.hpp/.cpp`
+### `defaults.py` — default-mode + Vim-mode bindings
 
-- CRC helpers `crc32c` and `crc32_ieee` (bitwise reflected implementations;
-  empty input returns 0).
-- Disk descriptors (documentation / zero-copy record shapes):
-  `GraphMetaDisk` (32 B), `NodeRecordDisk` (56 B), `EdgeRecordDisk` (24 B),
-  `AttrRecordDisk` (40 B), `SubgraphRecordDisk` (24 B).
-- `GraphSectionPayload { id, payload_version, bytes, crc32c, crc32 }`.
-- `EncodedGraphSections = std::array<GraphSectionPayload, 5>` (IDs 48–52).
-- Encode:
-  - `encode_graph_sections(graph, registry, out, error)` produces the five
-    section payloads with CRC fields populated;
-  - `encode_graph_bundle(graph, registry, bytes, error)` and alias
-    `encode_graph(...)` produce one self-contained deterministic bundle.
-- Zero-copy views:
-  - `GraphSectionsView::parse(array<ByteSpan,5>, view, error)` parses
-    sections in order `[48,49,50,51,52]` and exposes `ByteSpan` subviews
-    (`aux`, `attr_blobs`, `string_offsets`, `string_data`, `op_table`,
-    `subgraph_table`) plus record accessors and string/raw attribute span
-    accessors;
-  - `attr_i64_view` / `attr_f64_view` return typed pointers into mapped bytes
-    when host is little-endian and alignment/type checks pass;
-  - `GraphBundleView::parse(span, view, error)` validates header, header CRC,
-    body CRC, section alignment/order/padding and per-section CRC, then parses
-    the section view.
-- Decode:
-  - `decode_graph_sections(sections, graph, registry, error)`;
-  - `decode_graph_bundle(span, graph, registry, error)`;
-  - `decode_graph(vector<uint8_t>, ...)` convenience overload.
-- Decoder validates op table bounds/collisions, node/edge/attr IDs and
-  references, string pool contiguity/pool membership, output shapes, attribute
-  extents/alignment/types, node attribute ranges/coverage, graph input/output
-  node IDs, subgraph records, and finishes with `graph_validate_with_ops`.
+- `build_default_keymap(include_vim=True, include_contexts=True)` and
+  `build_vim_keymap(...)` register all built-ins. Default mode is arrow/F-key
+  driven; Vim mode is modal. Both coexist in one registry and are selected by
+  `KeyContext.mode`.
 
----
+Global (mode-independent): `Ctrl-Q` quit, `Ctrl-C` cancel, `F1` help,
+`Ctrl-P` palette, `Ctrl-Shift-P` command line, `Tab`/`Shift-Tab` focus
+next/prev, `Escape` back, `Ctrl-Shift-C` copy/yank, `Delete` delete,
+`Ctrl-V` paste, `Ctrl-Shift-W` change, `Ctrl-Z`/`Ctrl-Y` undo/redo.
 
-## 2. Graph binary layout (assumed sections 48–52, v2 conventions)
+Default scope: arrows, `Home`/`End`, `PageUp`/`PageDown`, `Alt-Left/Right`
+back/forward, `Enter` open, `Space` toggle, `Ctrl-F` and `/` search, `F3` /
+`Shift-F3` next/prev match, `:` command line, `?` help, `Ctrl-R` refresh,
+`Ctrl-A` select all, `Ctrl-B` sidebar, `Ctrl-J` inspector, `Ctrl-N` /
+`Ctrl-Shift-N` next/prev panel.
 
-`GraphMeta` (section 48, 32 bytes, little-endian u32 fields):
+Vim scopes:
 
-| off | field |
-|---:|---|
-| 0 | `format_version` = 1 |
-| 4 | `flags` (graph flags) |
-| 8 | `node_count` |
-| 12 | `edge_count` |
-| 16 | `attr_count` |
-| 20 | `attr_data_size` (size of section 52 payload) |
-| 24 | `op_count` (entries in op table) |
-| 28 | `subgraph_count` |
+- `vim.normal`: `j/k/h/l`, `g g` top, `G` bottom, `Ctrl-D/U` page down/up,
+  `Ctrl-F/B` page down/up, `w/b` next/prev, `Space` toggle, `/`, `n/N`,
+  `:`, `?`, `i` insert, `a` append, `v` visual, `V` visual-line, `y` yank,
+  `d` delete, `x` delete char, `p` paste after, `u`/`Ctrl-R` undo/redo.
+- `vim.insert`: `Escape` normal mode, `Enter` submit, `Alt-Enter` newline,
+  `Tab` complete, `Backspace`/`Delete`/`Ctrl-H`/`Ctrl-W`/`Ctrl-U`/`Ctrl-K`,
+  `Ctrl-V` paste.
+- `vim.visual`: `Escape`/`v` normal, `V` visual-line, `j/k/h/l`, `g g`/`G`,
+  `y/d/x/c/p`, `u`/`Ctrl-R`, `/`, `:`.
+- `vim.command`: `Escape` normal, `Enter` execute, `Backspace`/`Ctrl-H`,
+  `Tab` complete, `Up/Down` history, `Ctrl-U` clear line.
 
-`GraphNodes` (section 49, `node_count * 56` bytes). Each record:
+Context scopes: `dialog`, `search`, `palette`, `help`, `list`, `tree` (default
++ Vim normal), `train` (default + Vim normal), `graph` zoom (`+`/`=`, `-`,
+`0`), `chat` history, `input` (default + Vim insert text-editing bindings).
 
-| off | field |
-|---:|---|
-| 0 | `id` |
-| 4 | `op_id` |
-| 8 | `name_off` (relative to string data) |
-| 12 | `name_len` |
-| 16 | `input_edge_off` (relative to aux region) |
-| 20 | `input_edge_count` |
-| 24 | `output_off` (relative to aux region, 8-aligned) |
-| 28 | `output_count` |
-| 32 | `attr_first` (index into GraphAttrs) |
-| 36 | `attr_count` |
-| 40 | `flags` |
-| 44–55 | reserved zero |
+Non-Vim fallbacks: `NON_VIM_FALLBACKS` maps every Vim-only action to its
+default-mode/context chord(s), e.g. `nav.down -> Down`,
+`nav.top -> Home`, `nav.bottom -> End`, `search.open -> Ctrl-F, /`,
+`edit.yank -> Ctrl-Shift-C`, `edit.delete -> Delete`, `edit.paste -> Ctrl-V`,
+`edit.undo -> Ctrl-Z`, `train.pause_resume -> Space`,
+`view.zoom_in -> +`. `fallback_chords_for(action)` exposes the mapping;
+`active_hint_bindings(registry, context)` returns precedence-ordered active
+bindings for hint bars.
 
-`GraphEdges` (section 50, `edge_count * 24` bytes):
-`id, src_node, src_port, dst_node, dst_port, flags` (all u32).
+### `config.py` — keymap config loading
 
-`GraphAttrs` (section 51, `attr_count * 40` bytes):
-`owner_node, name_off, name_len, type, elem_count, data_off, data_len, flags,
-reserved0, reserved1` (all u32). `owner_node` is a node id,
-`kGraphAttributeOwner` for graph attributes, or `kMetadataOwner` for metadata.
+- Formats: JSON (stdlib), TOML (`tomllib` on Python 3.11+, optional `tomli`
+  fallback; clear `KeymapConfigError` on Python 3.10 without `tomli`), and
+  in-memory mappings.
+- Schema supports:
+  - `mode = "vim" ...`;
+  - `[bindings]` chord → action mapping (global, all modes);
+  - `[[bindings]]` long form with `chord`/`key`/`keys`, `action`, `scope`,
+    `description`, `mode`, `hidden`, `priority`, `allow_repeat`, `group`;
+  - `[scopes.<name>]` scope-specific bindings;
+  - `[modes."vim.normal"]` mode-specific bindings;
+  - `[unbind]` / `unbind = [...]` (chord list, `Chord@scope` shorthand, or
+    mapping with `scope`/`mode`);
+  - `disabled_actions` / `disable_actions`.
+- API: `parse_keymap_config`, `load_keymap_json`, `load_keymap_toml`,
+  `load_keymap_text`, `load_keymap_file`, `load_keymap`, `apply_keymap_config`,
+  `default_keymap_path` (honours `QWAN_KEYMAP`, `XDG_CONFIG_HOME`),
+  `KeymapConfig` (`apply`, `merge`), `KeymapLoadResult(registry, mode,
+  config)`, `UnbindSpec`, `KeymapConfigError`.
+- Application order: copy base keymap (or build default) → remove disabled
+  actions → unbind entries → register config bindings with replace semantics.
 
-`GraphAttrData` (section 52): 128-byte extension header followed by regions:
+### `hints.py` — TUI key hints and inline help
 
-Extension header fields (u32, offsets relative to section 52 payload):
+- `KeyHint(chord, description, action, scope, group, mode, hidden)`,
+  `collect_key_hints(registry, context, scopes, mode, include_hidden,
+  dedupe_chords)`, `active_hint_bindings` (from defaults).
+- Formatting: `format_key_label` (`plain`, `bracket`, `braces`,
+  `parentheses`, `colon`), `format_key_hint` (configurable template),
+  `format_key_hints`, `truncate_hints` (width aware, keeps complete items and
+  appends `+N` overflow, ellipsis for no-fit), `format_hint_bar(registry,
+  context, width=...)` one-line footer, `format_inline_help`.
+- `InlineHelpModel(registry, context, include_hidden, page_size, max_width)`:
+  - visibility (`show`/`hide`/`toggle`), filter text (`set_filter`,
+    `filtered_sections`), grouping by binding group/scope, action dedupe;
+  - paging (`page_count`, `next_page`, `previous_page`);
+  - `render_lines`, `render_text`, `render_rich` (lazy `rich.text.Text`,
+    bold headers, no hardcoded colors), `render_rich` safe for console
+    fallback;
+  - `handle_key(event)` for help overlay navigation returning action ids
+    (`help.close`, `help.page_up`, `help.page_down`, `help.top`,
+    `help.bottom`, `help.scroll_up`, `help.scroll_down`) or `None`.
+- `HelpSection(title, hints)`.
 
-| off | field |
-|---:|---|
-| 0 | magic `"QGRA2\0\0\0"` |
-| 8 | `header_size` = 128 |
-| 12 | flags (reserved 0) |
-| 16 | `total_size` |
-| 20 | `string_count` |
-| 24/28 | `aux_off` / `aux_size` |
-| 32/36 | `attr_blob_off` / `attr_blob_size` |
-| 40/44 | `str_offsets_off` / `str_offsets_size` |
-| 48/52 | `str_data_off` / `str_data_size` |
-| 56/60 | `op_off` / `op_size` |
-| 64/68 | `subgraph_off` / `subgraph_size` |
-| 72/76 | `graph_input_off` / `graph_input_count` (relative to aux) |
-| 80/84 | `graph_output_off` / `graph_output_count` (relative to aux) |
-| 88–127 | reserved zero |
+### `mouse.py` — mouse events, regions, hit testing
 
-Regions, in deterministic order, all 8-byte aligned where nonzero:
+- `MouseButton` (`left`, `right`, `middle`, `none`; accepts 1/2/3),
+  `MouseAction` (`press`, `release`, `click`, `double_click`, `right_click`,
+  `drag`, `move`, `scroll_up`, `scroll_down`).
+- `MouseEvent(action, x, y, button, modifiers, delta_x, delta_y, click_count,
+  region_id)` in non-negative screen cell coordinates:
+  - factories `press`, `release`, `click`, `double_click`, `right_click`,
+    `drag`, `move`, `scroll`, `scroll_up`, `scroll_down`;
+  - properties `position`, `is_click`, `is_double_click`, `is_right_click`,
+    `is_drag`, `is_scroll`, `is_press`, `is_release`, `is_move`,
+    `scroll_amount`;
+  - helpers `relative_to(rect)`, `inside(rect)`, `with_region`,
+    `to_mapping`/`from_mapping`. Scroll sign: positive `delta_y` = down.
+- `Rect(x, y, width, height)` half-open cells: `left/right/top/bottom`,
+  `center`, `area`, `contains`, `contains_point`, `contains_rect`,
+  `intersects`, `intersection`, `inset`, `expand`, `translate`, `clamp`,
+  `to_local`, `from_edges`, `to_tuple`, tuple `in` support.
+- `Region(id, rect, z, enabled, accepts_mouse, metadata)` and `RegionMap`:
+  - add/remove/clear/get, `update_region` (Rect or tuple), `move_region`,
+    `set_enabled`, top-down ordering by `(z, insertion order)`;
+  - `hit_test(x, y, accept=...)`, `hit_test_point`, `hit_test_event` (honours
+    explicit `region_id` and drag capture), `hit_path` (all regions under a
+    point), `capture`/`release_capture`/`captured_id`, `annotate(event)`.
+- `GestureConfig(double_click_seconds=0.4, click_distance=1,
+  drag_threshold=1)` and `MouseGestureRecognizer(config, region_map, clock)`:
+  - `feed(raw_event)` plus convenience `press`/`move`/`release`/`click`/
+    `scroll`; synthesizes `CLICK`, `DOUBLE_CLICK`, `RIGHT_CLICK`, `DRAG`
+    (with per-step deltas), `SCROLL_UP/DOWN`, suppress click after drag;
+  - optional region map annotates events and holds capture across drags;
+  - `reset()`.
 
-1. **aux**: per-node incoming edge-id arrays (`u32[]`, edge ids sorted
-   ascending), per-node output descriptor arrays (`u32 dtype, u32 rank,
-   i64 dims[rank]`), then graph input node-id array and graph output node-id
-   array. All offsets inside aux are byte offsets from aux start.
-2. **attr_blobs**: raw attribute payloads, each 8-aligned; `data_off` in
-   `GraphAttrs` is relative to section 52 start. Scalars/lists are little-endian
-   raw (`i64`/`f64` 8 bytes, `bool` 1 byte, int/float lists `8*elem_count`,
-   `bytes` raw bytes). String attributes store `data_off`/`data_len` into the
-   string data region and are pooled.
-3. **string_offsets**: `string_count` pairs `(u32 off, u32 len)` relative to
-   string data; entries are contiguous and sorted lexicographically by string
-   (deduplicated pool, includes empty string if referenced).
-4. **string_data**: concatenated string bytes.
-5. **op_table**: `u32 count` then entries sorted by ascending op id:
-   `u32 id, u16 min_arity, u16 max_arity, u32 name_len + name bytes,
-   u32 attr_schema_count`, each schema:
-   `u32 name_len + name, u8 type, u8 required, u8 has_default, u8 reserved=0`,
-   optional packed `AttributeValue` default. Includes all ops in the supplied
-   registry (built-ins + custom).
-6. **subgraph_table**: `u32 count` then sorted-by-id records of 24 bytes:
-   `u32 id, node, entry, flags, name_off, name_len`.
+### `focus.py` — focus model/stack and traversal
 
-### Deterministic ordering
+- `Direction` (`up/down/left/right` with aliases).
+- `FocusNode(id, focusable, disabled, label, group, rect, metadata)` with
+  `can_focus`; `ForceChange(previous, current, reason, layer_id)`.
+- `FocusLayer(id, items, current, modal, trap, return_focus)`.
+- `FocusManager(nodes, wrap=True, autofocus=True, on_change=None,
+  rect_provider=None)`:
+  - node add/update/remove/enable/disable/set_rect, `nodes()`, `get`,
+    `focusables`; auto-focus first focusable.
+  - focus state: `current_id`, `current`, `focus(node_id)`, `blur()`;
+  - traversal: `focus_next`, `focus_previous`/`focus_prev`, `focus_first`,
+    `focus_last`, `handle_tab(shift=...)`, wrap/clamp behavior,
+    `focus_next_group`, `focus_direction` (geometric center scoring with
+    linear fallback when rects unavailable or current unfocused),
+    `handle_action` for `focus.next/prev/first/last`, `nav.next/prev`, and
+    directional `nav.*`/`focus.*`;
+  - modal layers: `push_layer(layer_id, nodes, modal=True, trap=True,
+    focus=None)` saves return focus, `pop_layer` restores previous focus or
+    first focusable, `layers`, `layer(id)`, `active_layer`; root layer cannot
+    be popped; removing a focused node chooses the next/previous focusable and
+    emits a change;
+  - listeners: `add_listener`/`on_change` return unsubscribe; all changes emit
+    `FocusChange` with reason (`focus`, `next`, `previous`, `first`, `last`,
+    `direction`, `group_next`, `layer_push`, `layer_pop`, `remove`,
+    `disabled`, `blur`).
 
-- Nodes serialized by ascending `id`.
-- Edges serialized by ascending `id`; per-node input edge lists sorted by edge
-  id.
-- Attributes sorted by `(owner_node, name)`; node `attr_first`/`attr_count`
-  point into this sorted table.
-- Subgraphs sorted by `id`.
-- String pool deduplicated/sorted lexicographically.
-- Op table sorted by `id`.
-- Graph `inputs`/`outputs` arrays preserve caller order (they are graph
-  signature ports); all validation is independent of vector ordering.
+### `adapter.py` — Textual adapter
 
-### Bundle container (`encode_graph_bundle`)
+- Key translation:
+  - `textual_key_to_design`, `key_event_from_textual(event_or_key,
+    character, repeat)` accept Textual Key events or strings (`ctrl+k`,
+    `ctrl+shift+p`, `shift+tab`, `question_mark`, `G`, `space`, ...), map
+    symbol aliases, strip control-character printable payloads from
+    Ctrl+letters, and capture repeat counts.
+  - `design_key_to_textual`, `key_event_to_textual`,
+    `chord_to_textual_keys`.
+  - `binding_to_textual_kwargs(binding)` → dict (`key`, `action`,
+    `description`, `show`), raising `ValueError` for multi-step sequences
+    (Textual `Binding` supports single key steps only).
+  - `binding_to_textual_binding(binding)` lazily imports
+    `textual.binding.Binding` and constructs it.
+- `TextualKeybindingAdapter(registry, context, timeout=1.5,
+  include_sequences=False, clock=None)`:
+  - context/mode updates: `set_context`, `set_mode`, `add_scope`,
+    `remove_scope`;
+  - binding export: `binding_kwargs`, `textual_bindings` (lazy Textual import),
+    `binding_map`, `sequence_bindings`, `active_bindings`;
+  - event handling: `to_key_event`, `from_key_event`, `resolve` (stateful
+    sequence resolution), `flush`, `pending`, `reset_sequence`, `dispatch`
+    (resolves and invokes target action via `dispatch_design_action`);
+  - `hint_bar(width=...)` delegates to `format_hint_bar`.
+- `dispatch_design_action(target, action)` resolution order:
+  `run_design_action(action)`, method named by replacing `.`/`-` with `_`,
+  then `action_<name>`.
+- Mouse: `mouse_action_from_textual(event)` classifies Textual mouse events
+  (`MouseDown`, `MouseUp`, `MouseClick`, `MouseMove`, `MouseDrag`,
+  `MouseScrollUp/Down`, `MouseDoubleClick`/chain >= 2) and
+  `mouse_event_from_textual(event, x=None, y=None, action=None)` translates
+  coordinates (explicit > `screen_x`/`screen_y` > `x`/`y`), buttons
+  (1/2/3 → left/middle/right), modifiers, deltas and click count.
 
-Header 192 bytes, little-endian:
+### `__init__.py`
 
-- 0: magic `"QGRPH2\0\0"`
-- 8: `version_major` u16 = 2, 10: `version_minor` u16 = 0
-- 12: `header_size` = 192, 16: flags = 0, 20: section_count = 5,
-  24: reserved0 = 0, 28: `header_crc32c` (CRC32C over header with field zero)
-- 32: `total_size` u64, 40: `body_crc32c` (CRC32C over bytes `[192, total_size)`),
-  44: reserved1 = 0
-- 48 + i*24 for i in 0..4: `offset` u64, `size` u64, `crc32c` u32,
-  `payload_version` u32 (=1), corresponding to sections 48..52.
-- 168–191: reserved zero.
-
-Section payloads start at 64-byte aligned offsets; padding and tail padding
-are zero. Reader validates magic/version/header CRC/body CRC/section CRCs,
-bounds, ordering, alignment, and zero padding before exposing sections.
-
----
-
-## 3. Integration notes
-
-### A09 (Compiler IR + Passes)
-
-- Build graphs with `qbin::graph::Graph`, `Node`, `Edge`, `SubgraphRef`,
-  `NamedAttribute` / `AttributeValue`.
-- Use `OpRegistry::with_builtins()` and `register_custom(...)` for lowering
-  ops; express multi-input nodes via `Edge`s (ports in `src_port`/`dst_port`),
-  and op parameters as typed node attributes matching `AttrSchema`.
-- `Node.input_edges` is optional when constructing: if populated it must match
-  incoming edges derived from `Graph::edges`; if empty the encoder derives
-  incoming edge ids from edges.
-- Before serialization call `graph_validate_with_ops(graph, registry, &err)`
-  (strict DAG + arity + schema) and `graph_topological_sort` when an execution
-  order is needed. Use `graph_has_cycle` for diagnostics.
-
-### A10 (Compiler Backend)
-
-- Serialize the graph via `encode_graph_sections(graph, registry, sections)`
-  and emit payloads as qbin sections 48 (GraphMeta), 49 (GraphNodes),
-  50 (GraphEdges), 51 (GraphAttrs), 52 (GraphAttrData).
-- Each `GraphSectionPayload` carries `id`, `payload_version = 1`, `bytes`,
-  `crc32c`, and `crc32` ready for the qbin directory entries (section kind 5
-  = Graph per spec section 7). Counts for directory entries:
-  node_count, edge_count, attr_count, op metadata in GraphMeta, and section 52
-  is blob (`count = 0`).
-- For a single-file graph artifact / test fixture use `encode_graph_bundle`
-  (or `encode_graph`) and `GraphBundleView` / `decode_graph_bundle`.
-- Deterministic output: same graph + registry produces byte-identical bytes.
-
-### A14 (Loader + Scheduler)
-
-- After mapping a qbin file and locating sections 48–52, form
-  `std::array<ByteSpan,5>` in ID order and call
-  `GraphSectionsView::parse(...)` for zero-copy inspection (no copies of node,
-  edge, attr, string, op-table or subgraph tables; string/raw attribute spans
-  and typed `i64`/`f64` views point into the mapped bytes).
-- For execution, call `decode_graph_sections(...)` / `decode_graph_bundle(...)`
-  to obtain an owned `Graph` and populated `OpRegistry`; decoded graph is
-  validated (DAG, arity, attribute schema). Use `graph_topological_sort` for
-  scheduling.
-- Attribute raw arrays are 8-byte aligned within section 52; section payloads
-  themselves should be mapped at their 64-byte-aligned file offsets. On
-  big-endian hosts the typed zero-copy views return false; use the decoded
-  owned `Graph` (endian-safe manual readers).
-
-### Header placement note
-
-Because `include/qbin/` did not exist and A06 is restricted to
-`src/qbin/graph/` + this report, headers live in `src/qbin/graph/` with
-relative includes (`"attributes.hpp"`, `"graph_ir.hpp"`, etc.). For consumers
-compiled with only `-Iinclude`, A02/A20 should mirror/expose these headers
-under `include/qbin/graph/` (or add `-Isrc/qbin`); internal source paths use
-`#include "attributes.hpp"` within the module.
+Re-exports the complete public API (`__all__` lists keys, chords, keymap,
+defaults, config, hints, mouse, focus, adapter symbols).
 
 ---
 
-## 4. Assumptions and limitations
+## Integration notes / caveats
 
-- Spec sections beyond section 10 (including graph section detailed layouts /
-  section 15 alignment text) were absent; the 48–52 layouts, 56-byte node /
-  24-byte edge / 40-byte attr records, 128-byte GraphAttrData extension header,
-  and bundle container are A06-defined and documented above.
-- Attribute raw blobs are 8-byte aligned and stored little-endian for
-  zero-copy scalar/list access; packed type-tagged encoding in
-  `attributes.hpp` is used for op schema defaults and standalone values.
-- Graph IDs are explicit `uint32_t`; node IDs must be `< 0xFFFFFFFE` because
-  `0xFFFFFFFE`/`0xFFFFFFFF` are reserved attribute-owner sentinels. Edge ID
-  `UINT32_MAX` is invalid.
-- Full graph validation (`graph_validate`, `graph_validate_with_ops`, codec
-  encode/decode) requires a DAG; structural validation and cycle detection are
-  available separately (`graph_validate_structure`, `graph_has_cycle`,
-  `graph_topological_sort`).
-- No build, compile, test, lint, or git command was executed per swarm rules.
+- **No tests/builds run** per swarm rules; consumers should import from
+  `design.input` once `cli/src` is on `sys.path`.
+- **Textual version drift:** adapter imports `textual.binding.Binding` lazily
+  and passes the minimal stable kwargs (`key`, `action`, `description`,
+  `show`); all other integration can use plain kwargs dicts from
+  `binding_kwargs` without importing Textual.
+- **Sequences in Textual:** Textual `Binding` cannot express multi-key
+  chords; the adapter exports single-step bindings natively and routes
+  sequences through `KeySequenceResolver` (`resolve`/`dispatch`/`flush`).
+- **TOML on Python 3.10:** `tomllib` is 3.11+; users on 3.10 need optional
+  `tomli` or JSON configs. No third-party dependency is required for JSON.
+- **Color/glyph policy:** hints/inline help use plain Unicode ellipsis and
+  Rich bold/underline only (no hardcoded colors or theme tokens), leaving
+  palette/theme application to the shell consuming the design tokens.
+- **Default keymap precedence:** context scopes (e.g. `input`, `palette`,
+  `help`) intentionally override global chords such as `Tab`/`Escape`; conflict
+  detection reports these as `SHADOWED` warnings, never errors. Within a
+  scope+mode, duplicate chords raise `KeymapConflictError` at build time.
+- **Entry-point wiring:** none attempted; `qwan_cli` / shell agents can build
+  the registry with `build_default_keymap()` or `load_keymap(path)` and pass
+  `KeyContext(scopes=(...), mode=...)` to the resolver/hints/focus helpers.
+
+## Open items
+
+- None blocking this subsystem. Future work outside this path may add
+  Textual widget-level key forwarding and a keymap editor in settings
+  (A34/A44) using the exported config/conflict APIs.
