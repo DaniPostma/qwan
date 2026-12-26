@@ -1,281 +1,312 @@
-# A07 Report — Self-Based Tokenizer
+# A07 Report — Design Themes (Run 2, CLI)
 
-Owner: A07 (Tokenizer). Paths: `src/tokenizer/`, `docs/swarm/A07-report.md`.
-No compile/build/test/lint/git commands were run per swarm rules. No external
-tokenizer/AI libraries or dependencies are used; C++17 standard library only.
-`docs/spec/tokenizer.md` was not present during this pass, so this report is
-the authoritative description of the implemented design/API. `qbin-v2.md`
-section 7 assigns tokenizer sections 16–19 (kind 3); the exact record layouts
-were not yet specified there, so `tokenizer_io` defines a single self-contained
-byte section that A10/format can embed or split, as noted below.
+Status: complete. All code lives under `cli/src/design/themes/`; this report is
+`docs/swarm/A07-report.md`. Per swarm rules no compile, build, run, test,
+check, lint, or git command was executed. Verification was limited to source
+inspection and cross-file consistency review. No third-party imports are
+required at module import time; Rich is imported lazily only when a Rich
+`Theme`/`Style` object is requested.
 
-## Files
+## Shipped files
 
-- `tokenizer.hpp` / `tokenizer.cpp`: public `Tokenizer` facade and types.
-- `tokenizer_types.hpp`: `TokenizerType`, `TokenType`, `SpecialTokens`,
-  `TokenizerConfig`, `Token`, `EncodingResult` (`Document` alias), `ByteSpan`.
-- `unicode.hpp` / `unicode.cpp`: UTF-8 decode/encode, coarse classification,
-  byte-to-unicode bijection, byte fallback token spelling, stable fallback.
-- `vocab_table.hpp` / `vocab_table.cpp`: vocabulary model, dense ids, merges,
-  validation, special token binding/remapping.
-- `text_utils.hpp` / `text_utils.cpp`: deterministic pre-tokenization and
-  special-token scanning/splitting.
-- `bpe.hpp` / `bpe.cpp`: byte-level BPE training, encoding, decoding.
-- `unigram.hpp` / `unigram.cpp`: unigram LM training (Viterbi EM + pruning),
-  Viterbi encoding with byte fallback, decoding.
-- `tokenizer_io.hpp` / `tokenizer_io.cpp`: deterministic binary section
-  serialization, validation, CRC32C/CRC32.
+| file | contents |
+|---|---|
+| `__init__.py` | Public API re-exports and `__version__` (`"1.0.0"`). |
+| `color.py` | Immutable `Color` (hex 3/4/6/8, `rgb()`, `rgba()`, `hsl()`, named colours, RGB tuples), alpha compositing, mixing, WCAG relative luminance and contrast ratio, redmean distance, XTerm 16/256 palettes, nearest-index quantisation, `ColorMode` (`truecolor` / `256` / `16`). |
+| `tokens.py` | Canonical semantic token vocabulary (`TOKEN_SPECS`, 74 tokens), groups, aliases, A02-style extraction/mapping (`map_semantic_tokens`, `extract_token_mapping`, `canonical_token_name`). |
+| `builtin.py` | Complete data for 5 built-in themes: `default-dark`, `default-light`, `high-contrast`, `nord`, `solarized-light` (all 74 canonical tokens each). |
+| `theme.py` | `Theme` value object with normalisation, alias lookup, mapping access, quantization (`quantized_tokens`/`quantized_color`), contrast helpers, serialisation (`to_dict`), `with_tokens`, `theme_from_mapping` A02 bridge. |
+| `validation.py` | `Severity`, `ValidationIssue`, `ValidationReport`, `ThemeValidationError`, WCAG contrast rules, truecolor + 256/16 fallback contrast checks, raw-data validation (`validate_theme`, `validate_theme_data`, `assert_valid_theme`). |
+| `loader.py` | Stdlib JSON loader, TOML-ish parser (tables, dotted keys, strings, arrays, inline tables, comments), inheritance (`extends`), `ThemeRegistry`, `ThemeLoader`, custom-theme discovery, `load_theme_file`/`load_theme`, `load_theme_string`, `parse_theme_data`, `discover_theme_files`, `load_discovered_themes`. |
+| `quantize.py` | Theme/token/palette quantisation wrappers, `palette_for_mode`, `palette_index`, `format_terminal_color` (SGR foreground sequences), re-exports of colour tables. |
+| `css.py` | CSS custom-property generator (`--qw-*`), multi-theme stylesheet, Textual TCSS variable/rule generator (`$primary` etc. + `$qw-*`), Rich style strings, lazy Rich `Theme`/`Style` builders and `apply_rich_theme`. |
+| `manager.py` | `ThemeManager` / `ActiveThemeManager`, terminal capability detection (`detect_color_mode`), active theme switching/cycling/light-dark toggle, listeners, global accessors (`get_theme_manager`, `get_active_theme`, `set_active_theme`, `get_color`, `active_css_variables`, …). |
 
-Namespace: `qwan::tokenizer` (sub-namespaces `unicode`, `text`, `bpe`,
-`unigram`, `io`). Include from inside `src/` as `#include "tokenizer/tokenizer.hpp"`
-when the build adds `-Isrc`; sources in `src/tokenizer/` use local relative
-includes. No `include/qbin/` headers were touched or depended on.
+This report replaces the Run 1 A07 tokenizer report at the same path for Run 2.
 
-## Public API
+## Built-in themes
 
-### Types
+| name | label | mode | aliases |
+|---|---|---|---|
+| `default-dark` | QWAN Dark | dark | `default`, `dark`, `qwan-dark`, `qwan` |
+| `default-light` | QWAN Light | light | `light`, `qwan-light` |
+| `high-contrast` | High Contrast | dark | `hc`, `contrast`, `high_contrast`, `accessible` |
+| `nord` | Nord | dark | `nord-dark`, `arctic` |
+| `solarized-light` | Solarized Light | light | `solarized`, `solar`, `paper` |
 
-- `enum class TokenizerType { BPE = 0, Unigram = 1 }`
-- `enum class TokenType { Normal = 0, Unknown = 1, Control = 2, Byte = 3, UserDefined = 4 }`
-- `SpecialTokens`: ids `unk_id/bos_id/eos_id/pad_id/mask_id` and strings
-  `unk/bos/eos/pad/mask` (defaults `<unk>`, `<s>`, `</s>`, `<pad>`, `<mask>`).
-  Empty string + `id == -1` disables a token; `unk` is always required.
-- `TokenizerConfig`: type, special tokens, `vocab_size`, `min_frequency`,
-  `max_token_length`, `byte_fallback`, `add_prefix_space`, `lowercase`,
-  `use_special_tokens`, `unigram_em_iters`, `unigram_prune_threshold`,
-  `unigram_seed_min_freq`, `seed` (deterministic; currently informational).
-  `add_prefix_space` and `seed` are serialized/compatibility fields and do not
-  alter algorithm behavior in this version.
-- `Token { id, text, offset, length, type }`; byte `offset/length` into the
-  original input text. `EncodingResult { tokens, ids, original_length,
-  finalize(), size(), empty() }`; `using Document = EncodingResult`.
+`default-dark` / `default-light` mirror the Studio design system palette
+(minus browser-only shadows); `high-contrast` uses pure black/white with
+yellow accent and black accent foreground; `nord` and `solarized-light` are the
+two bonus themes.
 
-### `Tokenizer`
+## Semantic token vocabulary (74 tokens)
 
-- Constructors: `Tokenizer()`, `explicit Tokenizer(const TokenizerConfig&)`.
-- Training: static `train(corpus, config)`, `train_bpe(corpus, config)`,
-  `train_unigram(corpus, config)`; member `train_model(corpus, config)`.
-  `corpus` is `std::vector<std::string>`.
-- Encoding: `encode(text, add_special_tokens = true)`,
-  `encode_ids(text, add_special_tokens = true)`,
-  `encode_batch(texts, add_special_tokens = true)` -> `vector<EncodingResult>`.
-  When enabled, bos/eos utility control tokens wrap the output if their ids are
-  valid. Special-token strings in the text are matched longest-first
-  (deterministic tie: smaller id) and emitted as one control token each.
-- Decoding: `decode(vector<int32_t>, skip_special_tokens = true)` and
-  `decode(EncodingResult, skip_special_tokens = true)`.
-- Serialization: `serialize()`, `deserialize(data, size, error*)`,
-  `deserialize(ByteSpan, error*)`, static `from_bytes(...)` (throws on error),
-  `save(path, error*)`, `load(path, error*)`.
-- Vocabulary access: `vocab()` / `vocabulary()` (const and mutable),
-  `vocab_size()`, `token_to_id(token)`, `id_to_token(id)` (bool and string
-  overloads), `vocabulary_strings()`, `validate(error*)`.
-- Introspection/config: `type()`, `config()`, `special_tokens()`,
-  `set_special_tokens(st)` (binds/remaps, adds missing entries).
+Groups: `surface` (12), `border` (4), `text` (7), `accent` (7), `status` (13),
+`code` (13), `graph` (13), `interactive` (5).
 
-### `VocabTable`
+- Surfaces: `bg.canvas`, `bg.canvas-alt`, `bg.surface`, `bg.surface-raised`,
+  `bg.elevated`, `bg.inset`, `bg.hover`, `bg.active`, `bg.overlay`, `bg.scrim`,
+  `bg.topbar`, `bg.glass`
+- Borders: `border.subtle`, `border.default`, `border.strong`, `border.accent`
+- Text: `text.primary`, `text.muted`, `text.subtle`, `text.inverse`,
+  `text.on-accent`, `text.link`, `text.disabled`
+- Accent: `accent.default`, `accent.hover`, `accent.pressed`,
+  `accent.contrast`, `accent.soft`, `accent.border`, `accent.glow`
+- Status: `info.default/soft/border`, `success.default/soft/border`,
+  `warning.default/soft/border`, `danger.default/soft/border`, `neutral.soft`
+- Code: `code.bg`, `code.bg-header`, `code.border`, `code.text`, `code.muted`,
+  `code.keyword`, `code.string`, `code.number`, `code.comment`,
+  `code.function`, `code.type`, `code.operator`, `code.variable`
+- Graph: `graph.canvas`, `graph.grid`, `graph.edge`, `graph.edge-active`,
+  `graph.selection`, `graph.node-input/op/weights/attention/activation/output/control/const`
+- Interactive: `focus.ring`, `selection.bg`, `scrollbar.track`,
+  `scrollbar.thumb`, `scrollbar.thumb-hover`
 
-Dense ids `0..size-1`. `entries()` (`VocabEntry { id, token, type, score }`),
-`entry(id)`, `token(id)`, `token_type(id)`, `score(id)`, `find(token)`,
-`add_token(token, type, score)` (idempotent by string), `set_type`,
-`set_score`, `merges()` (`MergeRule { left, right, result, rank }`),
-`set_merges`, `add_merge`, `find_merge(left, right, result, rank)`,
-`merge_result`, `validate(config, special, error*)`,
-`ensure_special_tokens(special)`, `remap_special_tokens(special)`.
+All are required for a complete theme; extra custom tokens are preserved
+under their normalised dotted name and included in generated CSS/Rich/Textual
+output.
 
-`validate` checks dense ids, non-empty unique tokens, finite scores, valid
-types, special id/string consistency and uniqueness, dense unique merge ranks,
-valid merge endpoint ids, and that each merge result string equals
-`left_token + right_token` with a `Normal`/`UserDefined` type.
+### A02 compatibility
 
-## Algorithms
+A02 (`cli/src/design/tokens/`) had not landed when this package was written,
+so mapping is adapter-based rather than a hard import:
 
-### Unicode / byte mapping (`unicode.*`)
+- `canonical_token_name(name)` normalises camelCase, `_`, `-`, `/`, spaces,
+  prefixes (`color.`, `theme.`, `qw.`, `semantic.`, `token.`) and common
+  synonyms into canonical tokens. Examples: `surface-canvas` → `bg.canvas`,
+  `foreground`/`fg`/`ink` → `text.primary`, `primary` → `accent.default`,
+  `error`/`danger` → `danger.default`, `syntax.keyword` → `code.keyword`,
+  `graph.node.input` → `graph.node-input`, `focus-ring` → `focus.ring`.
+- `map_semantic_tokens(source)` accepts flat mappings, nested mappings
+  (`{"bg": {"canvas": "#..."}}`), mappings of `Color` values, wrappers with a
+  `tokens`/`colors`/`semantic` key, sequences of `{name, value}` mappings, and
+  dataclass-like token objects exposing `.name`/`.token`/`.key` and
+  `.value`/`.color`/`.hex`.
+- `theme_from_mapping(name, tokens, mode=...)` creates a `Theme` directly from
+  an A02 token map.
+- If A02's final names differ, adding aliases in `TOKEN_ALIASES`
+  (`tokens.py`) is the single place to update; theme files and built-ins are
+  all authored in canonical names.
 
-- Strict RFC 3629 UTF-8 decoding: invalid bytes/overlong/surrogates/out-of-range
-  return `{cp=U+FFFD, bytes=1, valid=false}` so callers advance one byte and
-  preserve raw input. Encoding clamps invalid code points to U+FFFD.
-- No full NFC tables are bundled (per minimal-dependency requirement).
-  `normalize_nfc()` is an explicit byte-preserving identity; callers that need
-  canonical composition must normalize upstream. `sanitize_utf8(input, false)`
-  returns input unchanged; with `true` invalid bytes become U+FFFD. Byte-level
-  BPE and unigram byte fallback preserve arbitrary raw bytes reversibly.
-- Coarse classification: Unicode whitespace set, ASCII/Unicode punctuation
-  ranges, letters (Latin/Greek/Cyrillic/Hebrew/Arabic/Indic/CJK/Kana/Hangul),
-  digits, combining marks as word chars.
-- Byte-to-unicode bijection: printable bytes (`33..126`, `161..172`,
-  `174..255`) map to themselves; remaining 68 bytes map sequentially to
-  U+0100..U+0143 (324 total codepoints). Reverse mapping is table-driven.
-- Unigram byte fallback spelling `<0x00>`..`<0xFF>` (case-insensitive parse).
+## Theme file format and discovery
 
-### Pre-tokenization & special protection (`text_utils.*`)
+JSON (`.json`) or TOML-ish (`.toml`, `.tml`, `.conf`, `.theme`) files. Example:
 
-- `pretokenize` splits a non-special segment into deterministic runs of:
-  whitespace, punctuation, and other codepoints. Invalid UTF-8 bytes form
-  single-byte "other" runs and are never dropped. Optional `lowercase` folds
-  ASCII `A-Z` only (byte-length preserving; no Unicode case tables).
-- Special-token spans are found by scanning byte positions, matching configured
-  special strings (non-empty, valid id), choosing longest match (tie smaller
-  id). They are emitted as control tokens at encode and skipped/protected
-  during training (`split_non_special`).
+```json
+{
+  "name": "midnight-teal",
+  "label": "Midnight Teal",
+  "mode": "dark",
+  "extends": "default-dark",
+  "aliases": ["teal"],
+  "tokens": {
+    "accent.default": "#5eead4",
+    "text.on-accent": "#042f2e"
+  }
+}
+```
 
-### Byte-level BPE (`bpe.*`)
+```toml
+# TOML-ish custom theme inheriting default-light
+name = "paper-rose"
+mode = "light"
+extends = "default-light"
 
-- Init vocab: special tokens in fixed order unk, bos, eos, pad, mask (unk type
-  `Unknown`, other specials `Control`, ids 0..4 by default), then 256 byte
-  tokens using the byte-to-unicode alphabet (`Byte` type). A special string
-  colliding with a single mapped byte char is rejected.
-- Training: pre-tokenize non-special corpus segments, count word frequencies
-  (map sorted lexicographically), initialize each word as byte token ids.
-  Iteratively count adjacent pair frequencies; consider pairs with
-  `count >= min_frequency`, result length <= `max_token_length` (0 = no cap),
-  and concatenated token not already in vocab. Choose highest count with
-  deterministic tie-break: left token string, right token string, then ids
-  (lexicographic). Append merge rule `(left, right, result, rank)` with rank =
-  current merge count, add result token `Normal`, apply merge left-to-right to
-  all words. Stop at `vocab_size` or no eligible pair.
-- Encoding: pre-tokenize (same as training), map each byte of a chunk to its
-  byte token id (fallback unk if absent), then repeatedly find the adjacent
-  pair with smallest merge rank (tie: leftmost occurrence), merge all
-  non-overlapping occurrences left-to-right, and repeat until no merge applies.
-  Token byte length is UTF-8 codepoint count of the mapped string (one mapped
-  codepoint per original byte). Offsets accumulate from chunk base offset.
-- Decoding: control/unknown skipped if requested (or emitted as their token
-  string if not skipped); byte/normal/user-defined tokens are converted from
-  mapped codepoints back to bytes, with raw token fallback if a token contains
-  unmapped characters.
+[tokens]
+"accent.default" = "#b4235a"
+"text.on-accent" = "#ffffff"
+"accent.hover" = "#c83a70"
+```
 
-### Unigram LM (`unigram.*`)
+Behaviour:
 
-- Init vocab: special tokens then 256 `<0xNN>` byte fallback tokens (`Byte`).
-- Training: pre-tokenize corpus chunks (special spans protected), count chunk
-  frequencies. Seed candidate substrings at UTF-8 codepoint boundaries up to
-  `max_token_length` bytes with total frequency >= `unigram_seed_min_freq`,
-  excluding existing tokens/specials; sort by count descending then token
-  lexicographic; cap seeds at `min(max(4*capacity, 4096), 200000)` where
-  `capacity = max(0, vocab_size - base_size)`. Initial log-prob from seed count
-  distribution. Add seeds as `Normal`.
-- EM/Viterbi: for `max(1, unigram_em_iters)` iterations, build a byte trie of
-  `Normal`/`UserDefined` tokens, run Viterbi segmentation on each chunk with
-  current log scores (unknown/normal transitions plus per-byte fallback
-  transition at score `min_normal_score - 10` for uncovered/invalid bytes), then
-  M-step sets each normal score to `log(weighted_count / total)`, unused tokens
-  to `-1000`.
-- Pruning/finalization: keep normal tokens with `exp(score) >=
-  unigram_prune_threshold` and positive probability; if over capacity, sort by
-  probability descending then token asc and truncate; restore original id
-  order; rebuild a fresh deterministic vocab with specials, byte fallback
-  tokens, and kept normal tokens with normalized log-prob `log(p / total_p)`.
-  Byte token score = `min_kept_score - 10`, unk score = `min_kept_score - 20`
-  (if no normal token is kept, `min_kept_score` defaults to `-1.0`, giving
-  byte `-11` and unk `-21`). Pruned tokens are removed from the vocabulary.
-  Final special ids are remapped.
-- Encoding: non-special segments are segmented by Viterbi over a byte trie of
-  normal/user-defined tokens; transitions consume matched token byte length, or
-  1 byte via byte fallback/unk. Tie-break at equal DP score: smaller previous
-  position (longer token), then smaller token id. Backtracking yields exact
-  token byte offsets/lengths; no match still yields per-byte fallback.
-- Decoding: control/unknown skipped when requested; `Byte` tokens parse
-  `<0xNN>` to a raw byte; normal/user-defined tokens append their UTF-8 string.
+- Missing metadata name falls back to the filename stem. Missing `mode`
+  inherits the base theme's appearance; otherwise defaults to `dark`.
+- `extends` / `base` may reference any built-in or another discovered custom
+  theme; `"extends": "none"` (or `null`) disables the implicit base. With no
+  explicit `extends`, themes inherit `default-dark` or `default-light` by mode
+  and only need to override tokens.
+- TOML-ish parser supports `#` comments, `[table]` / dotted table headers,
+  dotted and quoted keys, double/single/triple-ish strings with basic escapes,
+  booleans, numbers, arrays, inline tables, and multi-line arrays/inline
+  tables. It rejects array-of-tables syntax, unterminated strings/arrays and
+  non-mapping token tables with `ThemeLoadError` (path/line/code context).
+- Unknown base themes, missing required tokens (`require_complete=True`),
+  invalid colour syntax and invalid modes raise `ThemeLoadError` with `code`
+  (`unknown-base`, `missing-token`, `invalid-tokens`, `invalid-mode`,
+  `parse-error`, `not-found`, …).
 
-### Determinism
+Discovery order (increasing precedence):
 
-All iteration over frequency tables uses `std::map` or explicitly sorted
-vectors with full tie-breakers; no hash-table ordering affects ids, merges,
-scores, or serialized bytes. No randomness/time is used. Same inputs/config
-produce byte-identical serialized sections.
+1. `$XDG_CONFIG_HOME/qwan/themes` (default `~/.config/qwan/themes`)
+2. `~/.qwan/themes`
+3. `$XDG_DATA_HOME/qwan/themes` (default `~/.local/share/qwan/themes`)
+4. `<cwd>/.qwan/themes`
+5. entries in `$QWAN_THEME_DIRS` / `$QWAN_THEME_PATH` / `$QWAN_THEME_DIR`
+   (`os.pathsep` separated)
 
-## Binary section layout (`tokenizer_io.*`)
+Files are sorted deterministically; a custom theme with the same name as a
+built-in overrides it in the registry, and `reload_custom()` restores the
+built-in if the custom file disappears. Dependencies between custom themes
+(theme A extends theme B) are resolved with retry passes; failures are
+collected in `registry.errors` instead of aborting the whole scan.
 
-Little-endian fixed-width fields, no padding, single self-contained blob.
-Magic `"QWATOK1\0"` (8 bytes). Header is 128 bytes:
+## Contrast validation
 
-| off | size | field |
-|---:|---:|---|
-| 0 | 8 | magic `QWATOK1\0` |
-| 8 | 2 | version major = 1 |
-| 10 | 2 | version minor = 0 |
-| 12 | 4 | header_size = 128 |
-| 16 | 4 | tokenizer_type (0 BPE, 1 Unigram) |
-| 20 | 4 | flags: bit0 byte_fallback, bit1 add_prefix_space, bit2 lowercase, bit3 use_special_tokens |
-| 24 | 4 | vocab_size (count) |
-| 28 | 4 | merge_count |
-| 32 | 4 | special_count = 5 |
-| 36 | 4 | reserved0 = 0 |
-| 40 | 4 | vocab_offset = 128 |
-| 44 | 4 | vocab_bytes |
-| 48 | 4 | merges_offset |
-| 52 | 4 | merges_bytes = merge_count * 16 |
-| 56 | 4 | specials_offset |
-| 60 | 4 | specials_bytes |
-| 64 | 4 | config.vocab_size |
-| 68 | 4 | config.min_frequency |
-| 72 | 4 | config.max_token_length |
-| 76 | 4 | config.unigram_em_iters |
-| 80 | 8 | config.unigram_prune_threshold (IEEE f64 bits) |
-| 88 | 4 | config.unigram_seed_min_freq |
-| 92 | 4 | reserved1 = 0 |
-| 96 | 8 | config.seed |
-| 104 | 8 | reserved2 = 0 |
-| 112 | 8 | reserved3 = 0 |
-| 120 | 4 | header_crc32c (CRC32C over bytes 0..127 with bytes 120..123 zeroed) |
-| 124 | 4 | payload_crc32c (CRC32C over bytes 128..end) |
+`validate_theme(theme, min_contrast=4.5, large_contrast=3.0,
+check_quantized=True, unknown_tokens="warning")` returns a `ValidationReport`:
 
-Payload sections are contiguous in order: vocab at 128, merges after,
-specials last; offsets/sizes must equal exact computed values and `size == end`.
+- Errors: missing required tokens, invalid metadata/colours, missing
+  name/mode, identical foreground/background pairs, critical contrast failures
+  (`text.primary` on canvas/surfaces, `text.muted` on panels, `text.on-accent`
+  and `accent.contrast` on accent, `code.text` on code background,
+  `focus.ring` on panel), and 16/256 fallback collapse of critical pairs.
+- Warnings: unknown tokens, non-critical contrast (`text.subtle`, links,
+  status signals, accent on canvas, muted on canvas), and contrast loss after
+  256-/16-colour quantisation.
+- `contrast_ratio()` / `wcag_level()` helpers expose raw WCAG math; contrast
+  calculation flattens alpha tokens over the base background before ratio
+  computation.
+- `validate_theme_data(raw_mapping)` validates unresolved raw JSON/TOML-ish
+  data (syntax, completeness, duplicate alias mappings, contrast when all
+  required tokens are present) without needing a registry.
+- `assert_valid_theme()` raises `ThemeValidationError` on errors.
 
-- Vocab records (id implicit dense order): `u32 token_len`, `bytes token`,
-  `u8 token_type`, `f64 score`.
-- Merge records (16 bytes): `u32 left`, `u32 right`, `u32 result`, `u32 rank`.
-- Special records (5 fixed in order unk,bos,eos,pad,mask): `i32 id` (two's
-  complement LE), `u32 string_len`, `bytes string`.
+## Colour modes and fallback generation
 
-CRC32C uses Castagnoli reflected poly `0x82F63B78`, init/final XOR
-`0xFFFFFFFF` (matches qbin-v2 spec section 5.1; test vector `"123456789"` =
-`0xE3069283`). CRC32 IEEE is also exposed (`0xEDB88320`; test vector
-`0xCBF43926`). Decoder rejects bad magic/version/header size/reserved nonzero/
-unknown flags/offsets/size mismatch/CRC mismatch/truncation/overflow, duplicate
-or empty token strings, non-finite scores, invalid types/merges/specials, and
-finally runs `VocabTable::validate`. `ByteSpan` overloads avoid pointer+size
-ambiguity.
+`ColorMode` = `truecolor`, `256` (`ansi256`), `16` (`ansi16`); `ColorMode.parse`
+accepts common spellings (`24bit`, `rgb`, `8bit`, `4bit`, `basic`, `tty`, …).
 
-## Integration notes
+- Truecolor: CSS carries `rgba()`/hex; terminal/Rich flatten alpha over the
+  base background to `#rrggbb`.
+- 256-colour: nearest entry of the XTerm 256 palette (16 ANSI + 6×6×6 cube +
+  24 greys), weighted redmean distance.
+- 16-colour: nearest ANSI 16 palette entry.
+- `Theme.quantized_tokens(mode, flatten=True)` applies the conversion per
+  token (translucent tokens composited over `bg.canvas`).
+- `format_terminal_color()` emits SGR sequences: `38;2;r;g;b`, `38;5;N`, or
+  30–37 / 90–97 for basic/bright ANSI-16.
 
-- **A08 (compiler frontend):** consume dataset text and build a
-  `TokenizerConfig` (type, vocab_size, min_frequency, special tokens), call
-  `Tokenizer::train(corpus, config)` or `train_bpe`/`train_unigram`; use
-  `encode` for training/IR sample tokenization, `encode_ids` for id streams,
-  `decode` for roundtrip. Add `-Isrc` (or include via relative path) to access
-  `tokenizer/tokenizer.hpp`; public forwarding header in `include/qbin/` is
-  intentionally not created by A07 per path ownership.
-- **A10 (compiler backend):** obtain `std::vector<uint8_t> blob =
-  tokenizer.serialize()` and embed it in the `.qbin` tokenizer section group
-  (kind 3, IDs 16–19). Since `qbin-v2.md` currently names those sections but
-  does not define their record layouts, storing this self-contained blob as the
-  payload of section 16 (TokenizerConfig) / an extension while keeping sections
-  16–19 consistent with the final spec is recommended; alternatively split
-  fields into future spec-defined 16/17/18/19 records. Blob is deterministic; no
-  host pointers/endianness. Set qbin `feature_bits` bit 2 (Tokenizer) and the
-  section CRC32C/CRC32 via A02/A03 over the blob bytes. The blob already has its
-  own header CRC, payload CRC, magic, version, bounds and vocab validation.
-- **A15 (training):** use `encode_batch` for deterministic token id streams and
-  `EncodingResult.original_length` for lengths/padding masks; use
-  `decode(ids, true)` to verify text roundtrip (by default bos/eos/control are
-  skipped). For drift-free reloads, call `save`/`load` or
-  `serialize`/`from_bytes`; training loop should treat special ids from
-  `special_tokens()` (unk/bos/eos/pad/mask) as model boundary ids. Unigram
-  supports byte fallback for arbitrary bytes; BPE supports all 256 bytes by
-  construction. `min_frequency`/`vocab_size` should account for base specials +
-  256 byte tokens (effective vocab may exceed a very small `vocab_size`).
-- **A02/A14:** `tokenizer_io` intentionally does not include A02 headers and
-  uses local LE helpers + CRC32C/CRC32 with test-vector parity to qbin-v2 spec
-  section 5. When A01 defines exact `TokenizerConfig`/`TokenizerVocabRec`/
-  `TokenizerMergeRec`/`TokenizerScoreRec` layouts for sections 16–19, A10 can
-  map these in-memory structures (`TokenizerConfig`, `VocabTable::entries()`,
-  `merges()`) directly instead of the blob.
+## Generated styles
 
-## Verification status
+- `css_variables(theme, mode=..., prefix="qw", flatten=False,
+  include_meta=False)` → `{"--qw-bg-canvas": "#080c12", ...}`. Alpha is kept as
+  `rgba(...)` in truecolor CSS unless `flatten=True`.
+- `render_css_variables` → `:root[data-theme="name"] { ... }` block (also
+  `color-scheme`, `--qw-theme-name`, `--qw-theme-mode`, `--qw-color-mode`).
+- `render_theme_stylesheet(themes)` → multiple theme blocks plus default
+  `:root` block for the first theme.
+- `textual_css_variables` / `textual_variables` → mapping of Textual built-in
+  variables (`$primary`, `$surface`, `$background`, `$foreground`, `$panel`,
+  `$boost`, `$success`, `$warning`, `$error`, `$border`, `$focus`,
+  `$scrollbar*`, `$footer-*`, `$input-*`, `$table-*`, `$toast-*`, …) plus
+  `$qw-*` variables for all semantic tokens.
+- `render_textual_css` → variable declaration block plus base `Screen` rule
+  (`background: $background; color: $foreground;`), optional extra rules.
+- `rich_styles` → dict of ~47 named Rich style strings (`qw.title`,
+  `qw.header`, `qw.code.keyword`, `qw.node.*`, `qw.diff.*`, …) using `#hex`
+  in truecolor or `color(N)` in fallback modes; `rich_theme` /
+  `rich_style_objects` / `apply_rich_theme` construct/apply real Rich objects
+  lazily.
+- `Theme` also exposes convenience methods `.css_variables()`, `.render_css()`,
+  `.textual_css()`, `.rich_styles()`, `.validate()`.
 
-Per swarm rules no compile, build, run, test, check, lint, or git command was
-executed. Verification was limited to source inspection and consistency
-review while writing.
+## Active theme manager
+
+- `ThemeManager(registry=None, theme=None, mode=None, env=None,
+  auto_discover=True, theme_dirs=None)`:
+  - `active_theme` / `theme`, `active_name`, `set_theme()` / `use()`,
+    `get_theme()`, `available(mode=...)`, `themes()`
+  - `cycle(delta)`, `next_theme()`, `previous_theme()`, `toggle_light_dark()`
+  - `mode` / `set_mode()`; `mode=None` or `"auto"` re-detects from env on each
+    access
+  - `color(token, mode=None, flatten=True)` quantises the active token;
+    `get_token_color()` returns raw alpha-preserving value; `tokens()` returns
+    the full quantised map
+  - `css_variables()`, `render_css()`, `textual_variables()`, `textual_css()`,
+    `rich_styles()`, `rich_theme()`, `apply_rich_theme(console)`
+  - `register(theme)`, `load_file(path, activate=False)`,
+    `load_string(..., activate=False)`, `reload()`
+  - `subscribe(callback)` / `add_listener`, `unsubscribe` /
+    `remove_listener`; callbacks receive the manager after theme/mode changes
+  - `snapshot()` → `{theme, label, mode, color_mode}`
+- `detect_color_mode(env=None)` precedence: `QWAN_COLOR_MODE` /
+  `QWAN_COLOR_DEPTH` explicit value → `NO_COLOR` (16-colour safe) →
+  `COLORTERM` (`truecolor`/`24bit`) → `TERM` (`*256color` → 256;
+  `xterm`/`screen`/`tmux`/`rxvt`/`vt100`/`linux`/`ansi` → 16;
+  `dumb`/unknown → 16). Default when unset is 16-colour safe.
+- Module-level singleton helpers: `get_theme_manager(refresh=False)`,
+  `reset_theme_manager()`, `get_active_theme()`, `set_active_theme(name)`,
+  `get_theme(name=None)`, `get_color(token)`, `list_themes(mode=None)`,
+  `active_css_variables()`, `subscribe_theme(callback)`.
+
+## Usage sketch
+
+```python
+from design.themes import (
+    ThemeManager, get_theme_manager, get_color,
+    rich_styles, render_textual_css,
+)
+
+mgr = ThemeManager(mode="truecolor")
+mgr.set_theme("high-contrast")            # built-in or alias
+mgr.set_theme("nord")
+mgr.toggle_light_dark()                   # default-light
+mgr.cycle(1)
+token_color = mgr.color("accent.default") # Color quantised for mgr.mode
+
+# Custom theme (JSON or TOML-ish) from a user directory or explicit path:
+theme = mgr.load_file("~/.config/qwan/themes/midnight-teal.toml",
+                      activate=True)
+assert "midnight-teal" in mgr.available()
+
+# Styles for consumers:
+css_props = mgr.css_variables()           # dict of --qw-* properties
+tcss = render_textual_css(mgr.active_theme, mode=mgr.mode)
+styles = rich_styles(mgr.active_theme, mode=mgr.mode)
+```
+
+Custom theme example (TOML-ish):
+
+```toml
+name = "midnight-teal"
+mode = "dark"
+extends = "default-dark"
+aliases = ["teal"]
+
+[tokens]
+"accent.default" = "#5eead4"
+"accent.hover" = "#7ff0e0"
+"accent.pressed" = "#3fd4bd"
+"accent.contrast" = "#042f2e"
+"text.on-accent" = "#042f2e"
+```
+
+## Open items / notes for integrator
+
+1. **A02 token names:** not present at implementation time. The canonical
+   vocabulary and alias table cover the Studio design-system names and
+   common token conventions; if A02 lands with new names, add entries in
+   `TOKEN_ALIASES` (or pass its mapping through `map_semantic_tokens` /
+   `theme_from_mapping`) rather than rewriting built-ins.
+2. **Textual variable injection:** `render_textual_css` emits TCSS variable
+   declarations (`$name: value;`) plus base rules, matching Textual's design
+   token substitution. If the pinned Textual version expects variables via
+   `App.CSS`/`Theme` instead of `.tcss` declarations, the mapping
+   (`TEXTUAL_TOKEN_MAP` / `textual_css_variables`) is reusable directly.
+3. **No Rich/Textual import cost:** `rich_theme`, `rich_style_objects` and
+   `apply_rich_theme` import Rich lazily and raise `ImportError` if Rich is
+   unavailable; string/CSS generators work with stdlib only.
+4. **Alpha in terminals:** terminal/CSS/Rich generators flatten translucent
+   overlays over `bg.canvas` by default (`flatten=True` for Textual/Rich,
+   `flatten=False` optional for CSS to preserve `rgba()`); this is intentional
+   because terminals and Rich do not alpha-composite against arbitrary
+   widgets. Consumers wanting browser-native transparency should use
+   `css_variables(..., flatten=False)`.
+5. **Validation thresholds:** defaults are WCAG AA (`4.5:1` normal, `3:1`
+   large/non-text); pass `min_contrast=7.0` for AAA when desired. Border
+   alphas in Studio's palette are deliberately decorative and are not
+   enforced at 3:1.
+6. **Distribution:** discovery reads standard XDG/home/project paths and
+   environment overrides; no files are written outside the package by this
+   module (no auto-creation of user directories).
