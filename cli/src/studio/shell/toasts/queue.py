@@ -717,6 +717,29 @@ class ToastQueue:
             kept.append(toast)
         self._history = kept[-limit:]
 
+    def remove_record(self, toast_id: int, *, silent: bool = False) -> bool:
+        """Remove a record from history and the visible stack.
+
+        Used by the notification center's dismiss key; persistent errors are
+        marked dismissed and resolved so they are not restored on restart.
+        """
+
+        found: Optional[Toast] = None
+        for toast in self._history:
+            if toast.id == toast_id:
+                found = toast
+                break
+        if found is None:
+            return False
+        self._mark_dismissed(found)
+        found.resolved = found.is_persistent or found.resolved
+        self._visible = [item for item in self._visible if item.id != toast_id]
+        self._history = [item for item in self._history if item.id != toast_id]
+        self._save_state()
+        if self.sound is not None and not silent:
+            self.sound.dismiss(found)
+        return True
+
     # -- plain fallback ----------------------------------------------------
 
     def plain_lines(self, *, include_history: bool = False) -> list[str]:
