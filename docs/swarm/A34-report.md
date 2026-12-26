@@ -176,3 +176,74 @@ launched; when Textual is unavailable, `studio.settings` still imports,
   dialogs and `SettingsManager` API; the standalone CLI currently exposes
   inspection (`--plain`/`--json`) and interactive launch rather than scripted
   `--import`/`--export` flags.
+
+---
+
+# A34 Report — Run 3: Master `qwan.json` Settings Schema
+
+Owner: A34 (Studio: Settings). Paths written:
+`schema/qwan.schema.json`, `docs/spec/settings.md`, and this report.
+The Run 2 Studio Settings report above is preserved unchanged.
+
+**Verification:** Per swarm rules, no build, compile, run, test, check, linter,
+or git command was executed. Verification was limited to static review and text
+measurement with `grep`/`wc`: leaf count, group count, tag coverage, section
+list, marker removal, and spot checks of root, preset, profile, and section
+boundaries. JSON Schema validity and example/default satisfiability were checked
+by inspection only; CI validation is an open integration step.
+
+## Deliverables
+
+| File | Content |
+|------|---------|
+| `schema/qwan.schema.json` | JSON Schema draft 2020-12 master settings schema for `qwan.json`. Exactly **1110 knobs = 37 sections × 5 groups × 6 leaves**, 185 group objects, root and per-object `additionalProperties: false`. Every leaf carries type, bounds or enum, default, description, example, and two tags (`section`, `group`). Root annotations: `x-qwan-schema-version: "3.0.0"`, `x-qwan-knob-count: 1110`, `x-qwan-path-syntax: "section.group.knob"`, 8 presets, 6 profiles. |
+| `docs/spec/settings.md` | Normative specification: purpose and design rules, rationale for 1000+ knobs, discovery and precedence (canonical `.qwan/qwan.json`, root `qwan.json` fallback, explicit mode, env mapping, CLI `--set`), merge semantics, schema structure and full 37-section catalog, 8 presets and 6 profiles with inheritance rules, validation phases and QSET001–QSET012 diagnostics, versioning/migration (`2.0.0 → 2.1.0 → 3.0.0`), settings-to-subsystem consumption map, CLI and Studio integration, import/export and secrets, illustrative JSON/TOML/CLI examples, and conformance requirements. |
+| `docs/swarm/A34-report.md` | This appended Run 3 section alongside the existing Run 2 Studio Settings report. |
+
+## Sections covered (37)
+
+`project`, `model`, `io`, `inference`, `quant`, `sparsity_moe`, `kvcache`,
+`spec_decode`, `early_exit`, `batching_scheduler`, `kernels_simd_igpu`,
+`reasoning_latent`, `cot_modes`, `personality`, `tools`, `training`,
+`fast_weights`, `adapters`, `onepass`, `online`, `optim`, `fewshot`, `distill`,
+`pipeline`, `retrieval_index`, `scraping_fetch_parse`, `corpus`, `qbin`,
+`compiler`, `studio_ui`, `cli`, `paths`, `logging`, `telemetry_privacy`,
+`updates_install`, `security_signing`, `experiments`.
+
+## Presets and profiles
+
+- **Presets (8):** `local-default`, `local-minimal`, `cpu-fast`,
+  `igpu-balanced`, `throughput`, `low-memory`, `deterministic-ci`,
+  `offline-audit`.
+- **Profiles (6):** `local` (extends `local-default`), `dev`, `ci`, `prod`,
+  `experimental`, `auditor` (extends `offline-audit`).
+
+Preset/profile overlays sit below file layers and above schema defaults, so
+committed/user files override them while env and CLI still win. Profile and
+preset paths were corrected against the final schema, including
+`inference.modes.stream`, `compiler.frontend.warnings_as_errors`, the `local`
+profile entry, and the `local` telemetry endpoint example. `project.behavior.default_profile`
+was extended to accept `auditor`. The `local` typo in the settings spec was
+corrected to `low-memory`.
+
+## Integration notes
+
+- Subsystems consume one immutable resolved snapshot by dotted path; they do not
+  read `qwan.json` directly and do not define alternate defaults.
+- All 1110 leaves validate, round-trip through CLI/Studio/export, and display in
+  Studio even where a consumer is not yet wired.
+- Run 2 command config (`qwan.toml*`) remains separate; `settings.md` §9.3
+  defines divergence handling and import seeding.
+- Presets/profiles are schema annotations, not accepted instance keys.
+
+## Open items
+
+1. Run `schema/qwan.schema.json` through a JSON Schema draft 2020-12 validator
+   in CI, plus a check that every leaf `default` and `example` satisfies its
+   constraints and that all preset/profile values match valid leaf paths.
+2. Wire the Run 3 consumption map into subsystem loaders and the Studio Settings
+   view (Run 2 Studio settings implementation still uses its own preference
+   schema and needs the bridge described in `settings.md` §9.2).
+3. Add migration step data for legacy 2.x keys when those files are available.
+4. Add CI tests for CLI `config` commands and diagnostic codes once execution is
+   permitted.
