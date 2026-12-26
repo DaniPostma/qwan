@@ -1,102 +1,117 @@
-# A23 Report — Command: Install (`cli/src/commands/install/`)
+# A23 — QBIN Tensor Store v3 (Run 3)
 
-Owner: A23 (Run 2, Wave 4). All work is confined to
-`cli/src/commands/install/` and this report. Per swarm rules, no compile,
-build, run, test, check, lint, or git command was executed during this pass;
-verification was by inspection only.
+## Scope
 
-## Shipped files
+Implemented the Run 3 qbin v3 tensor-store deliverables under
+`src/qbin/tensors/`:
 
-| File | Responsibility |
-|---|---|
-| `__init__.py` | Public API surface for the installer package (models, registry, paths, resolver, artifacts, planning, execution, verification, progress, CLI entry points). |
-| `models.py` | Dataclasses for `Component`, `ArtifactSpec`, `Dependency`, `InstallPlan`, `ComponentPlan`, `ArtifactAction`, `InstallManifest`, `InstalledComponent`, `FileRecord`, `ExecutionResult`, `VerificationReport`, `Resolution`, error hierarchy with stable codes/exit codes, and JSON normalisation. |
-| `registry.py` | Ordered `ComponentRegistry` and the seven built-in components: `runtime`, `cli`, `studio`, `completions`, `docs`, `sample-models`, `native-tools`. Declares versions, dependencies, conflicts, platform filters, artifact kinds/candidates/destinations, optional artifacts, and generated launcher/completion/sample README content. |
-| `paths.py` | Platform detection (`PlatformInfo`) and deterministic `PlatformPaths` derived from platform + `QWAN_*`/XDG environment + `--prefix`/`--state-dir`; template token map and `default_source_root()`. |
-| `resolver.py` | SemVer parser/comparator and constraint parser (`>=`, `>`, `<=`, `<`, `==`, `!=`, `~=`, `^`, wildcards, `*`); deterministic dependency-first topological resolution with cycle, conflict, platform, unknown-component and version-mismatch diagnostics, optional dependency handling and `--no-deps`. |
-| `artifacts.py` | Artifact abstraction (`ArtifactSource`, `LocalArtifactSource`, `MappingArtifactSource`), generated payload handling, local file/tree/archive resolution with `.sha256` sidecar support, optional URL-base fallback via stdlib `urllib`, checksum verifier protocol + `Sha256Verifier` + `ChecksumHookManager` hooks, safe tree copy and zip/tar extraction rejecting traversal/symlinks/special files. |
-| `state.py` | `InstallManifest` JSON persistence with atomic write/fsync/rename, manifest cloning/snapshot helpers, and best-effort `InstallLock` process lock. |
-| `planner.py` | Side-effect-free `build_install_plan` and `build_uninstall_plan`: resolution, installed-state action selection (`install`/`upgrade`/`replace`/`skip`/`remove`), artifact resolution, path safety/collision checks, optional artifact handling, modified-file guards, dependent protection/cascade ordering, size estimates and plan issues/warnings. |
-| `executor.py` | Transactional `execute_plan` for install and uninstall: lock, staging, checksum verification before commit, backup journal, atomic file replacement, manifest save per component, safety checks for prefix/symlink paths, directory pruning, full rollback of files + manifest on failure, backup retention via `--keep-backups`. |
-| `verify.py` | Checksum-based `verify_installation` / `verify_from_store` against manifest records; reports per-component status, missing/modified/symlink/unreadable files, and prefix mismatch. |
-| `progress.py` | `ProgressEvent`/`ProgressReporter`, `NullProgress`, `PlainProgress`, Rich `RichProgress`, Textual `TextualProgressApp` + `TextualProgressReporter`, `choose_reporter`, `run_with_textual_progress`; lazy optional imports with plain/Rich fallbacks. |
-| `cli.py` | `qwan install` argparse parser (`build_parser`, `add_install_parser`, `register`), command dispatch, dry-run default / `--apply`, `--verify`, `--uninstall`, `--list`, `--installed`, component selection, JSON output, human text output, exit codes, post-install hints. |
+- Common v3 primitives, constants, section IDs/kinds, string pool view,
+  CRC32C, endian helpers, dtype conversion, and feature masks.
+- Tensor descriptors, layout formulas, region validation, packed integer
+  codecs, scale/zero-point codecs, quantization/dequantization schemes 0–8,
+  tensor bundles, and zero-copy `TensorViewV3` access.
+- Sparse tensor storage (§12), MoE configuration/layer/expert/tensor-map
+  tables (§13), sparse bundles/COO packing, and validation links.
+- Streaming plans, bandwidth-aware hints and accounting, tensor layouts,
+  bounded streaming reader, and synthesis options (§19/§20).
+- Full v3 container mapping and validation (`StoreV3`), including header,
+  footer, directory, section CRCs, padding, section graph DAG/refs, string
+  pool, tensor/sparse/MoE/streaming/layout validation, cross-feature checks,
+  and payload quantization checks.
+- Integration adapters/builders for deterministic string pools, section
+  blobs, container assembly/file writing, A24 resolver/dequant hooks, and
+  A25 streaming chunk export.
 
-## Component registry
+No v2 tensor files were modified.
 
-| Component | Default | Dependencies | Artifacts |
-|---|---|---|---|
-| `runtime` | no | — | `build/libqwan.a` → `lib/libqwan.a`; `include/qbin` → `include/qbin` |
-| `native-tools` | no | `runtime >= 2.0.0` | `qwan-compile` → `bin/qwan-compile{exe}`; `qwan-run` → `bin/qwan-run{exe}` |
-| `cli` | yes | `runtime >= 2.0.0`; optional `native-tools >= 2.0.0` | `cli/src` → `lib/qwan/cli/src`; generated POSIX `bin/qwan` / Windows `bin/qwan.cmd` launchers |
-| `studio` | no | `cli >= 2.0.0` | `studio` → `share/qwan/studio` |
-| `completions` | yes | `cli >= 2.0.0` | generated bash, zsh, fish and PowerShell completion files |
-| `docs` | yes | — | `docs` → `share/qwan/docs` (excludes `swarm`); optional `README.md` |
-| `sample-models` | no | `runtime >= 2.0.0` | optional local sample-bank tree + generated `README.md` (no model downloads or hosted services) |
+## Files
 
-Default selection is `cli`, `completions`, `docs`, plus resolved `runtime`.
-Dependency versions use `>=2.0.0`; pass `--all` to select every
-platform-compatible component and `--include-optional` to pull optional deps.
+- `src/qbin/tensors/qbin_v3.hpp` / `.cpp`
+- `src/qbin/tensors/tensor_v3.hpp` / `.cpp`
+- `src/qbin/tensors/tensor_pack_v3.cpp`
+- `src/qbin/tensors/tensor_quant_v3.cpp`
+- `src/qbin/tensors/sparse_moe_v3.hpp` / `.cpp`
+- `src/qbin/tensors/stream_v3.hpp` / `.cpp`
+- `src/qbin/tensors/store_v3.hpp` / `.cpp`
+- `src/qbin/tensors/adapters_v3.hpp` / `.cpp`
 
-## Contracts exposed
+## API and format summary
 
-```python
-from commands.install import (
-    build_registry, ComponentRegistry,
-    PlatformPaths, detect_platform,
-    resolve, parse_constraint, parse_version,
-    LocalArtifactSource, MappingArtifactSource,
-    ChecksumHookManager, ChecksumPolicy,
-    build_install_plan, build_uninstall_plan,
-    execute_plan, verify_installation,
-    ManifestStore, InstallManifest,
-    choose_reporter, RichProgress, TextualProgressApp,
-    run, main, build_parser, add_install_parser,
-)
-```
+### Containers and validation
 
-CLI usage (entry point remains owned by integrator/A44):
+`StoreV3::open(path, options)` maps the file read-only and validates:
 
-```sh
-qwan install                         # dry-run default plan
-qwan install cli --apply             # install cli + runtime
-qwan install --all --json            # machine-readable full plan
-qwan install --verify [COMPONENT...] # checksum verification
-qwan install --uninstall studio --apply
-qwan install --all --uninstall --cascade --apply
-qwan install --list                  # registry listing
-qwan install --installed             # manifest listing
-```
+- v3 header/footer magic, sizes, version, flags, feature bits, reserved
+  fields, CRC32C values, file size, and footer alignment.
+- Directory size/order/alignment/non-overlap, known section IDs/kinds,
+  payload versions, reserved flags, compressed-section rejection, and zero
+  padding gaps.
+- All section CRC32C and CRC32 values during open (non-lazy validation).
+- Section 5 graph decode, contiguous node edge slices, sorted unique edges
+  and refs, dependency DAG acyclicity, edge/ref target constraints, and
+  fixed-count ref bounds.
+- Required Sections 2 and 5, header flag agreement for streaming/fused
+  plans, and signature-section presence when `SIGNED` is set.
+- Tensor directory regions, sparse descriptors/blobs, MoE tensor links,
+  bandwidth-hint references, streaming-plan MoE references, layout chunks
+  against storage sections, and quantized payload values when enabled.
+- Sparse-view descriptors and v2/v3 mixed-payload pair rules.
 
-Exit codes: `0` success/dry-run OK, `1` verification/operation failure,
-`2` usage/plan/resolution error, `3` checksum error, `4` rollback failure.
-`--apply` performs transactions; without it no filesystem/state mutations occur.
-Artifact source defaults to the repository root via `default_source_root()`;
-`--source`, `QWAN_SOURCE_ROOT`, `--url-base`/`QWAN_URL_BASE` and repeatable
-`--checksum-sha256 COMPONENT:ARTIFACT=HEX` overrides are supported. Checksum
-policy defaults to `verify-if-present`; `require` and `off` are also accepted.
+### Zero-copy access
 
-Integration note: command modules under `cli/src/` are imported from the
-`cli/src` root. `cli/src/commands/install/__init__.py` exists, while the parent
-`commands` namespace relies on Python 3 implicit namespace packages because
-A23 may only write inside its claimed directory.
+`TensorViewV3` exposes mapped spans for data, scales, and zero points without
+copying tensor contents. `SparseBlobViewV3` exposes sparse index/value spans
+directly from the mapping. `StoreV3` also provides tensor lookup by ID/name,
+string access, sparse views, streaming reader binding, effective plan lookup,
+and bandwidth summaries.
 
-## Open items / notes for integrator
+### Builders
 
-1. Root `qwan` CLI dispatch (A44-reserved `qwan_cli/main.py` or equivalent)
-   must wire the `install` subcommand to `commands.install.add_install_parser`
-   or call `commands.install.main(argv)`.
-2. Built artifacts (`build/libqwan.a`, `build/qwan-compile`, `build/qwan-run`)
-   are not present in a clean checkout until the C++ build is run; dry-run
-   plans will correctly report `artifact-missing` until those outputs exist.
-   `--source` may point at an equivalent staging directory.
-3. `docs/spec/cli-stack.md` was not present at implementation time; the
-   module follows the provisional ledger conventions (Python 3.10+ compatible
-   typing, stdlib-only core with optional Textual/Rich imports, no external
-   AI/model dependencies). If the published stack spec changes module import
-   paths or adds pinning requirements, A44 should reconcile package metadata.
-4. Optional `sample-models` only installs local qbin v2 files if an examples
-   source tree exists; it never fetches model data.
-5. No end-to-end apply/rollback test was run in this pass (swarm rule).
-   Human/CI validation should exercise dry-run, apply, verify, uninstall and
-   forced failure rollback with a synthetic build output directory.
+`adapters_v3` provides:
+
+- Deterministic string-pool construction (empty string ID 0, deduplication,
+  unsigned-byte sorting).
+- `build_container_v3` / `write_container_file_v3` with aligned section
+  placement, zero padding, header/footer CRCs, directory CRCs, and feature
+  flags; missing empty Strings and minimal SectionGraph are added by default.
+- Section builders for tensors, sparse data, MoE tables, streaming plans,
+  bandwidth hints, and tensor layouts.
+- `extract_section_blobs_v3` for repack/import workflows.
+
+## Streaming and bandwidth accounting
+
+Streaming plans are encoded against the tensor directory and decoded with
+bounds/count checks. The bounded `StreamingWeightReader` serves chunk windows
+according to the plan and memory limit. Bandwidth hints are decoded and
+cross-checked against tensor bandwidth-class references. Effective plans can
+be explicit sections or synthesized from tensor metadata, and
+`summarize_bandwidth` computes accounting from the selected plan.
+
+## Integration notes
+
+- **A24:** Use `make_store_tensor_resolver_v3(store)` for tensor ID/name and
+  view callbacks, and `default_dequant_kernel_v3()` or a custom
+  `DequantKernelV3` with `invoke_dequant_kernel_v3`.
+- **A25:** Use `StoreV3::bind_streaming_reader` or
+  `export_streaming_chunks_v3(store, options, use_explicit_plan, sink,
+  stats)` to stream chunks to a sink without materializing whole tensors.
+- **A27/A28:** Use `build_container_v3` or section builders to produce v3
+  containers, then write atomically with `write_container_file_v3`.
+- CMake already globs `src/qbin/*.cpp` recursively, so the new translation
+  units are picked up without CMake edits.
+
+## Verification status and limitations
+
+- Per Run 3 instructions, no build, run, test, lint, or git operations were
+  performed. The new translation units have therefore not been compiled in
+  this environment.
+- Deep parsing/validation is implemented for tensor, sparse, MoE,
+  streaming/bandwidth/layout, graph, and string sections. Other non-tensor
+  sections (for example tokenizer/index/cache/adapters/fast-weight sections)
+  are handled at the container/directory/CRC level rather than semantically
+  parsed by this store.
+- Signature cryptography is not verified; only the presence relationship
+  between the `SIGNED` header flag and Section 7 is enforced.
+- Streaming layout validation checks layout/chunk consistency; detailed
+  layer/expert hint semantics beyond current MoE reference checks remain
+  dependent on producer-side correctness.
