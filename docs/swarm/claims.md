@@ -54,51 +54,51 @@ agent for the duration of Run 2.
 
 | Agent | Role | Owned paths | Wave | Status |
 |-------|------|-------------|------|--------|
-| A01 | CLI Spec (Foundation) | `docs/spec/cli-*.md` | 0 | claimed — stack gate |
-| A02 | Design Tokens | `cli/src/design/tokens/` | 1 | claimed |
-| A03 | Design Widgets | `cli/src/design/widgets/` | 1 | claimed |
-| A04 | Design Layout | `cli/src/design/layout/` | 1 | claimed |
-| A05 | Design Motion | `cli/src/design/motion/` | 1 | claimed |
-| A06 | Design Input | `cli/src/design/input/` | 1 | claimed |
-| A07 | Design Themes | `cli/src/design/themes/` | 1 | claimed |
-| A08 | Design Glyphs | `cli/src/design/glyphs/` | 1 | claimed |
-| A09 | Shell Palette | `cli/src/shell/palette/` | 2 | claimed |
-| A10 | Shell Toasts | `cli/src/shell/toasts/` | 2 | claimed |
-| A11 | Shell Splash | `cli/src/shell/splash/` | 2 | claimed |
-| A12 | Shell Help | `cli/src/shell/help/` | 2 | claimed |
-| A13 | Shell Errors | `cli/src/shell/errors/` | 2 | claimed |
-| A14 | Shell Complete | `cli/src/shell/complete/` | 2 | claimed |
-| A15 | Command: Init | `cli/src/commands/init/` | 3 | claimed |
-| A16 | Command: Compile | `cli/src/commands/compile/` | 3 | claimed |
-| A17 | Command: Train (non-TUI) | `cli/src/commands/train/` (excluding `tui/`) | 3 | claimed |
-| A18 | Command: Train TUI | `cli/src/commands/train/tui/` | 3 | claimed |
-| A19 | Command: Chat | `cli/src/commands/chat/` | 3 | claimed |
-| A20 | Command: Inspect Tensors | `cli/src/commands/inspect/tensors/` | 3 | claimed |
-| A21 | Command: Inspect Model | `cli/src/commands/inspect/model/` | 3 | claimed |
-| A22 | Command: Doctor | `cli/src/commands/doctor/` | 3 | claimed |
-| A23 | Command: Install | `cli/src/commands/install/` | 4 | claimed |
-| A24 | Command: Update | `cli/src/commands/update/` | 4 | claimed |
-| A25 | Command: Serve | `cli/src/commands/serve/` | 4 | claimed |
-| A26 | Command: Bench | `cli/src/commands/bench/` | 4 | claimed |
-| A27 | Command: Config | `cli/src/commands/config/` | 4 | claimed |
-| A28 | Command: Models | `cli/src/commands/models/` | 4 | claimed |
-| A29 | Command: Pack | `cli/src/commands/pack/` | 4 | claimed |
-| A30 | Command: Studio | `cli/src/commands/studio/` | 4 | claimed |
-| A31 | Studio: Graph | `cli/src/studio/graph/` | 5 | claimed |
-| A32 | Studio: Explorer | `cli/src/studio/explorer/` | 5 | claimed |
-| A33 | Studio: Train | `cli/src/studio/train/` | 5 | claimed |
-| A34 | Studio: Settings | `cli/src/studio/settings/` | 5 | claimed |
-| A35 | Install Scripts | `scripts/install/` | 5 | claimed |
-| A36 | Packaging | `packaging/` | 5 | claimed |
-| A37 | Platform Layer | `cli/src/platform/` | 1 | claimed |
-| A38 | Uninstall | `scripts/uninstall/`, `cli/src/commands/uninstall/` | 5 | claimed |
-| A39 | README | `README.md` | 5 | claimed |
-| A40 | Examples | `examples/` | 5 | claimed |
-| A41 | Docs Assets | `docs/assets/` | 5 | claimed |
-| A42 | Docs (product) | `docs/` (excluding `docs/spec/`, `docs/swarm/`) | 5 | claimed |
-| A43 | Site | `site/` | 5 | claimed |
-| A44 | Integration Captain | `docs/swarm/claims.md`, `docs/swarm/coordination.md`, `docs/swarm/A44-report.md`, `docs/swarm/labels.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `SUPPORT.md`, `ROADMAP.md`, `.github/`, `.editorconfig`; reserved shared: `pyproject.toml`, `cli/src/qwan_cli/__init__.py`, `cli/src/qwan_cli/main.py` | 0/6 | active |
-| A45 | QA Docs | `docs/swarm/qa.md` | 6 | claimed |
+| A01 | CLI Spec (Foundation) | `docs/spec/cli-*.md` | 0 | done — specs landed; stack gate cleared |
+| A02 | Design Tokens | `cli/src/design/tokens/` | 1 | done — landed |
+| A03 | Design Widgets | `cli/src/design/widgets/` | 1 | done — landed |
+| A04 | Design Layout | `cli/src/design/layout/` | 1 | done — landed |
+| A05 | Design Motion | `cli/src/design/motion/` | 1 | done — landed |
+| A06 | Design Input | `cli/src/design/input/` | 1 | done — landed |
+| A07 | Design Themes | `cli/src/design/themes/` | 1 | done — landed |
+| A08 | Design Glyphs | `cli/src/design/glyphs/` | 1 | done — landed |
+| A09 | Shell Palette | `cli/src/shell/palette/` | 2 | done — landed |
+| A10 | Shell Toasts | `cli/src/shell/toasts/` | 2 | done — landed |
+| A11 | Shell Splash | `cli/src/shell/splash/` | 2 | done — landed |
+| A12 | Shell Help | `cli/src/shell/help/` | 2 | done — landed; catalog missing six command pages (augmented by A44 at runtime) |
+| A13 | Shell Errors | `cli/src/shell/errors/` | 2 | done — landed |
+| A14 | Shell Complete | `cli/src/shell/complete/` | 2 | done — landed; direct-shell/`--install` adapter in A44 `main.py` |
+| A15 | Command: Init | `cli/src/commands/init/` | 3 | done — landed (also owns `commands/wizard/`) |
+| A16 | Command: Compile | `cli/src/commands/compile/` | 3 | done — landed |
+| A17 | Command: Train (non-TUI) | `cli/src/commands/train/` (excluding `tui/`) | 3 | done — landed |
+| A18 | Command: Train TUI | `cli/src/commands/train/tui/` | 3 | done — landed |
+| A19 | Command: Chat | `cli/src/commands/chat/` | 3 | done — landed (`run`/`chat` entry functions) |
+| A20 | Command: Inspect Tensors | `cli/src/commands/inspect/tensors/` | 3 | done — landed |
+| A21 | Command: Inspect Model | `cli/src/commands/inspect/model/` | 3 | done — landed |
+| A22 | Command: Doctor | `cli/src/commands/doctor/` | 3 | done — landed |
+| A23 | Command: Install | `cli/src/commands/install/` | 4 | done — landed |
+| A24 | Command: Update | `cli/src/commands/update/` | 4 | done — landed |
+| A25 | Command: Serve | `cli/src/commands/serve/` | 4 | done — landed |
+| A26 | Command: Bench | `cli/src/commands/bench/` | 4 | done — landed |
+| A27 | Command: Config | `cli/src/commands/config/` | 4 | done — landed |
+| A28 | Command: Models | `cli/src/commands/models/` | 4 | done — landed (`models` plus top-level `ls`/`info`/`rm` wiring) |
+| A29 | Command: Pack | `cli/src/commands/pack/` | 4 | done — landed |
+| A30 | Command: Studio | `cli/src/commands/studio/` | 4 | done — landed |
+| A31 | Studio: Graph | `cli/src/studio/graph/` | 5 | done — landed |
+| A32 | Studio: Explorer | `cli/src/studio/explorer/` | 5 | done — landed |
+| A33 | Studio: Train | `cli/src/studio/train/` | 5 | done — landed |
+| A34 | Studio: Settings | `cli/src/studio/settings/` | 5 | done — landed |
+| A35 | Install Scripts | `scripts/install/` | 5 | done — landed |
+| A36 | Packaging | `packaging/` | 5 | done — assets landed; CI/packaging reconciliation pending |
+| A37 | Platform Layer | `cli/src/platform/` | 1 | done — landed |
+| A38 | Uninstall | `scripts/uninstall/`, `cli/src/commands/uninstall/` | 5 | done — landed |
+| A39 | README | `README.md` | 5 | done — landed |
+| A40 | Examples | `examples/` | 5 | done — landed |
+| A41 | Docs Assets | `docs/assets/` | 5 | done — landed |
+| A42 | Docs (product) | `docs/` (excluding `docs/spec/`, `docs/swarm/`) | 5 | done — product docs landed |
+| A43 | Site | `site/` | 5 | not landed — no `site/` tree or A43 report in checkout |
+| A44 | Integration Captain | `docs/swarm/claims.md`, `docs/swarm/coordination.md`, `docs/swarm/A44-report.md`, `docs/swarm/labels.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `SUPPORT.md`, `ROADMAP.md`, `.github/`, `.editorconfig`; reserved shared: `cli/pyproject.toml`, `cli/README.md`, `cli/src/qwan_cli/__init__.py`, `cli/src/qwan_cli/version.py`, `cli/src/qwan_cli/__main__.py`, `cli/src/qwan_cli/main.py` | 0/6 | done — composition shim, packaging metadata, CLI README, and ledger reconciliation landed |
+| A45 | QA Docs | `docs/swarm/qa.md` | 6 | done — QA docs landed |
 
 ### Run 2 shared conventions
 
@@ -107,13 +107,25 @@ agent for the duration of Run 2.
   paths).
 - Spec authority: `docs/spec/cli-*.md`, with `docs/spec/cli-stack.md` (A01)
   published first and binding on all Run 2 implementation agents.
-- Python source root: `cli/src/`. Entry package: `qwan_cli`
-  (`cli/src/qwan_cli/__init__.py`, `cli/src/qwan_cli/main.py`, console entry
-  `qwan = qwan_cli.main:main` reserved to A44/integrator).
-- Feature packages under `cli/src/` (`design`, `shell`, `commands`, `studio`,
-  `platform`) follow the exact claimed paths above and are imported from the
-  `cli/src` root; any import-layout adjustment must follow
-  `docs/spec/cli-stack.md` and be recorded in `docs/swarm/coordination.md`.
+- Python source root: `cli/src/`. The landed composition shim is
+  `cli/src/qwan_cli/` (`__init__.py`, `version.py`, `__main__.py`, `main.py`),
+  owned by A44. Console scripts: `qwan = qwan_cli.main:main` and
+  `qwan-tui = qwan_cli.main:tui_main`.
+- **Layout deviation from `docs/spec/cli-layout.md`:** the spec sketched a
+  nested `qwan_cli/` subtree; the implementation agents actually landed
+  top-level feature packages under `cli/src/` — `design/`, `shell/`,
+  `commands/`, `studio/`, `platform/`, plus the additionally landed
+  `project/` package (`cli/src/project/`, outside the placeholder spec tree and
+  original claims). These packages are installed as implicit namespace
+  packages by `cli/pyproject.toml`; `qwan_cli` is only the composition shim
+  and entry-point package. The spec was not modified; this deviation is
+  recorded in `docs/swarm/coordination.md`.
+- Packaging metadata lives at `cli/pyproject.toml` (A44), with `cli/README.md`
+  (A44) documenting the actual layout. There is no root `pyproject.toml`.
+- Because `cli/src/platform/` shares the stdlib module name `platform`,
+  `qwan_cli` appends (not prepends) `cli/src` to `sys.path` and avoids
+  importing stdlib `platform`; editable-install path hooks remain a documented
+  shadowing risk (see `docs/swarm/coordination.md`).
 - TUI stack: Textual for interactive screens/widgets, Rich for console output
   and non-TUI fallbacks; no other third-party UI framework without an A01
   stack-spec update.
