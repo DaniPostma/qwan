@@ -172,7 +172,7 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
 
 | Agent | Role | Owned paths | Wave | Status |
 |-------|------|-------------|------|--------|
-| A01 | Installer Architect / Spec | `docs/spec/installer-*.md`, `docs/swarm/A01-report.md`, claims entry in `docs/swarm/claims.md` | 0 | in progress — `installer-spec.md` published first |
+| A01 | Installer Architect / Spec | `docs/spec/installer-*.md`, `docs/swarm/A01-report.md`, claims entry in `docs/swarm/claims.md` | 0 | done — `installer-spec.md`, `installer-platforms.md`, `installer-artifacts.md`, `installer-testing.md` landed; report at `docs/swarm/A01-report.md` |
 
 ### Run 4 shared conventions
 
