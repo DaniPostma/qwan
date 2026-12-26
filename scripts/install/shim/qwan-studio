@@ -1,0 +1,120 @@
+#!/bin/sh
+# Global qwan-studio launcher (POSIX sh).
+#
+# Installed into the QWAN bin directory (for example ~/.local/bin/qwan-studio)
+# or invoked directly from scripts/install/shim/qwan-studio in a checkout.
+# Locates a Python 3.10+ interpreter and the studio.entry package, then execs
+# the entry point with all arguments intact.
+#
+# Environment overrides:
+#   QWAN_STUDIO_PYTHON   explicit Python interpreter (3.10+)
+#   QWAN_PYTHON          secondary Python override
+#   QWAN_CLI_SRC         cli/src directory containing studio/ and qwan_cli/
+#   QWAN_STUDIO_SRC      alias for QWAN_CLI_SRC
+#   QWAN_DATA_DIR        installed payload directory (python/ or share/qwan/python)
+#   QWAN_DEBUG=1         print tracebacks for import/runtime errors
+#
+# Exit codes: 0 ok, 1 failed, 2 usage, 3 config, 4 not found, 5 conflict,
+# 6 permission, 7 backend/entry unavailable, 8 integrity, 9 cancelled,
+# 12 TUI unavailable, 14 platform (Python too old), 127 python not found,
+# 130 interrupted.  Arguments are passed through unchanged to studio.entry.
+
+set -u
+
+PROG="qwan-studio"
+
+# Resolve the directory containing this script, following symlinks.
+resolve_script_dir() {
+    _src="$0"
+    while [ -L "$_src" ]; do
+        _dir=$(CDPATH= cd -- "$(dirname -- "$_src")" 2>/dev/null && pwd) || break
+        _target=$(readlink "$_src" 2>/dev/null) || break
+        case "$_target" in
+            /*) _src="$_target" ;;
+            *) _src="$_dir/$_target" ;;
+        esac
+    done
+    CDPATH= cd -- "$(dirname -- "$_src")" 2>/dev/null && pwd
+}
+
+SCRIPT_DIR=$(resolve_script_dir || printf '%s' ".")
+if [ -z "$SCRIPT_DIR" ]; then
+    SCRIPT_DIR="."
+fi
+
+# Locate a Python 3.10+ interpreter.
+PY=""
+for candidate in "${QWAN_STUDIO_PYTHON:-}" "${QWAN_PYTHON:-}" python3 python; do
+    [ -n "$candidate" ] || continue
+    if command -v "$candidate" >/dev/null 2>&1; then
+        PY=$(command -v "$candidate")
+        break
+    fi
+done
+
+if [ -z "$PY" ]; then
+    printf '%s: error [E_PYTHON_NOT_FOUND]: no Python 3.10+ interpreter found\n' "$PROG" >&2
+    printf '  hint: install Python 3.10+ or set QWAN_STUDIO_PYTHON=/path/to/python3\n' >&2
+    exit 127
+fi
+
+if ! "$PY" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+    printf '%s: error [E_PLATFORM]: Python 3.10+ is required (found %s)\n' "$PROG" "$("$PY" -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null || printf 'unknown')" >&2
+    printf '  hint: point QWAN_STUDIO_PYTHON at a Python 3.10+ interpreter\n' >&2
+    exit 14
+fi
+
+# Locate cli/src (or an installed python payload directory containing studio/).
+SRC=""
+CANDIDATES="
+${QWAN_STUDIO_SRC:-}
+${QWAN_CLI_SRC:-}
+${QWAN_DATA_DIR:-}
+${SCRIPT_DIR}/../../../cli/src
+${SCRIPT_DIR}/../lib/qwan/python
+${SCRIPT_DIR}/../lib/python
+${SCRIPT_DIR}/../share/qwan/python
+${SCRIPT_DIR}/../python
+"
+
+OLD_IFS=$IFS
+IFS='
+'
+for base in $CANDIDATES; do
+    [ -n "$base" ] || continue
+    for probe in "$base" "$base/python" "$base/share/qwan/python"; do
+        [ -n "$probe" ] || continue
+        if [ -f "$probe/studio/entry/__init__.py" ]; then
+            SRC=$probe
+            break 2
+        fi
+    done
+done
+IFS=$OLD_IFS
+
+BOOT='
+import os
+import sys
+
+src = sys.argv[1]
+sys.argv = sys.argv[2:]
+if src and src not in sys.path:
+    sys.path.append(src)
+try:
+    from studio.entry.cli import main
+except Exception as exc:
+    if os.environ.get("QWAN_DEBUG"):
+        import traceback
+        traceback.print_exc()
+    sys.stderr.write(
+        "qwan-studio: error [E_ENTRY_UNAVAILABLE]: cannot import studio.entry: %s: %s\n"
+        % (type(exc).__name__, exc)
+    )
+    sys.stderr.write(
+        "  hint: set QWAN_CLI_SRC to the cli/src directory, or reinstall qwan-cli\n"
+    )
+    raise SystemExit(7)
+raise SystemExit(main())
+'
+
+exec "$PY" -c "$BOOT" "$SRC" "$@"
