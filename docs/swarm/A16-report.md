@@ -1,102 +1,67 @@
-# A16 — `qwan compile` Command (Run 2)
+# A16 Report — Run 3: DISTILLATION TO TINY ACTIVE MODEL
 
 ## Scope
 
-Delivered the `qwan compile` command package under `cli/src/commands/compile/`:
+Owned paths only:
+
+- `src/train/distill/` (12 files: 6 headers + 6 translation units)
+- `docs/swarm/A16-report.md`
+
+The Run 2 `qwan compile` report previously at this path is superseded by this
+Run 3 deliverable. No build, compile, run, test, check, lint, or git command
+was executed; verification was manual source review only. No third-party AI,
+network, or external model dependencies were added; all math uses C++17
+standard library plus the existing `src/train/checksum.hpp` and
+`src/train/types.hpp` primitives.
+
+## Shipped files
 
 | File | Responsibility |
 | --- | --- |
-| `__init__.py` | Public package surface and integration aliases (`main`, `cli_main`, `run_from_namespace`, `register`, `add_parser`, `run`, models, runner exports). |
-| `cli.py` | Argparse parser, flag/env/config resolution, TUI vs non-TUI dispatch, plain/JSON/watch loops, exit-code conversion. |
-| `config.py` | Environment helpers, optional config-file loading, precedence (`CLI > env > config > defaults`). |
-| `models.py` | Shared types: `CompileOptions`, `CompileResult`, `Diagnostic`, `SectionSummary`, `Stage`, `StageState`, `StageUpdate`, `LogEntry`, `CancelToken`, `TransportOutcome`, `TransportCallbacks`, `ExitCode`, quant/alignment constants, stage normalization. |
-| `diagnostics.py` | Parsing of compiler text/JSON diagnostics and canonical formatting/deduplication. |
-| `manifest.py` | Sidecar manifest discovery/loading, manifest/checksum/section normalization, summary rows and manifest JSON. |
-| `transport.py` | Native `qwan-compile` subprocess transport and Studio HTTP bridge transport (protocol v1), timeout/cancel handling. |
-| `runner.py` | Single-compile orchestration, pipeline `StageTracker`, synthetic failure results, result normalization. |
-| `watch.py` | Polling watcher with debounce, watch path collection (spec, `import` paths, dataset, tokenizer), output/sidecar exclusion. |
-| `render.py` | JSON, plain/Rich terminal renderers with optional Rich progress and manifest tables. |
-| `tui.py` | Textual live compile app (`CompileTuiApp`) and `run_tui` entry point. |
+| `types.hpp` / `types.cpp` | Distillation config, layer mapping entries, feature/attention maps, student hooks/gradients, `TraceRecord`, step stats/summary, deterministic `BudgetTracker` with saturating accounting, FLOP estimator, config validation, JSON number/string helpers. |
+| `kd.hpp` / `kd.cpp` | Numerically stable temperature softmax; temperature-scaled KD `T^2 * KL(p_t || p_s)` with gradient `T * (p_s - p_t)`; hard-label CE; combined weighted KD + CE objective; valid-row masking and overwrite/accumulate gradient modes. |
+| `hints.hpp` / `hints.cpp` | Layer-name normalization and numeric index extraction, exact/suffix layer-map lookup, hint warmup/decay schedule, deterministic `FeatureProjector` for mismatched feature widths, feature MSE/cosine hints, attention probability-MSE and attention KL hints with softmax backprop. |
+| `sampling.hpp` / `sampling.cpp` | Seeded `SplitMix64` deterministic permutation, sparse partial Fisher-Yates selection, stable top-k, hash Bernoulli gate for trace thinning, trace record byte estimator. |
+| `sparse_moe.hpp` / `sparse_moe.cpp` | Sparse teacher support builder (top-k / probability threshold), restricted renormalized sparse KD with sparse-gradient writes, magnitude pruning masks, sparse parameter KD, token-choice top-k MoE routing with capacity and deterministic overflow, Switch-style load-balance loss + optional router z-loss with gradients, expert-routed KD against a dense teacher. |
+| `teacher_cache.hpp` / `teacher_cache.cpp` | Portable `QWTD` v1 trace/teacher cache format (deterministic metadata ordering, CRC32C, streaming reader/writer, file IO), A21 `TraceCacheAdapter` interface + `PortableTraceCacheV1`, qbin v3 trace section 104/105/106 pack/unpack mapping. |
+| `tradeoff.hpp` / `tradeoff.cpp` | Model profiles, heuristic quality estimate, storage/active-byte sizing with quantization/sparsity, Pareto frontier, best-efficiency/best-quality/recommendation selection, JSON and text reports. |
+| `pipeline.hpp` / `pipeline.cpp` | `DistillArtifact` validation and deterministic `QDIS` v1 payload serialization; default qbin v2 emitter (header/directory/footer CRCs, optional section 256 payload) and reader; `QbinDistillHook`, callback hook, and `DistillToQbinPipeline` with file emission. |
+| `distill.hpp` / `distill.cpp` | `Distiller` orchestrator: trace validation, budget pre-check/commit, forward, KD/sparse-KD/hard CE assembly, layer-mapped attention/feature hints with scheduling and projection, one backward call per record, histories/summary, explicit-index deterministic iteration, artifact builder, cache fingerprint. |
 
-The Python package never compiles or lowers a model itself. Compilation is always delegated to a configurable native `qwan-compile` executable or the Studio compiler bridge HTTP endpoint.
+## Public contracts
 
-## Public API
+- Validate config: `validate_distillation_config`, `validate_budget_config`, `validate_trace_record`, `validate_moe_config`, `validate_tradeoff_input`.
+- Core loss APIs: `softmax_row`, `kd_row_grad`, `kd_loss_grad`, `hard_ce_loss_grad`, `objective_loss_grad`.
+- Hint APIs: `normalize_layer_name`, `parse_layer_index`, `find_layer_map`, `hint_weight_at_step`, `FeatureProjector::create/project`, `feature_mse_loss_grad`, `feature_cosine_loss_grad`, `attention_mse_loss_grad`, `attention_kl_loss_grad`.
+- Sparse/MoE APIs: `build_sparse_support`, `sparse_kd_loss_grad`, `build_magnitude_mask`, `apply_sparsity_mask`, `sparse_parameter_kd_grad`, `route_tokens`, `moe_load_balance_loss_grad`, `moe_distill_loss_grad`.
+- Trace cache: `serialize_trace_cache`, `deserialize_trace_cache`, `save/load_trace_cache_file`, `TraceCacheWriter`, `TraceCacheReader`, `TraceCacheAdapter`, `PortableTraceCacheV1`, `pack_qbin_trace_sections`, `unpack_qbin_trace_sections`.
+- Pipeline: `DistillArtifact`, `serialize_distill_artifact`, `deserialize_distill_artifact`, `emit_distill_qbin_v2`, `read_distill_qbin_v2`, `QbinDistillHook`, `CallbackQbinDistillHook`, `DistillToQbinPipeline`.
+- Training: `Distiller::can_distill_record/distill_record/distill_records/distill_indices/summary/build_artifact`, `trace_cache_fingerprint`.
+- Analysis: `estimate_model_quality`, `analyze_quality_size_tradeoff`, `TradeoffReport::to_json/to_text`.
 
-- `qwan compile` standalone entry: `main(argv=None, stdout=None, stderr=None) -> int` (alias `cli_main`).
-- Argparse integration:
-  - `build_parser(prog="qwan compile") -> CompileArgumentParser`
-  - `add_arguments(parser) -> parser`
-  - `register(subparsers, name="compile") -> parser` (sets `handler` and `compile_handler` defaults to `run_from_namespace`; alias `add_parser`).
-  - `run_from_namespace(args, stdout=None, stderr=None) -> int` / `run_namespace` / `run`.
-- Library runner surface: `CompileOptions`, `CompileResult`, `Diagnostic`, `SectionSummary`, `CancelToken`, `TransportOutcome`, `RunnerCallbacks`, `StageTracker`, `run_once(...)`, `error_result(...)`, `ExitCode`.
-- `CompileOptions.bridge_options()` emits the exact Studio bridge v1 `CompileOptions` shape (`modelName`, `quantization`, `alignment`, `includeTokenizer`, `includeIndex`, `includePatterns`, `outputPath`, optional `datasetPath`, `tokenizerPath`, `threads`); it does not include a non-protocol `inputPath` field. Input source travels in `specSource` of the `compile-request` frame.
+## Infrastructure vs research hypotheses
 
-## CLI flags
+**Infrastructure (exact, deterministic contracts):**
 
-- Input: positional `INPUT` (or `-i/--input/--spec`; `-` reads stdin; `--watch` rejects stdin).
-- Output: `-o/--out PATH` (file or directory; default `compiled/<model>.qbin`).
-- Compiler options: `--quant fp32|int8|int4` (default `fp32`), `--align BYTES` (power of two 64..65536, default 64), `-j/--jobs N` (1..1024, default 1), `--dataset DIR`, `--tokenizer PATH`, `--model-name NAME`, `--no-tokenizer`, `--no-index`, `--no-patterns`.
-- Execution: `--transport auto|command|http` (default `auto`), `--compile-cmd/--command CMD`, `--endpoint URL`, `--timeout SECONDS`, `--transport-arg ARG` (repeatable), `--manifest PATH`.
-- Output modes: `--json`, `--tui` / `--no-tui` (auto-enabled on a TTY unless JSON/config/env disables it or `--json --tui` conflict is rejected), `-v/--verbose` (repeatable).
-- Watch: `-w/--watch`, `--debounce SECONDS` (default 0.35), `--poll-interval SECONDS` (default 0.2).
+- Byte formats and checksums: `QWTD` trace cache header/record layout, CRC32C coverage, deterministic sorted metadata, trailing-byte validation, bounds/overflow checks; `QDIS` artifact serialization sorted by parameter name and metadata key; qbin v2 container header/directory/footer CRCs and optional section 256 embedding; qbin v3 trace config/event record layout with per-event CRC.
+- Math: stable softmax, KL/CE objectives and gradients, MSE/cosine feature gradients, attention MSE/KL gradients through row softmax, sparse support restriction and renormalization, top-k routing/capacity determinism, load-balance and z-loss gradients, saturating budget accounting, SplitMix64 sampling.
+- Determinism: all sampling, projection matrices, tie-breaks, metadata/parameter ordering, and serialization are seed- and input-order deterministic; no wall-clock timestamps in emitted payloads.
 
-## Transports
+**Research hypotheses (heuristic, documented as such in code/report):**
 
-### Native command (`command`)
+- `estimate_model_quality` is a transparent heuristic, not a measured result: measured-quality override first, else `100 * exp(-eval_loss)` when eval loss is supplied, else capacity saturation `100 * (1 - exp(-effective_active_params / 50M))`; then subtract quantization, sparsity (`35 * sparsity`), and MoE routing-overhead penalties. Constants are tunable hypotheses intended to be replaced by measured curves.
+- Analytical FLOP estimate (`6 * active_params * tokens + 4 * vocab * tokens + hint allowances`) is a planning estimate, not a profiler measurement.
+- Feature projection uses deterministic Gaussian matrices (not learned/per-layer orthogonal projection) as a baseline hint adapter for mismatched widths.
+- Attention hints use probability MSE by default in the distiller; attention KL is available as an explicit API.
+- MoE expert-KD uses detached gate weights; router learning comes from the load-balance/z-loss auxiliary path.
 
-- Configured by `--compile-cmd`/`--command`, else `QWAN_COMPILE_CMD`, `QWAN_COMPILE_BIN`, else `qwan-compile` discovery in `PATH` or repository/current-directory `build/qwan-compile` candidates.
-- Command templates may use placeholders `{input}`, `{spec}`, `{out}`, `{quant}`, `{align}`, `{jobs}`, `{threads}`, `{model}`, `{dataset}`, `{tokenizer}`, `{verbose}`. Unknown placeholders produce a transport error.
-- Without placeholders, canonical flags are appended: `--spec <input> --out <path> --quant <q> --align <bytes> --jobs <n>`, plus optional `--dataset`, `--tokenizer`, inclusion exclusions and `--verbose`, and repeatable `--transport-arg` values.
-- Runs as a child process with pipes; stdout/stderr are consumed by reader threads. NDJSON/JSON frames, progress lines, text diagnostics, and logs are normalized. Cancellation terminates/kills the child; timeout returns exit code 3. On zero exit with no result frame, success is accepted only when the output file exists (synthesized minimal result otherwise).
+## Integration notes
 
-### Studio HTTP bridge (`http`)
-
-- Endpoint precedence: `--endpoint`, `QWAN_COMPILE_ENDPOINT`, config `endpoint`, default `http://127.0.0.1:8000/api/compile` (path defaults to `/api/compile` when missing).
-- Sends a `compile-request` JSON body (`type`, `protocolVersion: 1`, `jobId`, `specSource`, `options`, `submittedUnix`) with `Accept: application/x-ndjson, text/event-stream, application/json`.
-- Parses NDJSON, SSE (`data:`/blank-line delimited), plain JSON objects/lists, and line-oriented fallback frames. Handles progress, diagnostic, log, result, error, and cancelled/canceled frames.
-- Cancellation closes the response and best-effort POSTs a `cancel` message to the sibling `/api/compile` → `/api/cancel` endpoint. HTTP error bodies are converted into diagnostics; unreachable bridge/timeout map to exit code 3.
-
-### Selection (`auto`)
-
-Uses native command when a command is configured, HTTP when an endpoint is configured, else `QWAN_COMPILE_BIN`/`QWAN_COMPILE_CMD`, else discovered `qwan-compile`; if none is available, returns transport error exit code 3 with a diagnostic.
-
-## Configuration
-
-- Precedence: explicit CLI flag > environment variable > optional config file > built-in default.
-- Config lookup: `.qwan/config.json` and `qwan.config.json` in cwd (or input spec directory if cwd has none), then `~/.config/qwan/config.json`; `compile` section or top-level keys are accepted.
-- Recognized environment variables: `QWAN_COMPILE_TRANSPORT`, `QWAN_COMPILE_CMD`, `QWAN_COMPILE_BIN`, `QWAN_COMPILE_ENDPOINT`, `QWAN_COMPILE_JOBS`, `QWAN_COMPILE_ALIGN`, `QWAN_COMPILE_QUANT`, `QWAN_COMPILE_TIMEOUT`, `QWAN_COMPILE_DATASET`, `QWAN_COMPILE_TOKENIZER`, `QWAN_COMPILE_MODEL`, `QWAN_COMPILE_DEBOUNCE`, `QWAN_COMPILE_POLL_INTERVAL`, `QWAN_COMPILE_TRANSPORT_ARGS`, `QWAN_COMPILE_INCLUDE_TOKENIZER`, `QWAN_COMPILE_INCLUDE_INDEX`, `QWAN_COMPILE_INCLUDE_PATTERNS`, `QWAN_NO_TUI`, `QWAN_COMPILE_NO_TUI`.
-- Config keys: `transport`, `command`/`compile_cmd`, `endpoint`, `timeout`, `jobs`/`threads`, `align`, `quant`/`quantization`, `dataset`, `tokenizer`, `debounce`, `poll_interval`, `transport_args`, `tui`, `model_name`, `include_tokenizer`, `include_index`, `include_patterns`.
-
-## Output schemas and exit codes
-
-- JSON result schema: `qwan.compile.result.v1` with fields `ok`, `exitCode`, `input`, `output`, `model`, `quantization`, `alignment`, `durationMs`, `preview`, `backend`, `size`, `sections`, `checksums`, `manifest`, `diagnostics`, `error`, plus optional `buildId`, `watch` (`{iteration, changed}`), and `logs`.
-- Manifest schema for the TUI/verbose manifest JSON view: `qwan.compile.manifest.v1` containing `manifest`, `sections`, `checksums`.
-- Plain output shows per-stage progress lines, diagnostics, completion/failure summary, and the manifest summary/sections; verbose adds manifest JSON. Rich output adds a live progress display and manifest/section tables on a TTY. JSON mode emits one result object per run (compact NDJSON per iteration in watch mode).
-- Exit codes (`ExitCode`): `0` OK, `1` compile error, `2` usage/configuration error, `3` transport/unavailable/timeout, `4` cancelled, `5` internal error, `130` interrupted (Ctrl-C).
-
-## Live TUI (`--tui`)
-
-- `CompileTuiApp(App[int])` built with Textual and Rich.
-- Six canonical pipeline stages with individual `ProgressBar`s and status/message labels: `parse`, `lower`, `fold`, `fuse`, `layout`, `emit`. Transport/native stage aliases are normalized and mapped into these stages; overall percent is tracked across them.
-- Detail tabs: **Diagnostics** (`DataTable`), **Manifest** (summary), **Sections** (table), **JSON** (manifest JSON log), **Logs**.
-- Compilation runs in a background worker thread; UI updates use `call_from_thread`.
-- Bindings: `q` quit, `c` cancel (cancels active compile via `CancelToken`, or updates status while watching), `r` rerun (non-watch mode).
-- Watch mode in TUI recompiles on change using the same debounced `WatchSession`, extending watched import paths after each reload.
-
-## Watch mode
-
-- Polling snapshot of `(mtime_ns, size)` for spec file, extracted `import "..."` / `import ['...']` paths relative to the spec directory, dataset directory tree, and tokenizer path.
-- Output artifact and sidecar manifest candidate paths are ignored to avoid self-triggered rebuild loops.
-- Changes are debounced (default 0.35 s) and coalesced; changes made while a compile is running are detected on the next poll because the baseline predates the run.
-- Watch mode requires a file input, recompiles with iteration metadata and changed file list, and stops cleanly on Ctrl-C/quit.
-
-## Verification note
-
-Per task rules, no build, test, run, lint, check, or git commands were executed. Verification consisted of manual source review and in-place edits only; syntax/runtime behavior remains to be exercised by the integrating harness.
-
-## Integration notes / open items
-
-- No shared `qwan_cli` dispatcher was present in this checkout; the package exposes `register(subparsers)` and `run_from_namespace` for a parent CLI to wire in. `cli/src/commands/__init__.py` or a top-level console entry point should import/register `compile` when available.
-- Native `qwan-compile` invocation flag names (`--spec`, `--out`, `--quant`, `--align`, `--jobs`, `--dataset`, `--tokenizer`, inclusion flags) are the documented contract for this command; if the native CLI differs, use `--compile-cmd` placeholders or config `transport_args` to adapt.
-- Studio bridge `ALIGNMENTS` UI constant lists 64..512, but bridge protocol validation accepts power-of-two alignments 64..65536 matching this CLI; threads CLI accepts 1..1024 while protocol validation allows up to 4096.
-- Rich/Textual are optional at import time for non-TUI/JSON paths; if Textual fails to import at dispatch time the CLI warns and falls back to non-TUI output.
+- CMake already globs `src/train/*.cpp` recursively, so new `.cpp` files are picked up without root build edits.
+- No `docs/spec/training-*.md` was present in this checkout, and no Run 3 A21 trace-format implementation existed in the workspace. `TraceCacheAdapter` / `PortableTraceCacheV1` and the qbin v3 section packer are the stable seam: A21 can supply its production container through the adapter, and the distiller consumes `TraceRecord` uniformly.
+- Trace records carry numeric layer IDs; `Distiller` maps them through `LayerMapping` by extracting the last numeric index from mapped names (mapping may also be left empty for identity layer IDs). If the upstream cache uses non-numeric layer identities, adapt IDs before `TraceRecord` or extend the mapping layer.
+- `DistillToQbinPipeline` defaults to a valid qbin v2 container holding a QDIS artifact in optional extension section 256 (kind Metadata, BLOB). For full model emission, install a `QbinDistillHook` or callback that maps `DistillArtifact::parameters` into the compiler backend/emitter; the artifact payload and metadata remain available for embedding as an extension section.
+- MoE students should call `moe_distill_loss_grad` from their own backward path; dense `Distiller` covers standard KD/CE/hint students. Do not feed router-loss gradients through both paths for the same router tensor.
+- `sparse_top_k` / `sparse_prob_threshold` switch the distiller to restricted sparse KD (zeroed outside support, sparse writes); `sparse_keep_ratio` helpers are available for parameter-side pruning/backward masking but are not automatically applied to arbitrary hooks.
+- Budget exhaustion stops `distill_records` / `distill_indices` cleanly (returns true with partial `processed` count); model/validation failures return false with error text. `fresh DistillArtifact` requires non-empty finite parameters; gradients are not serialized.
+- `Threshold`/tie behavior: top-k and pruning ties resolve to lower index; routing capacity overflow drops by lower router probability then higher token index; platform float behavior follows host IEEE-754.
