@@ -1,134 +1,131 @@
-# A22 Report — Command: Doctor (`qwan doctor`)
+# A22 Report — Run 3: QWAN qbin v3 Binary Specification
 
-Owner: A22. Claimed paths: `cli/src/commands/doctor/`,
-`docs/swarm/A22-report.md`.
+Owner: A22. Claimed paths: `docs/spec/qbin-v3.md`, `docs/swarm/A22-report.md`.
 
 Verification: per swarm rules no compile/build/run/test/check/lint/git command
-was executed. All verification was limited to file inspection and careful
-manual review; the package has not been syntax-checked by an interpreter.
+was executed. All verification was file inspection and manual consistency
+review; the spec has not been machine-validated.
 
 ## Files shipped
 
-All code lives under `cli/src/commands/doctor/` and uses only the Python
-standard library at import time; Rich and Textual are optional runtime
-dependencies imported lazily.
-
 | File | Purpose |
 |---|---|
-| `__init__.py` | Public package exports (`main`, `run`, `build_parser`, `add_parser`, `dispatch`, `run_doctor`, `export_report`, `DoctorEngine`, `CheckRegistry`, `get_registry`, `register_check`, `run_tui`, renderers, models, exit codes). |
-| `models.py` | Dependency-free contracts: `Severity` (pass/warn/fail/skip with rank + precedence), `FixSafety`, `FixStatus`, `FixSuggestion`, `FixResult`, `CheckResult`, `CheckSpec`, `ConfigFileInfo`, `ConfigState`, `DoctorOptions`, `CheckContext`, `DoctorReport`, `base_context`, `exit_code_for_severity`, JSON-safe conversion, exit-code constants. |
-| `registry.py` | Check registry/framework: `CheckRegistry` (register, decorator, filter by ids/exclude/categories/tags, dedupe/ordering, summary), singleton `get_registry`/`reset_registry`, `register_check` decorator, return-value normalization, sub-result aggregation by severity precedence, `DoctorEngine` runner with crash isolation and progress callbacks, `resolve_precedence`. |
-| `config.py` | Config discovery + precedence (explicit/env `QWAN_CONFIG` > cwd project files > repo files > user XDG config), TOML parsing via stdlib `tomllib` (or optional `tomli`), nested merge with origin tracking, env-override mapping, conflict detection, known-key tables, env validators (`bool`, ints, log level, quant, paths). |
-| `paths.py` | Repo-root discovery, version read, PATH splitting/dedup, executable lookup, size/stat helpers. |
-| `crc.py` | Pure-Python CRC32C (Castagnoli, reflected `0x82F63B78`) + streaming/file variants and spec test-vector self-test. |
-| `qbin_probe.py` | Read-only qbin v2 structural validator: magic/version/header fields/flags/reserved fields, size/footer/layout invariants, header/directory/footer CRC32C, directory entry alignment/overlap/bounds/ids/flags/payload version, unknown required sections, zero-padding warning; optional deep mode verifies full-file CRC32C and all section CRC32C via mmap/streaming. |
-| `fixer.py` | Fix planner/applier: dry-run by default (safe fixes become `planned`), only `safe` operations apply when `apply=True`, manual fixes always `skipped`; supports narrow ops `mkdir`, `chmod` (never adds group/other write), `write_file` (create-if-absent only, 0600), optional allowed-root confinement, per-fix failure isolation. |
-| `runner.py` | `run_doctor(...)` orchestration (engine run + optional fix planning/apply) and `export_report(report, path, fmt)` with extension inference for text/json/markdown. |
-| `render.py` | Plain-text renderer, Markdown export renderer, Rich renderer (panels/tables, severity colors), glyph detection (UTF-8 vs ASCII fallback), `print_report`. |
-| `tui.py` | Full Textual dashboard: header/subtitle, ProgressBar, live spinner animation, DataTable of check results, RichLog stream, live notify, bindings (`r` rerun, `f` apply safe fixes, `q` quit); graceful placeholder/RuntimeError when Textual is missing. |
-| `cli.py` | Argument parser (`build_parser`, `add_parser` for parent integration) and dispatch: `--check`/positional/`--exclude`/`--category`/`--tag`, `--list-checks`, `--json`/`--format`/`--output`, `--fix`/`--apply`/`--dry-run`, `--strict`, `--tui`/`--no-tui`/`--plain`/`--no-color`, `--network`/`--no-network`, `--deep-qbin`, `--qbin`, `--model-dir`, `--timeout`, `--config`, `-q`, `-v`, `--version`; resolution of defaults from env/config; Rich progress/status spinner for non-TUI text output; plain/stderr fallback; stdout export; usage errors return 64. |
-| `checks/common.py` | Result/fix factory helpers (`make_result`, `skip_result`, `safe_fix`, `manual_fix`, `worst_severity`). |
-| `checks/__init__.py` | `register_builtin_checks(registry)` registers all 19 built-in checks with deterministic order, category, tags, descriptions. |
-| `checks/python_env.py` | `python.version` (fail <3.10, warn 3.10, pass >=3.11, non-CPython warn), `deps.rich`, `deps.textual`, `deps.toml` (availability + version + install suggestions). |
-| `checks/terminal.py` | `terminal.capabilities`: TTY detection, TERM/COLORTERM, NO_COLOR/FORCE_COLOR, encoding/unicode, color/truecolor, size, glyph mode; skip on non-TTY. |
-| `checks/configuration.py` | `config.files` (existence/parse/unknown keys/conflicts/env overrides/default creation suggestion), `config.permissions` (readability, world/group writable, user config writability, directory mode; safe chmod fixes), `env.vars` (known QWAN_* validation, unknown keys, path existence, NO_COLOR/FORCE_COLOR/TERM conflicts, HOME mkdir fix). |
-| `checks/native.py` | `binaries.native` (`qwan-compile`/`qwan-run` required, `qwan-train` optional; ordered search QWAN_BIN_DIR > PATH > config prefix/dir > repo build/bin/root/cli-bin > user-local > system; exec bit, ELF/PE/script, size, optional `--version` probe with timeout), `models.dirs` (search precedence, readability, recursive bounded scan, qbin/file counts, safe mkdir fixes for conventional dirs). |
-| `checks/qbin.py` | `qbin.integrity`: discovers explicit `--qbin` paths/dirs, configured compiled dirs, repo `compiled/`, `config/compiled`, model dirs (dedup, bounded); validates each via `qbin_probe`; fail on invalid/missing explicit, skip when none found, manual rebuild fixes. |
-| `checks/install.py` | `install.health` (repo layout, cli/src, pyproject, headers, libqwan.a, qwan.pc, studio, distribution metadata, `qwan` console script), `path.environment` (empty/missing/duplicate PATH entries, qwan executable resolution), `disk.space` (cwd/repo/home/tmp/config-parent/model dirs; fail <512 MiB, warn <2 GiB, writability), `network.optional` (skip by default; opt-in loopback resolution + ephemeral 127.0.0.1 TCP bind/connect, non-loopback endpoints never probed, offline aware). |
-| `checks/precedence.py` | `precedence.binary` (shadowed qwan binaries across sources, installed vs source tree note), `precedence.config` (layer order, cross-file conflicts, env shadowing, parser availability), `precedence.env` (NO_COLOR/FORCE_COLOR/TERM, offline vs network, QWAN_CONFIG expiry, thread override note). |
-| `checks/selfcheck.py` | `doctor.framework`: registry non-empty/unique, CRC32C self-test vector, severity precedence sanity, report schema round-trip shape. |
+| `docs/spec/qbin-v3.md` | Complete QWAN qbin v3 (`QWBIN3`) binary specification: v2-shaped container with v3 magic/version/flags, section graph, tensor v3/codecs, sparse/MoE, graph v3/op registry/subgraphs, caches, instant-train, adapters, fast weights, streaming/layout, kernel/fused/offload descriptors, integrity/signing, version negotiation/migration, limits, worked examples, determinism, cross-doc compatibility. |
+| `docs/swarm/A22-report.md` | This Run 3 report (replaces the earlier Run 2 doctor report). |
 
-## Check inventory (19)
+`qbin-v3.md` outline:
 
-Ordered by execution order:
+1. Conventions, terminology, errors
+2. File layout (128-byte header, 64-byte directory entries, 64-byte footer, 64-byte alignment)
+3. Header (magic `QWBIN3\0\0`, version 3.0, flags bits 0–7, feature bits 0–18)
+4. Footer (magic `QWFTR3\0\0`, end magic `QEND3\0\0\0`)
+5. Checksums (CRC32C/CRC32/SHA-256 coverage and validation order)
+6. Directory, kinds 1–18, full v3 section ID allocation table
+7. Varints and unchanged v2 string pool
+8. Alignment, mmap-first zero-copy and normative streaming contract
+9. ModelConfig, ModelSpec, TokenizerCompat, IndexBinding, BuildProvenance, MigrationHints
+10. Required SectionGraph (section 5): nodes/edges/refs, relations, closure rules
+11. TensorDirectory v3 (`TensorDescV3` 256 B), dtypes 1–19, packed i2/i3/i4/u2/u3/u4, quant schemes 0–8, scales/zero points, block-fp, stride/layout
+12. Sparse blocks (COO/CSR/CSC/BLOCK_COO)
+13. MoE config/layer/expert tables and tensor map
+14. Graph v3 (`GraphMetaV3` 64 B, `GraphNodeV3` 96 B), OpRegistry, Subgraphs
+15. Trace, reasoning cache, KV cache (paged/non-paged, quantized)
+16. Instant-train: state, checkpoint directory/data, optimizer state, deltas, rollback, history
+17. Adapters (config, directory, embedded target records, LoRA/QLoRA/prefix/control/embedding)
+18. Fast weights (config, directory, data)
+19. StreamingPlan, BandwidthHints, TensorLayout
+20. KernelSelectionHints, FusedKernels, OffloadMap (iGPU metadata)
+21. IntegrityManifest (SHA-256) and Signatures (ed25519/P-256/RSA-PSS) hooks
+22. Version negotiation, v2/v3 mixed payload compatibility, v2→v3 migration, downgrade rules
+23. Validation limits and stable error codes
+24. Worked byte/layout examples (container, packed dtypes, quant/block-fp, sparse, section graph, KV stride, LoRA, streaming)
+25. Determinism and canonical ordering rules
+26. Cross-document compatibility with neural-ir/tokenizer/model-spec and implementation checklist
 
-1. `python.version` — runtime
-2. `deps.rich` — dependencies
-3. `deps.textual` — dependencies
-4. `deps.toml` — dependencies
-5. `terminal.capabilities` — terminal
-6. `config.files` — configuration
-7. `config.permissions` — configuration
-8. `env.vars` — configuration
-9. `binaries.native` — native
-10. `models.dirs` — models
-11. `qbin.integrity` — models
-12. `install.health` — install
-13. `path.environment` — install
-14. `disk.space` — resources
-15. `network.optional` — network
-16. `precedence.binary` — precedence
-17. `precedence.config` — precedence
-18. `precedence.env` — precedence
-19. `doctor.framework` — framework
+## Key decisions
 
-## Severity and precedence contract
+- Container geometry stays v2-shaped: 128-byte header, 64-byte directory entries,
+  64-byte footer/alignment, directory sorted by ascending payload offset. v3
+  changes magic (`QWBIN3\0\0`, `QWFTR3\0\0`, `QEND3\0\0\0`), version 3.0,
+  flag bits (`LE`, `ZERO_COPY_CLEAN`, `STRICT_CHECKSUMS`, `DETERMINISTIC_BUILD`,
+  `HAS_SECTION_GRAPH`, `SIGNED`, `STREAMING_PLAN`, `FUSED_PLANS`), and feature
+  bits 8–18. `HAS_SECTION_GRAPH` is mandatory in v3; section 5 is required.
+- Section kinds extended to 1–18; section count raised to 8192. Allocated IDs:
+  1–8, 16–20, 32–36, 40–43, 48–54, 64–71, 80–84, 96–103, 104–127, 136–146,
+  152–157. Other v3.0 IDs are reserved; experimental extensions remain 256+.
+- v3 reader accepts v2 magic/files and v2 payload_version=1 for unchanged
+  sections plus IDs 32/33/48/49; v3 files use pv2 for the upgraded tensor and
+  graph records. pv1 pairs are validated with v2 rules and cannot use v3-only
+  features.
+- Tensor records are 256-byte `TensorDescV3` with per-region data/scales/zp
+  section + offset + size + CRC, sparse/MoE/streaming/bandwidth fields;
+  `TensorDirHeaderV3` is 48 B. Dtypes 1–19 include i2/i3/u2/u3/u4/f8/bf16.
+  Quant schemes 0–8 cover affine per-tensor/channel/group/expert, block-fp,
+  and symmetric variants; scale formats f32/f16/e8m0 and zero-point formats
+  none/i8/i16/i32. Packing and dequant formulas are normative and kernels do
+  all quantization work.
+- Streaming is normative, not just metadata: resident chunks bounded by
+  queue depth and `max_memory_bytes`; no loader may materialize all weights;
+  entry ordering by `(priority, stream_order, tensor_id)` with required first
+  token/prefetch/skippable flags. Bandwidth classes 1–31 are referenced by
+  tensor/stream/offload records; TensorLayout supports reordered or duplicated
+  chunk partitions with per-chunk CRCs.
+- Integrity hooks are two-layer: existing container/section CRC32C+CRC32 plus
+  optional SHA-256 IntegrityManifest (ranges cannot cover sections 6/7 to
+  avoid circularity) and optional Signatures (manifest or header+directory
+  anchor binding; whole-file `target_kind=2` reserved in v3.0).
+- Migration from v2 is deterministic, lossless-or-fail: copy unchanged sections
+  byte-for-byte, upgrade 32/33/48/49 pv1 records to pv2 with documented field
+  mapping, add SectionGraph (section 5) with valid dependency edges, optionally
+  emit MigrationHints; never fabricate metadata/signatures. Downgrade only
+  when no v3-only feature is present.
 
-- Result severities: `pass`, `warn`, `fail`, `skip`.
-- Overall severity uses precedence `fail > warn > pass > skip`; `skip` is
-  informational and never masks a pass/warn/fail. Aggregated multi-result
-  checks use the same rule.
-- Deterministic check ordering is `(order, id)`. Registry rejects duplicate
-  ids; check exceptions are caught and turned into a `fail` result with the
-  exception text rather than aborting the run.
-- Fix ordering follows report/check order; duplicates by fix id are collapsed.
-- `--strict` makes warnings affect the exit code.
+## Consistency checks performed (inspection only)
 
-## Exit code semantics
+- Verified all fixed record tables sum to their declared byte sizes and have
+  no internal padding: 64-byte records for configs/hints, 96-byte
+  StreamEntry/AdapterTarget/ManifestEntry/GraphNodeV3, 128-byte
+  AdapterDesc/FusedKernelDesc, 160-byte FastWeightRec, 256-byte TensorDescV3.
+- Fixed the section 6 table entry for `OptimizerStateRec` to 112 B to match
+  §16.4.
+- Checked cross-references across sections (section IDs vs document section
+  numbers), header flag couplings, payload versions, offset alignment rules,
+  and reserve/CRC coverage.
+- Removed drafting artifacts, ambiguous questions, and contradictory wording
+  found during inspection.
 
-| Code | Meaning |
-|---:|---|
-| 0 | No failures; warnings allowed unless `--strict`. |
-| 1 | One or more checks reported `fail`. |
-| 2 | `--strict` active and at least one `warn` (no `fail`). |
-| 3 | Internal doctor error (e.g. explicit `--tui` failure). |
-| 64 | Command-line usage error (`DoctorUsageError`). |
+## Integration notes for implementers
 
-`--help`/`--version` return 0.
+- **A23 (format core / reader-writer):** implement magic/version dispatch
+  first (v3 vs v2 compatibility), strict header/footer/directory ordering and
+  alignment checks, SectionGraph closure/DAG validation (iterative), and the
+  documented validation order in §5.3. Keep dispatch by `(section_id,
+  payload_version)`; pv1 tensor/graph layouts remain supported.
+- **A24 (index/tokenizer):** tokenizer sections 16–19 and index sections
+  64–70 keep v2 layouts; use TokenizerCompat (20) and IndexBinding (71) for
+  fingerprint/CRC/count bindings. IndexBinding expects TokenizerCompat
+  fingerprint and model config CRC when present. No tokenizer payload layout
+  changes in v3.
+- **A25 (tensors/quantization):** implement dtype codes 1–19 and packing per
+  §11.3, quant schemes/semantics per §11.4, `TensorDescV3` offsets/CRCs, sparse
+  descriptors (34–36) and tensor-view linkage, and MoE tensor fields. Use
+  `scale_format=0/1/2` and `zero_format=0..3` consistently; migrated v2 zero
+  points map to `zero_format=3` (i32). Do not dequantize in loader code.
+- **A27 (runtime/streaming/execution):** enforce §8 and §19 streaming budgets/
+  order; consume TensorLayout/StreamingPlan/BandwidthHints; execute fused
+  kernel slices only after validating contiguous graph node slices and
+  `covered_node_count`; treat kernel hints as advisory unless bit0 required;
+  apply offload metadata ranges/budgets/alignment. Ensure no full-weight heap
+  materialization.
+- **A28 (training/runtime caches):** implement training sections 120–127 with
+  exact 112-byte `OptimizerStateRec`, delta chains/step consistency, rollback
+  continuity and history; adapters 136–138 with target table embedded in
+  section 138; fast weights 144–146 applied by `(step_id, entry_id)`; trace/
+  reasoning/KV cache sections 104–113 per §15 (KV page stride and CRC over raw
+  bytes). Cross-check model fingerprint/CRC bindings where present.
 
-## CLI behavior summary
-
-- Output formats: `--json` / `--format json`, `--format markdown`,
-  `--format text` (default). `--output PATH` exports the report; format is
-  taken from `--json`/`--format` or inferred from extension (`.json`, `.md`,
-  `.txt`); `--output -` writes the report to stdout once.
-- Fixes: `--fix` plans only (dry-run, default); `--apply` implies fix and
-  applies only `safe` operations (`mkdir`, `chmod` tightening, create-if-absent
-  config file). Manual suggestions are always skipped; `--apply --dry-run`
-  is rejected as a usage error. Report records `fix_results` and `fix_mode`.
-- Interactive: auto-TUI on a TTY with text format and no output redirection
-  when Textual is importable; `--tui` forces it, `--no-tui`/`--plain`/`--json`/
-  `--quiet` disable it. Non-TUI interactive text uses a Rich status spinner and
-  Rich table output; `--plain`, non-TTY, or missing Rich fall back to plain
-  text. `--no-color` / `NO_COLOR` disable color.
-- Optional network checks are off by default (reported as `skip`); `--network`
-  or `QWAN_DOCTOR_NETWORK=1` enables loopback-only probes. No hosted
-  model/inference/network services are contacted.
-- `--deep-qbin` enables full-file and section CRC32C verification (can be slow
-  for multi-hundred-MiB banks); default validates header/directory/footer and
-  structural layout.
-- Programmatic integration: `from commands.doctor import add_parser, main` or
-  call `main(argv)`; `run_doctor(...)` returns a serializable `DoctorReport`
-  (`to_dict`, `to_json`, `to_text`, `to_markdown`) with `exit_code` property.
-- Report JSON schema: `qwan.doctor.report.v1` with metadata, summary,
-  precedence block, checks (details/data/fixes), fixes, fix_results.
-
-## Integration notes / open items
-
-1. `docs/spec/cli-stack.md` was not present during this run; implementation
-   follows the provisional stack defaults (Python source root `cli/src`,
-   Textual + Rich optional, stdlib-first, no external AI/network inference)
-   and the task floor Python 3.10+ (warn recommending 3.11+).
-2. No sibling CLI packages (`qwan_cli`, design/shell/platform) existed at the
-   time of writing, so this package is self-contained and imports nothing
-   outside `commands.doctor`; integrator can expose it as `qwan doctor` via
-   `add_parser` or `main`.
-3. Fix operations never delete files, never overwrite existing config, never
-   loosen permissions, and require explicit `--apply` or the TUI `f` key.
-4. qbin probe validates documented v2 byte layout; it is a diagnostic reader
-   only and does not replace the native loader's semantic validation.
-5. Textual APIs were not runtime-tested (swarm no-run rule); a plain Rich and
-   plain-text fallback exists if the TUI fails to import or start.
-6. `env.vars` / config validation intentionally treat `QWAN_*` as the env
-   namespace; any future env vars should be added to `ENV_SPECS` in
-   `config.py` to avoid unknown-variable warnings.
+- **Shared constraints:** only little-endian in-place mmap interpretation; no
+  recursion in validation; overflow-checked arithmetic before any offset/size
+  exposure; zero padding/reserved fields; writer canonical ordering per §25;
+  signed files must reject on invalid/unverified signatures rather than
+  silently proceed.
