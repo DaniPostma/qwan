@@ -318,7 +318,7 @@ class OverlayManager:
         if entry.sheet is not None:
             return bool(
                 entry.sheet.blocks_background
-                or entry.sheet.spec.backdrop is not BackdropMode.NONE
+                or entry.backdrop.mode is not BackdropMode.NONE
             )
         return bool(entry.blocks_background or entry.backdrop.block_input)
 
