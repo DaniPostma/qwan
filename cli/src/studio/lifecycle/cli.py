@@ -236,7 +236,7 @@ def _cmd_doctor(inv: LifecycleInvocation) -> int:
     _add_output_flags(parser)
     args = _parse(parser, inv)
 
-    if args.tui and (args.json or args.plain or args.format in {"json"}):
+    if args.tui and (args.json or inv.json_mode or args.plain or args.format in {"json"}):
         raise LifecycleError(
             "--tui cannot be combined with --json or --plain",
             code="E_USAGE",
