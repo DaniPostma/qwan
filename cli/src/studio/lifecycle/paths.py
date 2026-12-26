@@ -466,6 +466,21 @@ def find_repo_root(start: Optional[str | os.PathLike[str]] = None) -> Optional[P
     return None
 
 
+def human_size(num_bytes: int) -> str:
+    value = float(max(0, int(num_bytes)))
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024.0 or unit == "TiB":
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{int(num_bytes)} B"
+
+
+def human_bytes(num_bytes: int) -> str:
+    return human_size(num_bytes)
+
+
 def snapshot_paths(env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
     return {
         "home": str(home_dir(env)),
