@@ -1,0 +1,7 @@
+usr/bin/qwan
+usr/lib/python3/dist-packages/qwan_cli
+usr/lib/python3/dist-packages/qwan-*.dist-info
+usr/share/man/man1/qwan.1 usr/share/man/man1
+usr/share/bash-completion/completions/qwan usr/share/bash-completion/completions
+usr/share/zsh/vendor-completions/_qwan usr/share/zsh/vendor-completions
+usr/share/fish/vendor_completions.d/qwan.fish usr/share/fish/vendor_completions.d

@@ -1,0 +1,146 @@
+.TH QWAN 1 "December 2026" "qwan 2.0.0" "User Commands"
+.SH NAME
+qwan \- self-contained neural retrieval and inference CLI
+.SH SYNOPSIS
+.B qwan
+[\fIGLOBAL-OPTIONS\fR] \fICOMMAND\fR [\fICOMMAND-OPTIONS\fR] [\fIARGS\fR]
+.br
+.B qwan
+\fB-h\fR | \fB--help\fR
+.br
+.B qwan
+\fB-V\fR | \fB--version\fR
+.SH DESCRIPTION
+.B qwan
+is the command-line and terminal user interface (TUI) front end for QWAN,
+a local neural retrieval and inference engine built around the qbin v2
+bank format. The CLI is written in Python and uses Textual for interactive
+screens and Rich for styled console output.
+.PP
+QWAN operates on local files and local processes. It does not require a
+hosted model service, a hosted inference API, or network access for model
+execution. Commands that manage local artifacts operate on project files
+and the local QWAN store.
+.PP
+Interactive commands fall back to plain console output when a full-screen
+terminal is unavailable or when color/JSON output is requested.
+.SH COMMANDS
+.TP
+.B init
+Initialize a QWAN project in the current directory.
+.TP
+.B compile
+Compile a declarative model spec into a qbin v2 bank.
+.TP
+.B train
+Train or fine-tune a local model. The interactive training TUI is available
+through this command.
+.TP
+.B chat
+Start an interactive chat session against a local model.
+.TP
+.B inspect
+Inspect model metadata or tensor data. Subcommands are
+.BR tensors " and " model .
+.TP
+.B doctor
+Check the local environment, installed artifacts, and configuration for
+common problems.
+.TP
+.B install
+Install a model or artifact into the local qwan store.
+.TP
+.B update
+Update QWAN-managed artifacts.
+.TP
+.B serve
+Serve a local model over a local endpoint.
+.TP
+.B bench
+Benchmark model loading, retrieval, or inference operations.
+.TP
+.B config
+Read or modify QWAN configuration. Subcommands include
+.BR get ,
+.BR set ,
+.BR list ,
+.BR unset ,
+and
+.BR edit .
+.TP
+.B models
+List, inspect, verify, and remove locally installed models.
+.TP
+.B pack
+Package a model or project artifact for distribution.
+.TP
+.B studio
+Open the terminal studio workbench for graphs, exploration, training, and
+settings.
+.TP
+.B uninstall
+Remove QWAN-managed artifacts without touching unrelated user files.
+.PP
+Run
+.B qwan \fICOMMAND\fR \fB--help\fR
+for the authoritative options and arguments of a command.
+.SH GLOBAL OPTIONS
+.TP
+.BR -h ", " --help
+Show help for the top-level command or for a subcommand.
+.TP
+.BR -V ", " --version
+Print the QWAN version and exit.
+.TP
+.B --no-color
+Disable colored terminal output.
+.TP
+.B --json
+Emit machine-readable JSON where the command supports it.
+.SH FILES
+.TP
+.I .qwan/
+Project-local QWAN state created by
+.BR init .
+.TP
+.I *.qms
+Declarative model specification files consumed by
+.BR compile .
+.TP
+.I *.qbin
+qbin v2 model banks produced by
+.B compile
+and consumed by runtime commands.
+.SH EXIT STATUS
+.TP
+.B 0
+The command completed successfully.
+.TP
+.B 1
+A command-level error occurred (invalid input, failed validation, or a
+runtime failure).
+.TP
+.B 2
+Command-line usage error.
+.SH EXAMPLES
+.TP
+.B qwan init
+Create a QWAN project in the current directory.
+.TP
+.B qwan compile --spec model.qms --out model.qbin
+Compile a model specification into a local qbin bank.
+.TP
+.B qwan inspect model model.qbin
+Show metadata and structure for a compiled model.
+.TP
+.B qwan doctor
+Run local environment diagnostics.
+.TP
+.B qwan train --tui
+Open the interactive training workbench.
+.SH SEE ALSO
+Product documentation and architecture notes are distributed with the
+repository. Shell completions for bash, zsh, and fish and this manual page
+are installed by the platform packages.
+.SH VERSION
+This manual page documents qwan 2.0.0.

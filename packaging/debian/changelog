@@ -1,0 +1,5 @@
+qwan (2.0.0-1) unstable; urgency=medium
+
+  * Initial release of the qwan 2.0.0 CLI package.
+
+ -- QWAN Maintainers <qwan@users.noreply.github.com>  Sat, 26 Dec 2026 00:00:00 +0000

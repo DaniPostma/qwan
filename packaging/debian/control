@@ -1,0 +1,27 @@
+Source: qwan
+Section: utils
+Priority: optional
+Maintainer: QWAN Maintainers <qwan@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13),
+               dh-sequence-python3,
+               pybuild-plugin-pyproject,
+               python3-all,
+               python3-hatchling,
+               python3-setuptools,
+               python3-wheel
+Standards-Version: 4.7.0
+Homepage: https://github.com/DaniPostma/qwan
+Rules-Requires-Root: no
+
+Package: qwan
+Architecture: all
+Multi-Arch: foreign
+Depends: ${misc:Depends},
+         ${python3:Depends},
+         python3-textual,
+         python3-rich
+Description: self-contained neural retrieval and inference CLI
+ QWAN is a local neural retrieval and inference engine built around the
+ qbin v2 bank format. The qwan command provides project setup, model
+ compilation, training, chat, inspection, diagnostics, serving, and a
+ terminal studio workbench using Textual and Rich.

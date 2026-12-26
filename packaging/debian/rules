@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+# debian/rules for the qwan Python CLI package.
+
+export PYBUILD_NAME = qwan
+export PYBUILD_DESTDIR = debian/tmp
+
+%:
+	dh $@ --with python3 --buildsystem=pybuild
+
+override_dh_auto_test:
+	@echo "Skipping upstream test suite; run pytest with dev extras in CI."
+
+override_dh_auto_install:
+	dh_auto_install
+	install -Dm644 packaging/man/qwan.1 \
+		debian/tmp/usr/share/man/man1/qwan.1
+	install -Dm644 packaging/completions/qwan.bash \
+		debian/tmp/usr/share/bash-completion/completions/qwan
+	install -Dm644 packaging/completions/qwan.zsh \
+		debian/tmp/usr/share/zsh/vendor-completions/_qwan
+	install -Dm644 packaging/completions/qwan.fish \
+		debian/tmp/usr/share/fish/vendor_completions.d/qwan.fish
