@@ -1234,6 +1234,96 @@ user switching distribution methods keeps projects/models/config. Package
 removal leaves user data/projects intact. Exact path mappings and per
 ecosystem obligations are in [`installer-platforms.md`](installer-platforms.md).
 
+---
+
+## 12. Failure and rollback semantics
+
+Failure handling is a normative part of the contract, not an implementation
+detail. Every failure class below defines the required user-visible result,
+exit code, and state guarantee.
+
+| Failure point | Exit | State after failure | Required message content |
+|---|---:|---|---|
+| Invalid flag/env combine | 2 | No mutation, no lock needed | Flag conflict and `--help` hint |
+| Unsupported OS/arch/libc/noexec/no-symlink | 14 | No mutation | Detected platform + supported matrix / remediation |
+| Permission denied/read-only target | 6 | No mutation or full rollback | Path and required permission/prefix suggestion |
+| Prefix busy / stale lock | 5 | No mutation; existing install untouched | Lock path, owner PID, stale-lock guidance |
+| Download/TLS/DNS/timeout/checksum file unavailable | 10 | No mutation; temp cleaned | URL category (secrets redacted) and retry/offline hint |
+| Checksum mismatch | 8 | No mutation; downloaded bytes discarded; prior install works | Expected/actual digest, artifact name |
+| Signature missing/invalid/untrusted (strict) | 8 | No mutation | Key id/fingerprint policy and how to supply trusted key; no artifact execution |
+| Archive malformed/unsafe/oversize | 8 | No mutation; staging cleaned | Member/path or limit violated |
+| Payload manifest/file mismatch/missing/extra | 8 | No mutation; staging cleaned | File path and expected/actual digest/size |
+| Staged launcher probe fails | 8 (or 14 for exec format/platform) | No activation; staging cleaned; prior works | Probe command, exit code, stderr excerpt, platform hint |
+| Existing version with different digest without `--force` | 5 | No mutation | Existing/requested digest and `--force` guidance |
+| Downgrade without `--allow-downgrade` | 5 | No mutation | Current/target versions and explicit flag |
+| Write failure during activation before commit | 1 or 6 | Full reverse restore from backup; old install works | Failed step/path and "rolled back" confirmation |
+| Crash/interrupt during activation | 130/143/129 or next run | Journal-driven recovery restores old state; never half-active | Recovery action performed/pending |
+| Post-commit cleanup warning | 0 with warning | New install committed; stray temp/staging may remain | Warning and safe cleanup command; no false failure |
+| Uninstall non-interactive without `--yes` | 2 | No mutation | Confirmation requirement and `--dry-run` suggestion |
+| Uninstall manifest integrity violation | 8 | No mutation | Offending path/reason, no partial deletion |
+| Rollback target missing/corrupt | 4 / 8 | Active version unchanged; state untouched | Missing file or digest failure |
+| `qwan-studio` no TTY/missing Textual | 12 | No install change; terminal not left in alt screen | Explicit `--help`/`project --plain`/`doctor --plain` hints |
+
+Additional requirements:
+
+- Rollback MUST be attempted on any failure after the first persistent
+  mutation (version directory materialization, backup creation, rc edit,
+  launcher change, `current` swap). If restoration itself fails, keep the
+  journal and backups, print a clear recovery command and paths, and exit
+  non-zero; never delete the backups or claim the old install is intact
+  unless restoration succeeded.
+- Errors during preflight/verification never modify the live install. Errors
+  during activation restore every recorded target in reverse order,
+  including restoring symlink targets (not copied contents), file modes,
+  manifest/state bytes, and rc files. Remove newly created empty directories
+  only if they were created by this transaction.
+- Idempotent retry: after any failed pre-commit attempt, rerunning the same
+  command succeeds without manual cleanup except for genuinely stale locks
+  or permission fixes. After an interrupted commit recovered on next run,
+  rerun reports the consistent state and proceeds normally.
+- No partial success claims: if the new version is not active and verified,
+  output MUST NOT say "installed", "updated", or "upgraded". If cleanup after
+  a committed upgrade warns, the install is valid and the warning is separate.
+- A failed upgrade leaves `state.json` naming the prior current version and
+  allows immediate `qwan-studio` use. A failed rollback leaves the active
+  version and previous pointer unchanged.
+- Update cache corruption is non-fatal to a fresh network install (redownload
+  or fail transport `10`); cached artifacts are verified again before every
+  activation and never trusted because they were previously downloaded.
+
+---
+
+## 13. Contract summary and conformance
+
+Conformance requirements and the release test matrix are normative in
+[`installer-testing.md`](installer-testing.md). At minimum, every installer
+implementation (shell, product update flow, and package recipes) MUST
+demonstrate:
+
+1. `qwan-studio` with no args opens the full-screen Studio TUI on a TTY and
+   exits `12` without corrupting the terminal in headless environments.
+2. `qwan-studio --help`, `--version`, `doctor`, `update`, and `project`
+   behave per Section 3, including exit codes and delegation within the same
+   bundled payload.
+3. Prebuilt-only operation: no compiler/build tool/package manager/pip/npm
+   invocation exists on any install/update path.
+4. Checksum is always verified; signature is verified under the default
+   network policy and strict/trusted-key paths; all failures are exit `8`
+   with no activation.
+5. Install is idempotent, upgrade retains a verified rollback target, and
+   rollback/uninstall are manifest-driven and reversible for user data.
+6. PATH and completion blocks are marker-managed, idempotent, shell-correct,
+   and removable without touching user content.
+7. Dry-run performs no mutation or network access and reports a complete plan.
+8. Platform detection and artifact selection reject unsupported combinations
+   with exit `14`, including WSL1, native Windows shells, musl, and wrong
+   architectures.
+9. Permissions and archive safety reject traversal, symlinks, setuid, huge
+   payloads, root-without-intent, and unmanaged paths before activation.
+10. Package-manager recipes deliver command, completion, and man-page parity
+    without rc edits, user-prefix installs, or post-install compilation.
+
+
 
 
 
