@@ -1,257 +1,150 @@
-# A15 Report — Training / Self-Supervision
+# A15 Report — Command: Init (`qwan init` / `qwan new`)
 
-## Scope and assumptions
+Run 2 / Wave 3. This replaces the historical Run 1 A15 report (training) at
+the same path, per the Run 2 shared report convention.
 
-Owned paths written: `src/train/**` and this report only. No build, compile,
-test, check, lint, or git command was run (swarm rules). All code is C++17
-standard library only, no third-party dependencies, no TODO stubs.
+## Scope
 
-`docs/spec/neural-ir.md`, `docs/spec/tokenizer.md`, and A14 runtime headers
-were not present when this pass ran, so the training stack is self-contained:
-parameters are flat `std::vector<float>` records (`Parameter { name, values,
-grad }`), and integration with A14/model execution is callback-based. The
-checkpoint bridge follows the available `docs/spec/qbin-v2.md` byte layout.
+Owned paths written:
 
-## Files
+- `cli/src/commands/init/__init__.py`
+- `cli/src/commands/init/models.py`
+- `cli/src/commands/init/validation.py`
+- `cli/src/commands/init/templates.py`
+- `cli/src/commands/init/scaffold.py`
+- `cli/src/commands/init/cli.py`
+- `cli/src/commands/init/wizard.py`
+- `docs/swarm/A15-report.md`
 
-- `src/train/types.hpp` — `Parameter`, `SparseGradient`, deterministic
-  `SplitMix64` PRNG (uniform, unbiased index, Box-Muller Gaussian, sub-seed
-  mixing).
-- `src/train/checksum.hpp` — CRC32C (Castagnoli) and CRC32 (IEEE) matching
-  qbin v2 section 5 (test vectors `0xE3069283` / `0xCBF43926`).
-- `src/train/optimizer.hpp/.cpp` — SGD (momentum, Nesterov, L2 weight decay),
-  Adam, AdamW, optional sparse gradients, clipping, state reset/snapshot/restore.
-- `src/train/lr_schedule.hpp/.cpp` — schedules and validation.
-- `src/train/grad_accum.hpp/.cpp` — gradient accumulator.
-- `src/train/self_supervised.hpp/.cpp` — MLM objective, causal masked-shift
-  objective, cross-entropy forward/backward, collation/batching.
-- `src/train/training_loop.hpp/.cpp` — `Trainer` and callback hooks.
-- `src/train/checkpoint_bridge.hpp/.cpp` — deterministic qbin-compatible
-  checkpoint container + inner section bundle.
+No build, compile, run, test, check, lint, or git command was executed. No
+files outside the owned paths were touched. `docs/spec/cli-*.md` (A01 stack
+gate) was not present when this module was written, so the package is
+self-contained and relies only on the standard library plus Rich/Textual as
+required by the Run 2 provisional stack. No external AI/model/inference
+dependencies or network calls are used anywhere (git init is a local optional
+subprocess).
 
-## Optimizer equations
+## Files and responsibilities
 
-`OptimizerConfig` selects `SGD`, `Adam`, or `AdamW`; global step counter `t`
-starts at 0 and increments once per `step()` call (bias correction uses the new
-value `t = 1, 2, ...`). `set_step_count` and `reset_state` are explicit.
+| File | Contents |
+|---|---|
+| `models.py` | Dataclasses (`TemplateInfo`, `ModelSettings`, `InitOptions`, `ResolvedProject`, `PlannedFile`, `InitResult`), template catalogue/aliases, error types (`InitError`, `ValidationError`, `ScaffoldError`), defaults. No I/O or third-party imports. |
+| `validation.py` | Project/model name validation and derivation, QMS reserved-keyword checks, Windows reserved device names, numeric bounds (`vocab_size` >= 268, dims, epochs, batch, seed, lr), single-line description validation, relative local dataset/checkpoint path validation (rejects URLs, absolute paths, `~`, backslashes, `..`, control chars), target resolution (cwd/name/`--dir`), non-empty directory guard unless `--force`, `resolve_project()`. |
+| `templates.py` | Deterministic generators for `model.qms` (four templates), `qwan.toml`, `README.md`, `docs/README.md`, `docs/dataset.md`, `data/README.md`, `.gitignore`. QMS and TOML string escaping; tokenizer blocks keep `vocab_size == 268 + merge_count`. |
+| `scaffold.py` | `plan_project()` (validate + compute file actions create/overwrite without writes), `write_plan()` (atomic temp-file + `os.replace` writes, directory tracking, dry-run reporting, progress callback), `execute_init()`, `_git_init()` (optional `git init --quiet`, detects existing `.git`, reports missing/failed git as an error), `plan_summary()`. |
+| `cli.py` | `argparse` interface for `init` and `new`, registration hook `register()`/`register_commands()` + `add_command_parser()`, standalone `build_parser()`/`main()`, `namespace_to_options()`, `run_from_namespace()`, Rich output (summary table, planned files, created files, warnings, errors panel, next steps) with plain-text fallback when Rich is absent. |
+| `wizard.py` | Full-screen Textual `InitWizardApp`: 5 steps (Project → Template → Model → Options → Review), live stepper, step `ProgressBar`, template-specific field visibility (language-model/classifier/embedding/blank), per-step validation with an error box, review of planned files + dataset hints, write progress bar, final summary/error panel, Back/Next/Create/Finish/Cancel. |
+| `__init__.py` | Public exports; lazy `run_wizard()` wrapper so Textual is never imported by non-interactive commands. |
 
-Notation: `p` parameter, `g` gradient, `lr`, `wd = weight_decay`,
-`mu = momentum`, `b1 = beta1`, `b2 = beta2`, `eps`.
+## Command interface
 
-- Weight decay: for SGD/Adam, `g_eff = g + wd * p` (L2). For AdamW, or when
-  `decouple_weight_decay = true`, decay is decoupled:
-  `p <- p - lr * wd * p`, then the update uses the raw `g`.
-- SGD:
-  - no momentum: `p <- p - lr * g_eff`
-  - momentum: `m <- mu * m + g_eff`; `eff = m`
-  - Nesterov: `m <- mu * m + g_eff`; `eff = g_eff + mu * m`;
-    `p <- p - lr * eff`.
-- Adam / AdamW:
-  - `m <- b1 * m + (1 - b1) * g_eff`
-  - `v <- b2 * v + (1 - b2) * g_eff^2`
-  - `m_hat = m / (1 - b1^t)`, `v_hat = v / (1 - b2^t)`
-  - `p <- p - lr * m_hat / (sqrt(v_hat) + eps)`
-- Sparse gradients (`step(params, sparse_grads)`): a non-empty
-  `SparseGradient` replaces the dense gradient for that parameter; only listed
-  indices update `p`, `m`, `v` (decoupled decay still applies to every element
-  of that parameter). Duplicate indices in a sparse gradient update
-  sequentially; index bounds and finite values are validated. Dense gradients
-  are clipped; sparse values are not clipped (caller scales beforehand).
-- Clipping (`Optimizer::clip_gradients`, also applied at the start of `step`):
-  elementwise clamp to `[-max_grad_value, max_grad_value]` when
-  `max_grad_value > 0`, then global L2 norm rescale to `max_grad_norm` when
-  `max_grad_norm > 0`. Return value is the global norm after value clamp and
-  before norm rescale (double accumulation).
-- Per-parameter buffers live in `OptimizerParamState { name, size, m, v }`;
-  `snapshot_state()` / `restore_state()` validate buffer sizes and reject
-  non-finite moments (and negative `v`). State is keyed positionally by
-  parameter index and reset if name/size changes. SGD with momentum 0 keeps an
-  empty `m`; Adam/AdamW keep `m` and `v` of length `size`.
+Registered subcommands (both attach `func=run_from_namespace` and
+`init_command`):
 
-## Learning-rate schedules
+```text
+qwan init [NAME] [--name NAME] [-d/--dir PATH] [-t/--template TEMPLATE]
+          [--model-name IDENT] [--description TEXT]
+          [--vocab-size N] [--dim N] [--layers N] [--seq-len N]
+          [--num-classes N] [--embedding-dim N] [--feature-dim N]
+          [--hidden-dim N] [--epochs N] [--batch-size N] [--lr FLOAT]
+          [--seed N]
+          [--dataset REL_PATH] [--checkpoint REL_PATH] [--train|--no-train]
+          [--git|--no-git] [--force] [--dry-run]
+          [--non-interactive] [--wizard]
 
-`LRScheduler::value_at(step)` is pure/deterministic, where `step` is the
-0-based optimizer step index (completed updates). Warmup (when
-`warmup_steps > 0`) ramps linearly as
-`base_lr * (step + 1) / warmup_steps` for `step < warmup_steps` (non-zero first
-step, reaches `base_lr` at `step = warmup_steps - 1`). Post-warmup formulas use
-`min_lr` as floor and are clamped to `[min_lr, base_lr]`.
+qwan new ...   # same options; requires NAME or --dir (no implicit cwd target)
+```
 
-- `Constant`: `base_lr`.
-- `LinearWarmupDecay`: warmup, then linear from `base_lr` to `min_lr` over
-  `total_steps - warmup_steps`.
-- `Cosine`: warmup, then
-  `min_lr + 0.5*(base_lr-min_lr)*(1 + cos(pi * progress))`.
-- `CosineWarmRestarts`: optional warmup, then cycles of length
-  `restart_period * restart_mult^i` from `base_lr` to `cycle_min_lr`
-  (period multiplier 1 is handled as equal fixed cycles).
-- `StepDecay`: warmup, then `base_lr * decay_rate^floor((step-warmup)/decay_steps)`.
-- `InverseSqrt`: warmup, then `base_lr * t^(-power)` with `t = step - warmup + 1`
-  (default `power = 0.5` gives `base_lr / sqrt(t)`).
+Semantics:
 
-`validate_lr_schedule` checks finite/nonnegative rates, `min_lr <= base_lr`,
-`total_steps >= 1` for linear/cosine, `decay_steps >= 1` and
-`decay_rate in (0,1]` for step decay, `restart_period >= 1`,
-`restart_mult >= 1`, `cycle_min_lr <= base_lr` for warm restarts, and
-`power > 0` for inverse sqrt.
+- `qwan init NAME` → `./NAME`; `qwan init` (no name/dir) → current directory
+  (requires `--force` if non-empty). `--dir PATH` overrides location; name
+  defaults from the directory basename when valid.
+- Templates: `language-model` (aliases `lm`, `llm`, `text`), `classifier`
+  (`classification`, `classify`), `embedding` (`embeddings`, `embed`),
+  `blank` (`minimal`, `empty`).
+- `--dry-run` validates and prints planned create/overwrite actions + file
+  sizes without touching disk (and reports `would_initialize` for `--git`).
+- `--non-interactive` never launches the wizard, even on a TTY. On an
+  interactive TTY without `--non-interactive`/`--dry-run`, the Textual wizard
+  launches; `--wizard` forces it. `--wizard` + `--non-interactive` is a usage
+  error (exit 2).
+- `--force` allows writing into a non-empty directory and reports
+  `overwrite` for existing generated files; files not in the plan are never
+  deleted or modified.
+- `--git` runs `git init --quiet` after files are written; an existing `.git`
+  is reported as `already_initialized`; missing git/failed init is an error
+  while leaving written files in place.
+- Exit codes: `0` success, `1` scaffold/git/unexpected failure, `2` usage or
+  validation error, `130` wizard cancelled.
+- Validation errors are collected and printed together (Rich error panel or
+  plain lines) without a traceback.
 
-## Gradient accumulator
+## Integration contract for A44 / `qwan_cli.main`
 
-`GradAccumulator` owns per-tensor buffers registered with
-`bind(params)` or `bind(names, sizes)` and lazily binds on first
-`accumulate_all` when empty.
+```python
+from commands import init as init_cmd  # with cli/src on sys.path
+init_cmd.register(subparsers)          # attaches "init" and "new"
+# both parsers set args.func = run_from_namespace; call:
+code = args.func(args)                 # returns int exit code
+```
 
-- `accumulate(i, grad, count, scale)` / `accumulate_all(params, scale)` adds
-  `grad * scale * loss_scale`; `accumulate_all` increments the microbatch count
-  by 1 (for manual per-tensor use call `end_microbatch()`).
-- `at_step_boundary()` is `micro_steps >= accumulation_steps`.
-- `finalize(params, force)` requires the boundary unless `force`, writes
-  `grad = buffer * (average ? 1/micro_steps : 1)` plus optional i.i.d. Gaussian
-  `grad_noise_std` per scalar from the deterministic PRNG, updates per-tensor
-  bookkeeping (`accumulate_calls`, `last_step_calls`, `total_accumulate_calls`,
-  `last_l2_norm`, `last_max_abs`, `touched`), zeros buffers and resets
-  `micro_steps`. Returns true only when gradients were written.
-- `zero()` clears buffers/micro count/per-step bookkeeping; `reset()` also
-  resets total counters and reseeds noise to `grad_accum.seed`. RNG state and
-  noise draw counter are exposed for checkpoint determinism.
+Also available: `init_cmd.add_command_parser(subparsers, "init")`,
+`init_cmd.build_parser()`, `init_cmd.main(argv)`,
+`init_cmd.execute_init(InitOptions)`, `init_cmd.plan_project(...)`,
+`init_cmd.write_plan(...)`, `init_cmd.resolve_project(...)`, and
+`init_cmd.run_wizard(...)` (lazy Textual import). The package uses relative
+imports only, so it works as `commands.init` (namespace package under
+`cli/src/commands/` without requiring `commands/__init__.py`).
 
-## Self-supervised objectives
+## Generated project layout
 
-### MLM
+```text
+<project>/
+├── model.qms        # qms 2.0 spec for the chosen template
+├── qwan.toml        # schema = 1 project/config/train defaults
+├── README.md        # files, next steps, template notes
+├── .gitignore       # compiled/, *.qbin, out/, data/*, .qwan/, Python/editor files
+├── docs/
+│   ├── README.md
+│   └── dataset.md   # template-specific record-layout guide
+└── data/
+    └── README.md    # template-specific dataset hints
+```
 
-`MLMConfig { vocab_size, mask_token_id, pad_token_id, ignore_index,
-mask_prob, seed, protect_pad, ensure_at_least_one_mask, protected_token_ids }`.
+Template spec generation:
 
-- `mask_mlm_example(tokens, cfg, seed, optional explicit_positions)`:
-  eligible positions exclude pad (when `protect_pad`) and
-  `protected_token_ids`. With explicit positions, out-of-range throws,
-  duplicates are removed/sorted, ineligible positions are skipped. Otherwise
-  each eligible position is selected if `u < mask_prob`; if none selected and
-  `ensure_at_least_one_mask`, one candidate is chosen uniformly using an extra
-  draw.
-- Deterministic seed use: selection draws from a `SplitMix64(seed)` stream; a
-  separate `SplitMix64(mix(seed, 0x5245504C414345))` stream drives replacement
-  for selected positions in ascending order.
-- 80/10/10 replacement per selected position: `r < 0.8` -> `mask_token_id`
-  (`MaskPolicy::Mask`), `r < 0.9` -> uniform vocab token in `[0, vocab_size)`
-  (`Random`), else original token kept (`Keep`). `labels[pos]` is the original
-  token for selected positions; all other labels are `ignore_index`.
-- `collate_mlm_batch(sequences, cfg, seed, step, max_len)`: per-sample mask
-  seed is `mix(mix(seed, cfg.seed), mix(sample_index, step))`; truncates to
-  `max_len` when nonzero; pads with `pad_token_id`, label `ignore_index`,
-  attention 0. `seq_len` is `max_len` when given, otherwise longest sequence.
-  Attention is 1 only for in-sequence non-pad tokens.
+- `language-model`: tokenizer block + `token_embed`, `rms_w`, residual
+  `rmsnorm`/`linear`/`add` blocks (controlled by `--layers`), output head,
+  `cross_entropy` loss, optional `train` block (`adamw`, dataset/checkpoint).
+- `classifier`: tokenizer block + two-layer dense MLP
+  (`linear` → `gelu` → `linear`) with `cross_entropy` over integer targets and
+  optional `train` block.
+- `embedding`: tokenizer block + embedding table + RMSNorm, output
+  `embeddings`; inference-only (no train block).
+- `blank`: minimal numeric `linear` graph with no tokenizer/training plan.
 
-### Causal / next-token
+All templates declare valid `qms 2.0` models with `zeros()`/`ones()` tensor
+placeholders, unique tensor/input/node/output names, and consistent
+`vocab_size`/`tokenizer.dim`/`embedding.dim` attributes.
 
-`masked_shift(tokens, cfg, input_ids, labels)` sets input to `tokens[0..T-2]`
-and labels to `tokens[1..T-1]`, replacing targets equal to `ignore_index` (or
-`pad_token_id` when `ignore_pad_targets`) with `ignore_index`.
-`collate_causal_batch(sequences, cfg, max_len)` caps shifted positions per
-sample at `max_len`, pads with `pad_token_id` / `ignore_index` / mask 0, and
-`causal_loss_grad` enforces `vocab == cfg.vocab_size`.
+## Open items / notes
 
-### Cross-entropy and batching
-
-`cross_entropy_loss_grad(logits, rows, vocab, labels, ignore_index,
-grad_logits, accumulate_grad)` computes numerically stable softmax
-cross-entropy (max-subtracted, double accumulation) averaged over valid
-(non-ignored) rows. Gradient is `(softmax - onehot) / valid_tokens`; rows with
-`ignore_index` contribute neither loss nor gradient. Out-of-range labels throw
-`std::invalid_argument`; zero valid rows yields loss 0 and zeroed gradients in
-overwrite mode. When `grad_logits == nullptr`, only the loss is computed.
-
-`shuffle_indices(indices, seed)` is deterministic Fisher-Yates.
-`make_batches(n, batch_size, shuffle, seed, drop_last)` returns deterministic
-index chunks and throws on `batch_size == 0`.
-
-## Trainer and integration with A14
-
-`TrainerConfig` selects `ObjectiveKind::MLM` or `Causal`, seed, epochs, batch
-size, sequence cap, shuffle/drop_last, log cadence, early stopping, history,
-periodic checkpointing, and embeds `GradAccumConfig`, `OptimizerConfig`,
-`LRScheduleConfig`. `vocab_size` is synchronised with the active objective;
-mismatched nonzero vocab values are rejected. `config.seed` drives shuffling,
-masking and eval masks; `grad_accum.seed` drives noise.
-
-`ModelHooks` is the A14/model boundary:
-
-- `forward(const TokenBatch&, std::vector<float>& logits)` fills
-  `[batch*seq*vocab]` row-major logits.
-- `backward(const std::vector<float>& grad_logits)` writes the microbatch
-  gradient into the bound `Parameter::grad` arrays (Trainer zeroes grads before
-  each microbatch; existing grads are therefore zero on entry).
-- optional `set_mode(bool training)` toggles train/eval.
-
-`Trainer` owns optimizer/scheduler/accumulator and refers to external
-parameters (`std::vector<Parameter>&`). Per optimizer step it sets
-`lr = scheduler.value_at(optimizer.step_count())`, finalizes/averages
-microbatches, optimizes (including clipping), logs a token-weighted mean loss
-record, and updates the step counter. `train()` runs epochs from `next_epoch()`
-to `max_epochs`, evaluates when `evaluate_each_epoch && !eval_data.empty()`,
-tracks best eval loss with `early_stop_min_delta` / `early_stop_patience`, and
-saves periodic checkpoints. `train_epoch`, `train_microbatch`, `flush_gradients`
-and `evaluate` are also exposed separately. Partial accumulation at epoch end is
-forced into one final step so epochs end on an optimizer boundary.
-
-Checkpoint hooks (`CheckpointHooks { save, load }`) override default
-`CheckpointBridge` file I/O when supplied. `export_checkpoint` /
-`import_checkpoint` snapshot parameters (values only), optimizer config/states,
-schedule config, step, next epoch, early-stop state, and gradient-noise RNG
-state/draw count. Resume validates count/size/names positionally (parameter
-order must match because optimizer state is positional), restores configs and
-step, rebinds the accumulator, and resumes at the saved next epoch. Periodic
-checkpointing mid-epoch records the current epoch so resume replays that epoch
-from its start with restored weights/optimizer state. `train()` also saves on
-early stop when a sink exists.
-
-A14 integration note: map A14 tensor storage to `Parameter` views (name +
-values + grad) or copy in/out around `forward`/`backward` hooks; the trainer
-needs no A14 headers. Because A14 headers were absent, no direct A14 include is
-used and no `include/qbin/` changes were made.
-
-## Checkpoint bridge format
-
-`CheckpointBridge::serialize` emits a full qbin-v2-layout stream:
-
-- 128-byte header: magic `QWBIN2\0\0`, version 2.0, `header_size=128`,
-  flags `0x0F` (LE, ZERO_COPY_CLEAN, STRICT_CHECKSUMS, DETERMINISTIC_BUILD),
-  checksum alg 1 (CRC32C), `directory_offset=128`, `directory_size=4*64`,
-  `created_unix=0`, `feature_bits=0`, `first_section_offset=align64(128+dir)`,
-  header CRC32C with field zeroed, reserved fields zero.
-- 64-byte directory entries, sorted by offset (ascending section IDs), kind 1
-  (Metadata), flags `REQUIRED|BLOB = 3`, alignment 64, payload version 1,
-  payload CRC32C and CRC32. Gaps are zero-padded to 64-byte alignment.
-- Sections (payload version 1 each):
-  - 256 Metadata: version, `step`, `epoch`, sorted metadata key/value strings.
-  - 257 Optimizer: `OptimizerConfig`, step-state count, per-state name, size,
-    `m` and `v` buffers (validated sizes/finite values).
-  - 258 Schedule: full `LRScheduleConfig`.
-  - 259 Parameters: named `float` parameter values.
-- 64-byte footer: magic `QWFTR2\0\0`, copies of directory/file metadata,
-  `file_crc32c` over `[0, footer_offset)`, `footer_crc32c` with field zeroed,
-  end magic `QEND2\0\0\0`.
-
-`deserialize` validates every magic/version/flag/reserved field, header,
-directory, footer, file and section CRCs, alignment/ordering/non-overlap/zero
-padding, payload versions, required-section presence, unknown required section
-rejection, and exact payload consumption. No timestamps or host pointers are
-emitted, so equal `CheckpointState` produces byte-identical output.
-
-`serialize_section_payload` / `deserialize_section_payload` provide a
-self-contained inner bundle (magic `QWCKPT1\0`, version 1.0, four 24-byte
-section entries with size/CRC32C/CRC32 table followed by concatenated payloads
-and a trailing CRC32C) for embedding the checkpoint in an existing qbin
-extension section; it reuses the same section encoders/decoders.
-
-## Open items / integration notes
-
-1. `docs/spec/neural-ir.md`, `docs/spec/tokenizer.md`, A14 headers and
-   `include/qbin/` were not present; APIs use the self-contained
-   `Parameter`/`TokenBatch` shapes documented above.
-2. No end-to-end compile/test was performed per swarm rules; integration
-   should verify build discovery (`src/train/**` wildcard already planned in
-   root build files) and any A14 tensor-to-`Parameter` adapter.
-3. Trainer resume assumes stable parameter ordering and names across
-   checkpoints; changing parameter order requires remapping before
-   `import_checkpoint`.
+1. A01 `docs/spec/cli-*.md` (especially `cli-stack.md`) was absent; CLI flag
+   names, exit codes, config schema `qwan.toml`, and `qwan.toml` key layout
+   are proposals that A44 may reconcile with the stack/command specs and
+   other commands (`config`, `compile`, `train`). All defaults live in
+   `models.py` / `cli.py` for easy adjustment.
+2. `qwan.toml` is generated without `tomllib` parsing so the module stays
+   compatible with Python 3.10+; keys use deliberate `[project]`, `[paths]`,
+   `[model]`, `[dataset]`, `[train]` tables.
+3. Textual wizard API is written against current Textual (`Select.Changed`,
+   `ProgressBar.update`, `Button.Pressed`, `$text-muted`/`$primary`/`$error`
+   theme variables). It has not been run in a terminal per swarm rules; QA
+   should smoke-test the five steps and Cancel/Finish paths.
+4. LM/classifier templates include a `train` block pointing at
+   `data/train.bin` by default; use `--no-train` when compiling before data
+   exists if the compiler enforces dataset presence at compile time.
+5. Rich is treated as optional at runtime with a plain-text fallback; Textual
+   is imported only when the wizard is actually launched, with a clear error
+   suggesting `--non-interactive` if it is missing.
