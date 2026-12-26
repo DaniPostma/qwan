@@ -339,3 +339,147 @@ what may be replaced, rolled back, or removed. It records:
 The manifest MUST NOT contain secrets, bearer tokens, embedded URL
 credentials, or private keys. URL query strings are redacted to scheme, host,
 and path in the recorded source label.
+
+---
+
+## 5. Release artifact, checksum, and signature contract
+
+### 5.1 Canonical artifact
+
+Every release MUST publish per-platform prebuilt tar archives named:
+
+```text
+qwan-studio-<version>-<os>-<arch>.tar.gz
+```
+
+- `<version>` is the exact release semantic version without a leading `v`
+  (`2.0.0`, `2.1.0-rc.1`).
+- `<os>` is `linux` or `macos`.
+- `<arch>` is `x86_64` or `arm64`.
+- Archives are gzip-compressed POSIX/ustar-compatible tar files with one
+  top-level directory named after the artifact stem. No absolute paths, `..`
+  components, device files, setuid/setgid bits, hard links, or symlinks
+  escaping the archive root are permitted. Symlinks inside a payload are
+  rejected by the installer extraction policy; the artifact carries regular
+  files only.
+- Artifact contents MUST be deterministic for a given source revision and
+  toolchain: sorted entries, normalized modes (`0755` executable, `0644`
+  other files, `0755` directories), fixed mtime (`SOURCE_DATE_EPOCH` or
+  release mtime), normalized owner/group (`0:0` in archive metadata), and no
+  timestamps/random IDs in generated metadata.
+
+The complete required content, manifest JSON schema, release manifest,
+signing formats, and package-manager mappings are normative in
+[`installer-artifacts.md`](installer-artifacts.md). At minimum the archive
+contains the relocatable payload tree from Section 4.2, a payload
+`manifest.json`, completion assets for bash/zsh/fish, manual pages, and any
+license/notice files required for redistribution.
+
+### 5.2 Prebuilt rule
+
+The archive is produced only by the release pipeline on trusted build hosts.
+The installer MUST NOT synthesize, rebuild, patch binaries, install Python
+packages, or run package manager hooks to complete missing artifact content.
+If an artifact lacks a required launcher, bundled runtime, or declared file,
+the installer rejects it with exit `8` (integrity) or `14` (platform
+incompatibility) and leaves the existing installation intact. There is no
+source-build fallback.
+
+### 5.3 Checksum contract
+
+- SHA-256 is REQUIRED for every published artifact and for every file listed
+  in the payload `manifest.json`.
+- The release publishes `SHA256SUMS` in the release base alongside the
+  artifact and bootstrap script. Lines are canonical lowercase
+  `<64-hex><two spaces><filename>`, sorted by filename, with LF endings.
+  CRLF, duplicate filenames, comments other than `#` lines, malformed digests,
+  and path-bearing names are rejected for new releases; the installer's
+  compatibility parser MAY accept legacy `digest *filename` and BSD
+  `SHA256 (file) = digest` formats but MUST normalize and validate the digest
+  and exact base filename.
+- The artifact filename in the checksum entry MUST equal the artifact's base
+  filename selected for the detected platform; directory prefixes or `./`
+  are stripped before comparison but traversal-bearing paths are rejected.
+- A user may pin the digest directly with `--sha256 HEX` or `QWAN_SHA256`.
+  A directly supplied digest MUST be a 64-hex SHA-256 and is checked even if
+  the checksum file is also available. Conflicting values between pinned
+  digest and checksum/signature input fail with exit `8`.
+- The installer MUST compute the digest over the exact downloaded bytes
+  before extraction. Streaming verification into extraction is allowed only
+  if extraction is entirely inside private staging and no file is activated
+  until the full digest matches; the reference flow verifies the completed
+  file first.
+- Hash tool selection MUST use available SHA-256 implementations
+  (`sha256sum`, `shasum -a 256`, `openssl dgst -sha256`, `sha256`) and fail
+  with exit `1`/`8` if none is available or the tool output is malformed.
+  Tools MUST not be downloaded by the installer.
+
+### 5.4 Signature and trust hooks
+
+- Release checksum files MUST carry a detached Ed25519 signature
+  (`SHA256SUMS.sig`, format in `installer-artifacts.md`). The signature is
+  over the exact bytes of `SHA256SUMS`; it is verified against trusted public
+  keys before the signed checksum entry is used.
+- The installer ships with at least one pinned release public-key fingerprint
+  for the official channel, or fetches it through the same signed bootstrap
+  distribution in a way documented by the release (for example a signed
+  installer script with embedded key). Key selection is by key id/fingerprint
+  and MAY include multiple active keys for rotation.
+- Default policy:
+  - Official HTTPS `curl | sh` and `--version` installs MUST verify the
+    checksum-file signature with a pinned/trusted key. Missing, unknown,
+    expired, or invalid signatures fail with exit `8` unless the user
+    explicitly selects a local/offline override.
+  - `--trusted-keys FILE` / `QWAN_TRUSTED_KEYS` supplies an Ed25519 public-key
+    file or JSON trust store using the format in `installer-artifacts.md`.
+    Multiple keys MAY be supplied; at least one trusted key must verify the
+    checksum signature.
+  - `--require-signature` forces the default strict policy and makes absence
+    of a signature an error even for local paths.
+  - `--no-signature` is an explicit, high-visibility opt-out for air-gapped
+    staging or mirrored artifacts. It MUST still verify SHA-256, MUST print a
+    warning to stderr naming the unsigned artifact, and MUST NOT be implied by
+    any other flag. It is never allowed for an official network default.
+- Signing keys are never bundled into the artifact or installed client.
+  Verification uses public keys only. Revocation/rotation is handled by
+  publishing a new signed key set and installer script; old keys are retired
+  in a release note and trust-store update.
+- Signature availability MUST NOT break offline local installs that pass an
+  explicit trusted key or `--no-signature` with a pinned digest. The exact
+  trust algorithm and canonical key encoding live in
+  [`installer-artifacts.md`](installer-artifacts.md).
+
+### 5.5 Verification order
+
+The reference flow MUST perform checks in this order and stop at the first
+failure:
+
+1. Parse flags/environment and reject conflicting or unsafe combinations.
+2. Detect platform, architecture, libc/terminal constraints, and validate the
+   target prefix and writable directories.
+3. Acquire the install lock (unless pure `--dry-run`).
+4. Resolve release/version/artifact URL and checksum source without executing
+   anything from the artifact.
+5. Download artifact, checksum file, and signature into a private temporary
+   directory (`mktemp -d`, mode `0700`, cleaned by trap).
+6. Verify SHA-256 of the artifact against the user-pinned digest and/or the
+   selected checksum entry.
+7. Verify the checksum signature against the trusted key set (unless policy
+   explicitly allowed an unsigned local override).
+8. Extract into private staging after archive-member safety checks; reject
+   unsafe entries, oversize archives, or count/size limit violations.
+9. Validate payload `manifest.json`, verify every listed payload file digest
+   and size, reject unlisted extra files, and normalize modes.
+10. Check compatibility metadata (minimum OS, bundled runtime, required
+    files/features) before touching the active tree.
+11. Install the version tree into `$LIB_DIR/versions/<version>`, then verify
+    `qwan-studio --version` and `qwan-studio --help` from the staged launcher.
+12. Atomically activate `current`, update launchers, PATH/completion blocks,
+    and ownership manifest; commit transaction.
+13. Clean up temporary/staging data and prune obsolete versions per policy.
+
+Failure before step 12 MUST restore every modified path and leave the prior
+installation fully functional. Failure at the commit boundary MUST be
+recoverable from the transaction journal so the next invocation reports and
+repairs a consistent state.
+
