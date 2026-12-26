@@ -916,4 +916,139 @@ command with a stable action id and appear in help. Destructive screen actions
 a confirm modal defaulting to Cancel, except where a documented non-destructive
 toggle is reversible with undo/toast.
 
+---
+
+## 5. Widget inventory and required states (A08 contract)
+
+### 5.1 Widget contract
+
+Every A08 widget is a reusable, view-agnostic unit that consumes semantic tokens
+and typed props, never reads config files, spawns processes, or calls backends
+directly. Views pass data and callbacks. Each widget MUST expose:
+
+```python
+class WidgetState(str, Enum):
+    DEFAULT="default"; HOVER="hover"; FOCUS="focus"; ACTIVE="active"
+    SELECTED="selected"; DISABLED="disabled"; LOADING="loading"
+    ERROR="error"; EMPTY="empty"; READONLY="readonly"; STALE="stale"
+
+@dataclass(frozen=True)
+class WidgetSpec:
+    id: str                          # stable kebab id, e.g. "retrieval.candidate-table"
+    role: str                        # "button" | "table" | "dialog" | ...
+    label: str                       # visible/accessible name
+    description: str                 # accessible summary/what it shows
+    states: frozenset[WidgetState]   # states this widget supports
+    keyboard: tuple[KeyBinding, ...]
+    mouse: tuple[MouseBinding, ...]
+    actions: tuple[ActionSpec, ...]  # palette/command parity
+    tokens: tuple[str, ...]          # semantic tokens consumed (no raw values)
+
+class StudioWidget(Protocol):
+    def apply_theme(self, theme: ThemeTokens, tier: ColorTier, glyphs: GlyphSet) -> None: ...
+    def set_state(self, state: WidgetState, *, reason: str | None = None) -> None: ...
+    def accessible_summary(self) -> str: ...  # never color-only; includes counts/state words
+    def on_view_enter(self) -> None: ...
+    def on_view_leave(self) -> None: ...
+```
+
+Rules: (1) **No literal colors/glyphs** outside theme/glyph modules; (2) all
+interactive widgets implement `DEFAULT/HOVER/FOCUS/ACTIVE/DISABLED` (plus
+`READONLY` for inputs, `LOADING/ERROR/EMPTY` where data-backed) and expose a
+visible or accessible state change for each; (3) every pointer binding has a
+keyboard binding or palette action; (4) disabled widgets are skipped by Tab and
+never focusable; (5) widgets clip safely at any allocated rectangle, including
+width 0/height 0 (render nothing, no crash); (6) data updates preserve focus,
+selection, and scroll unless the selected item disappeared; (7) errors are
+contained to the widget pane with details logged, never raised into the shell;
+(8) all user-facing labels use sentence case and all durations/counts format
+deterministically; (9) widget chrome colors are never the only carrier of
+selection/error/focus; (10) `Textual` imports stay lazy inside optional UI
+modules so core view-model/widget sources remain importable without Textual or
+Rich and tests can assert state without a terminal.
+
+State requirement codes used below:
+**D**=default · **H**=hover · **F**=focus-visible · **A**=active/selected ·
+**P**=pressed/flash · **X**=disabled · **L**=loading · **E**=error ·
+**M**=empty · **R**=read-only · **S**=stale. A widget listed with a code MUST
+render a distinct, documented visual + accessible form for that state;
+"hover" may be a no-op only where explicitly marked "—".
+
+### 5.2 Shell, navigation, and overlay widgets
+
+| Widget (A08 id) | Required states | Contract highlights |
+|---|---|---|
+| **WorkspaceFrame** (`shell.workspace-frame`) | D, F, L, E, M | Owns layout regions, focus ring routing, resize floor, skeleton shell while loading, contained fatal-error panel, no-project empty state. Never blocks input during motion. |
+| **TopBar** (`shell.top-bar`) | D, H, F, A, X, L, S | Brand/project/profile/commands; rule gradient only live truecolor; `running`/`stale`/`offline` states; commands trigger focusable; X hides unavailable controls; L shows live job indicator. |
+| **RetrievalSpine** (`shell.retrieval-spine`) | D, H, F, A, X, L, E, M, S | Station strip with ingest/index/query/candidates/RAG/explain nodes; current station A; F per-node + Enter; X when a stage is unavailable (label `disabled`); L active ingest/index; E failed stage with `!`; M `No index yet`; S stale badge + age. Must degrade to compact/status chip at narrow widths. |
+| **Sidebar** (`shell.sidebar`) | D, H, F, A, X, M | Nav groups, recent list, footer health; A row `accent.soft` + `▌` bar + bold; F ring; X unavailable item omitted or explained; M no recents/no project guidance; keyboard Up/Down/Home/End/Enter; collapsed rail variant shares states. |
+| **IconRail** (`shell.icon-rail`) | D, H, F, A, X, L | 4-cell rail; labels on focus/tooltip/help; running badge dot + count; F expands label; L spinner replaces icon for bootstrapping view. |
+| **Breadcrumbs** (`shell.breadcrumbs`) | D, H, F, A, X, M | Segments, last bold; H/F only if clickable (optional); A current; X overlong segments truncated middle; M omitted; hidden <72 handled by layout not widget error. |
+| **TabBar** (`shell.tab-bar`) | D, H, F, A, X, L, E, M | Active underline + bold; F ring; badges counts; error `!` before label; L spinner while tab data loads; M no tabs hidden; overflow `‹ ›` with counts; keyboard Left/Right/Enter, `[`/`]`. |
+| **SplitPane** (`shell.split-pane`) | D, H, F, A, X, L, E | Children + divider; divider H/F/A (drag/resize) visible; F divider keyboard arrows; X min-size lock (explains reason); L child skeleton only in loading child; E contained child error; preserves focus across resize. |
+| **PaneHeader** (`shell.pane-header`) | D, H, F, A, X, L, E, S | Title/eyebrow/actions; F ring on header actions; X disabled action explains; L inline spinner without blanking; E `!` diagnostic count; S stale timestamp; text buttons `[Open]`/ghost `…`. |
+| **ContextPanel** (`shell.context-panel`) | D, H, F, A, X, L, E, M, S | Key-value detail, actions; empty state when nothing selected; loading skeleton only within panel; stale badge; overlay variant traps focus as popover/modal when opened at narrow widths. |
+| **StatusBar** (`shell.status-bar`) | D, H, F, A, X, L, E, S | State glyph+word, context, transient message, right cluster; error sticky until resolved; L `… loading`; X no right cluster at narrow; never focusable except optional click on state to open notifications (with keyboard F8 route). |
+| **KeyHintBar** (`shell.key-hint-bar`) | D, H, F, A, X, L, M | Derived from live keymap; X hides unavailable actions; M renders only `? help`; no wrap; keycap H; F not focusable (hints only); loading never shown (instant). |
+| **Divider** (`shell.divider`) | D, H, F, A, X | 1-cell line; H/F/A accent; keyboard resize; X locked (fixed split) shows no resize affordance/help explains. |
+| **Scrollbar** (`shell.scrollbar`) | D, H, F, A, X | Thumb/track; H/F brighten; A dragging; X hidden/disabled when content fits. |
+| **ModalFrame** (`overlay.modal`) | D, H, F, A, X, L, E | Scrim + centered frame + focus trap; one modal at a time; E error border; L busy action disables confirm; X unavailable action; Esc cancels; focus restored. |
+| **ConfirmDialog** (`overlay.confirm`) | D, H, F, A, P, X, L, E | Destructive defaults focus to Cancel; P on activation with busy guard; X while action running; L `Working…`; E inline error with retry/cancel; consequence text required. |
+| **InputDialog** (`overlay.input`) | D, H, F, A, X, L, E, M | Label + input + validation error below; E `!` + text (not red border alone); X disables submit with reason; L validation/submit; M placeholder/guidance. |
+| **CommandPalette** (`overlay.palette`) | D, H, F, A, X, L, E, M | Input, grouped results (Recent, Screen, Project, Build, Retrieval, Run, Inspect, Plugins, Help), key hints, scope chip; H selects row; F input; A selected row + `▌`; X disabled command shows reason; L local metadata (usually instant, spinner if plugin registry loads); E callback error as toast, palette stays usable; M no matches copy + hint. Virtualized ≥1,000 entries. |
+| **HelpOverlay** (`overlay.help`) | D, H, F, A, X, M | Tabs Overview/Navigation/Screen/Commands/Mouse & Keys, live keymap; F filter; M no matches; X unbound actions show palette route. |
+| **NotificationCenter** (`overlay.notifications`) | D, H, F, A, X, M | History list with timestamps, severity glyph+word, dismiss/clear; F selection; M "No notifications"; errors distinguishable from info without color. |
+| **ToastStack / Toast** (`overlay.toast`) | D, H, F, A, X, L, E, S | Stack max 4, newest top; E sticky until dismissed, no auto-vanish; L progress update in place; S warning dwell; H pauses? (dwell pauses while modal open, not hover); A action hint; keyboard reach via F8/palette; no focus steal. |
+| **Tooltip / Popover** (`overlay.tooltip`) | D, H, F, X, E | Appears after 500 ms; never covers focused control; dismiss on Esc/move/click-away; X absent for disabled unless reason; E never used for errors (use banner/panel); not focus-trapping. |
+| **OnboardingStepper** (`onboarding.stepper`) | D, H, F, A, X, L, E | Step rail with visited/current/upcoming, Back disabled after creation, Next busy L, validation E inline, X skip when not allowed; keyboard Back/Next/skip/help. |
+
+### 5.3 Input and action widgets
+
+| Widget (A08 id) | Required states | Contract highlights |
+|---|---|---|
+| **Button** (`input.button`) | D, H, F, A, P, X, L, E | Label + optional icon; primary/secondary/ghost/danger variants; P pressed fill; X explains why; L replaces label with `Working…` + static spinner under reduced motion; E triggers error banner/dialog, not color-only border; Enter/Space activate; click parity. |
+| **IconButton** (`input.icon-button`) | D, H, F, A, P, X, L | Mandatory accessible name + tooltip; ≥3-cell hit target; same semantics as Button. |
+| **ToggleSwitch** (`input.toggle`) | D, H, F, A, P, X, L, E, R | On/off text (`on`/`off`) + glyph, never color alone; Space toggles; R shows read-only; E validation message; L pending apply with revert on failure. |
+| **Checkbox** (`input.checkbox`) | D, H, F, A, P, X, L, E, R | `[x]`/`[ ]` (`✓` optional) + label; Space toggles; indeterminate state for partial selection (A + `-`); X skips Tab. |
+| **RadioGroup** (`input.radio-group`) | D, H, F, A, X, L, E | Arrow-key roving tabindex; selected marker `◉`/`○` (ASCII `(*)`/`( )`) + bold label; fieldset label/description. |
+| **SegmentedControl** (`input.segmented`) | D, H, F, A, P, X, L | Active segment filled + bold + `^`/underline in ASCII; Left/Right moves; X segment disabled with reason. |
+| **Select / Dropdown** (`input.select`) | D, H, F, A, X, L, E, M, R | Shows current value and chevron `▾`; opens searchable list popover; E invalid selection reason; M "No options"; keyboard type-ahead/Enter/Esc; click parity. |
+| **TextInput** (`input.text`) | D, H, F, A, X, L, E, R | Single-line; label above, placeholder muted, helper text, error below; cursor visible; R copyable not editable; L pending validation indicator; E `!` + message; Esc leaves field; protected globals pass through. |
+| **TextArea / Composer** (`input.textarea`) | D, H, F, A, X, L, E, R | Multi-line/chat composer; `Enter` contract per field (chat sends, Shift-Enter newline), hint states it; grows to max rows then scrolls; E submission error without losing draft; L shows sending with cancel route; R transcript view. |
+| **SearchField** (`input.search`) | D, H, F, A, X, L, E, M | `/` focus; clear `×` with keyboard (`Ctrl-U`/Esc); result count; L debounce spinner; E query syntax hint; M `No matches for "…"` + filter reset hint; Esc clears/returns focus. |
+| **NumberInput / Stepper** (`input.number`) | D, H, F, A, P, X, L, E, R | `− value +` or text; bounds/step/unit shown; invalid E inline; X at bound; keyboard Up/Down step, Shift×10; R muted. |
+| **Slider** (`input.slider`) | D, H, F, A, P, X, L, E, R | Value text + track; Left/Right/Home/End; E out-of-range/constraint message; R no handle interaction. |
+| **PathPicker / FilePicker** (`input.path`) | D, H, F, A, X, L, E, M, R | Path text + browse action; validates existence/type; E permission/missing with hint; M directory empty; L scanning with cancel; never web/cloud upload copy; local-only paths. |
+| **KeybindingRecorder** (`input.key-recorder`) | D, H, F, A, P, X, L, E | Records canonical chord; conflict E with conflicting action and replace/cancel; protected-key X explains cannot rebind; Esc cancels recording; L waiting-for-key state `Press keys…`. |
+| **TagChips / FilterChips** (`input.chips`) | D, H, F, A, P, X, M | Removable `×` with Delete/Backspace; toggle filters A; M no active filters; overflow `+N`; accessible "Filter: status = running, remove". |
+| **TrustCard / PermissionList** (`input.trust-card`) | D, H, F, A, X, L, E, R | Plugin/ingest permissions with explicit grant list; R digest/version; E digest mismatch; A selection of scope; no hidden acceptance; explicit confirm for grants. |
+
+### 5.4 Data display widgets
+
+| Widget (A08 id) | Required states | Contract highlights |
+|---|---|---|
+| **DataTable** (`data.table`) | H, F, A, P, X, L, E, M, S | Virtualized rows; sticky header; sortable columns with `▲/▼` indicator; H row; F row ring; A/selected row `▌` + fill; X unavailable row (dim + reason via detail); L skeleton rows only on first load, refresh keeps content; E row-level `!` + detail; M column-aware empty state; S stale badge; copy row/selected; numeric right-align; horizontal scroll with `0/$` + ellipsis. |
+| **VirtualList / ListView** (`data.list`) | H, F, A, X, L, E, M, S | Row selection, multi-select Space, grouped headers, overflow counts; same state treatment as table; selected item preserved across refresh where id survives. |
+| **TreeView** (`data.tree`) | H, F, A, X, L, E, M, S | Expanded/collapsed twisties `▾/▸`; F row; A selection; X disabled nodes skipped; L lazy-loading children spinner; E failed load inline `!` + retry; M empty branch guidance; full branch keys `├─/└─` only. |
+| **KeyValue / PropertyList** (`data.key-value`) | H, F, A, X, L, E, M, S, R | Label/value rows aligned; copy value action; E missing value `— (unavailable)` with reason; L skeleton values; R read-only obvious; long values truncate middle with detail. |
+| **CodeBlock / JSONViewer** (`data.code`) | H, F, A, X, L, E, M, R | Line numbers optional, syntax tokens, copy button with success toast, wrap toggle; E invalid JSON with line/col; L streaming content; R selection/copy only; M "No content"; long lines horizontal scroll or wrap indicator. |
+| **DiffView** (`data.diff`) | H, F, A, X, L, E, M | Added `+`/removed `-` line prefixes and dim colors; E parse/unsupported diff; M identical copy; collapse unchanged hunks; readonly by default. |
+| **LogStream** (`data.logs`) | H, F, A, X, L, E, M, S | Monospace lines with timestamps/level glyph+word; follow-tail toggle clearly indicated (pauses on user scroll, never steals reading position); F pane; E error lines marked; L live tail; M "No log output yet"; filter `/`; copy; bounded buffer indicator. |
+| **ActivityFeed / Timeline** (`data.activity`) | H, F, A, X, L, E, M, S | Chronological entries with glyph+verb+object+time; A selecting marks detail; M "No activity yet"; L pending entry; E failed entry; S stale/older group. |
+| **MetricTile / KPI** (`data.metric`) | D, H, F, A, X, L, E, M, S | Label, big numeric, unit, delta/trend with directional glyph+word, optional sparkline; E failed metric shows `unavailable` + reason; L skeleton; M `—` with explanation; S stale timestamp; never color-only delta. |
+| **Badge / StatusPill** (`data.badge`) | D, H, F, A, X, L, E, S | Glyph + word always; tones; X `disabled` explicit; L spinner/word; S `stale`; no color-only; accessible name includes state. |
+| **ProgressBar / Meter** (`data.progress`) | D, H, F, A, X, L, E, M, S | Track + fill, label `42%` or `1,240 / 3,000`, optional stage text; indeterminate uses spinner/static `…`; E failed stage `✕`; X paused; reduced motion stage updates; ASCII `[####----] 42%`. |
+| **Sparkline** (`data.sparkline`) | D, H, F, A, X, L, E, M, S | Inline trend with marker/last value; M "no data"; E gap markers; requires text summary accessible (`loss 0.84, down 12%`). |
+| **LineChart** (`data.line-chart`) | D, H, F, A, X, L, E, M, S | Axes, units, legend with series markers; F crosshair/point selection; A selected point; E missing/failed series labeled; M no series guidance; S stale data; ASCII fallback with markers + labels. |
+| **BarChart / Histogram** (`data.bar-chart`) | D, H, F, A, X, L, E, M, S | Bars labeled with value/unit; A selected bar detail; E invalid/empty bins message; M no data; marker patterns in mono; no rainbow. |
+| **Heatmap** (`data.heatmap`) | D, H, F, A, X, L, E, M, S | Cell values accessible via H/F detail and text legend scale; never color-only (symbol/density/pattern or bracketed value); M no data; L computing grid. |
+| **Gauge** (`data.gauge`) | D, H, F, A, X, L, E, M, S | Numeric value + unit + threshold wording (`ok`, `warning`, `over limit`); E sensor unavailable; never needle-only. |
+| **GraphCanvas** (`data.graph`) | D, H, F, A, X, L, E, M, S | Spatial node/edge canvas + list fallback for keyboard/screen reader; H/F/A node; E parse/render error with list fallback; M no nodes guidance; L layout progress; S stale layout; zoom/pan keyboard (`+/-`, arrows), reset, details in inspector. |
+| **NodeInspector** (`data.node-inspector`) | D, H, F, A, X, L, E, M | Shows selected node props/edges; actions focus/expand; M "Select a node"; E missing properties; L details; long values scroll. |
+| **EmptyState** (`feedback.empty`) | D, F, A, H, L, E | Glyph `○`, title, one-sentence guidance, primary action hint/button; H/F on actions; L variant not shown (use skeletons/loading); E not used (use ErrorPanel). |
+| **Skeleton** (`feedback.skeleton`) | D, L, S | Static placeholder rows/shapes only when no prior content; never shimmer under reduced motion; not used for >2 s without a status message; replaced atomically when content arrives; accessible `loading` label. |
+| **ErrorPanel** (`feedback.error`) | D, H, F, A, X, E, L, M | `✕ error[CODE]` lead, plain headline, wrapped detail, hint, actions Retry/Copy details/Open logs (Retry L while running, X when non-retryable); contained to pane; traceback in logs not panel; E is its primary state. |
+| **Banner / Callout** (`feedback.banner`) | D, H, F, A, X, L, E, S | Info/success/warning/error inline callout with glyph+word; dismiss X only for dismissible; actionable link; S stale notice. |
+
+
 
