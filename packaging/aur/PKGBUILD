@@ -1,34 +1,76 @@
 # Maintainer: QWAN Maintainers <qwan@users.noreply.github.com>
+# Prebuilt-artifact PKGBUILD: no compilation happens in this recipe.
+# Release-gate SHA-256 values below are replaced from packaging/checksums/SHA256SUMS.
 pkgname=qwan
 pkgver=2.0.0
 pkgrel=1
-pkgdesc="Self-contained neural retrieval and inference CLI with a Textual terminal UI"
-arch=('any')
+pkgdesc="Local-first neural retrieval engine with the qwan CLI and qwan-studio workbench"
+arch=('x86_64' 'aarch64')
 url="https://github.com/DaniPostma/qwan"
 license=('MIT')
-depends=('python' 'python-textual' 'python-rich')
-makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools' 'python-hatchling')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
-
-build() {
-  cd "$pkgname-$pkgver"
-  python -m build --wheel --no-isolation --outdir dist
-}
+depends=('python>=3.10' 'glibc')
+optdepends=(
+  'bash-completion: bash completion for qwan and qwan-studio'
+  'zsh: zsh completion for qwan and qwan-studio'
+  'fish: fish completion for qwan and qwan-studio'
+  'desktop-file-utils: desktop entry validation'
+)
+options=('!strip')
+provides=('qwan-cli')
+source_x86_64=("qwan-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/qwan-${pkgver}-linux-x86_64.tar.gz")
+sha256sums_x86_64=('0000000000000000000000000000000000000000000000000000000000000000')
+source_aarch64=("qwan-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/qwan-${pkgver}-linux-aarch64.tar.gz")
+sha256sums_aarch64=('0000000000000000000000000000000000000000000000000000000000000000')
+noextract=("qwan-${pkgver}-linux-x86_64.tar.gz" "qwan-${pkgver}-linux-aarch64.tar.gz")
 
 package() {
-  cd "$pkgname-$pkgver"
-  python -m installer --destdir="$pkgdir" dist/*.whl
+  local _archive="$srcdir/qwan-${pkgver}-linux-${CARCH}.tar.gz"
+  local _stage="$srcdir/qwan-artifact-${CARCH}"
+  local _root="$_stage"
 
-  install -Dm644 packaging/man/qwan.1 \
-    "$pkgdir/usr/share/man/man1/qwan.1"
-  install -Dm644 packaging/completions/qwan.bash \
+  rm -rf "$_stage"
+  install -d "$_stage"
+  tar -xzf "$_archive" -C "$_stage"
+
+  install -Dm0755 "$_root/bin/qwan" "$pkgdir/usr/bin/qwan"
+  install -Dm0755 "$_root/bin/qwan-studio" "$pkgdir/usr/bin/qwan-studio"
+
+  for _helper in qwan-compile qwan-run; do
+    if [ -f "$_root/bin/$_helper" ]; then
+      install -Dm0755 "$_root/bin/$_helper" "$pkgdir/usr/bin/$_helper"
+    fi
+  done
+
+  if [ -d "$_root/lib/qwan" ]; then
+    install -d "$pkgdir/usr/lib"
+    cp -a "$_root/lib/qwan" "$pkgdir/usr/lib/"
+  fi
+
+  install -Dm0644 "$_root/share/man/man1/qwan.1" "$pkgdir/usr/share/man/man1/qwan.1"
+  install -Dm0644 "$_root/share/man/man1/qwan-studio.1" "$pkgdir/usr/share/man/man1/qwan-studio.1"
+
+  install -Dm0644 "$_root/share/bash-completion/completions/qwan" \
     "$pkgdir/usr/share/bash-completion/completions/qwan"
-  install -Dm644 packaging/completions/qwan.zsh \
+  install -Dm0644 "$_root/share/bash-completion/completions/qwan-studio" \
+    "$pkgdir/usr/share/bash-completion/completions/qwan-studio"
+  install -Dm0644 "$_root/share/zsh/site-functions/_qwan" \
     "$pkgdir/usr/share/zsh/site-functions/_qwan"
-  install -Dm644 packaging/completions/qwan.fish \
+  install -Dm0644 "$_root/share/zsh/site-functions/_qwan-studio" \
+    "$pkgdir/usr/share/zsh/site-functions/_qwan-studio"
+  install -Dm0644 "$_root/share/fish/vendor_completions.d/qwan.fish" \
     "$pkgdir/usr/share/fish/vendor_completions.d/qwan.fish"
+  install -Dm0644 "$_root/share/fish/vendor_completions.d/qwan-studio.fish" \
+    "$pkgdir/usr/share/fish/vendor_completions.d/qwan-studio.fish"
 
-  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 CHANGELOG.md "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
+  install -Dm0644 "$_root/share/applications/qwan-studio.desktop" \
+    "$pkgdir/usr/share/applications/qwan-studio.desktop"
+  install -Dm0644 "$_root/share/icons/hicolor/scalable/apps/qwan-studio.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/qwan-studio.svg"
+  install -Dm0644 "$_root/share/metainfo/io.qwan.Studio.metainfo.xml" \
+    "$pkgdir/usr/share/metainfo/io.qwan.Studio.metainfo.xml"
+
+  if [ -d "$_root/share/doc/qwan" ]; then
+    install -d "$pkgdir/usr/share/doc/qwan"
+    cp -a "$_root/share/doc/qwan/." "$pkgdir/usr/share/doc/qwan/"
+  fi
 }

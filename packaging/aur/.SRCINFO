@@ -1,19 +1,24 @@
 pkgbase = qwan
-	pkgdesc = Self-contained neural retrieval and inference CLI with a Textual terminal UI
+	pkgdesc = Local-first neural retrieval engine with the qwan CLI and qwan-studio workbench
 	pkgver = 2.0.0
 	pkgrel = 1
 	url = https://github.com/DaniPostma/qwan
-	arch = any
+	arch = x86_64
+	arch = aarch64
 	license = MIT
-	depends = python
-	depends = python-textual
-	depends = python-rich
-	makedepends = python-build
-	makedepends = python-installer
-	makedepends = python-wheel
-	makedepends = python-setuptools
-	makedepends = python-hatchling
-	source = qwan-2.0.0.tar.gz::https://github.com/DaniPostma/qwan/archive/refs/tags/v2.0.0.tar.gz
-	sha256sums = SKIP
+	depends = python>=3.10
+	depends = glibc
+	optdepends = bash-completion: bash completion for qwan and qwan-studio
+	optdepends = zsh: zsh completion for qwan and qwan-studio
+	optdepends = fish: fish completion for qwan and qwan-studio
+	optdepends = desktop-file-utils: desktop entry validation
+	provides = qwan-cli
+	options = !strip
+	noextract = qwan-2.0.0-linux-x86_64.tar.gz
+	noextract = qwan-2.0.0-linux-aarch64.tar.gz
+	source_x86_64 = qwan-2.0.0-linux-x86_64.tar.gz::https://github.com/DaniPostma/qwan/releases/download/v2.0.0/qwan-2.0.0-linux-x86_64.tar.gz
+	sha256sums_x86_64 = 0000000000000000000000000000000000000000000000000000000000000000
+	source_aarch64 = qwan-2.0.0-linux-aarch64.tar.gz::https://github.com/DaniPostma/qwan/releases/download/v2.0.0/qwan-2.0.0-linux-aarch64.tar.gz
+	sha256sums_aarch64 = 0000000000000000000000000000000000000000000000000000000000000000
 
 pkgname = qwan
