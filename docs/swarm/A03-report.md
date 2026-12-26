@@ -1,101 +1,127 @@
-# A03 Report — Run 2 QWAN Widget Library
+# A03 Report — Run 3 Sparsity / MoE Routing
 
-Status: implemented under `cli/src/design/widgets/` (Python 3.10+, Textual +
-Rich). This run delivered the full A03 widget catalog requested for Run 2:
-box, panel, table, tree, list, input, select/multiselect, progress, spinner,
-sparkline, bar-chart, gauge, key-value, code-block, diff, toast, modal, tabs,
-and split-pane.
+Status: implemented under `src/runtime/sparse/` (C++17 standard library only,
+plus the existing in-repo dense runtime headers `../dense/types.hpp` and
+`../dense/matmul.hpp`). No external AI/model/inference dependency or hosted
+API was added.
 
 Verification note: per swarm task constraints **no compile, build, run, test,
 check, lint, or git commands were executed**. Verification was static only:
-file reads, greps against the installed Textual 8.2.8 sources, and an AST-only
-pass (parse only, no imports/execution of project code) to cross-check
-`__all__` exports. Runtime behavior has not been smoke-tested.
+file reading, API/type checks against existing dense/ops headers and the
+`perf-budget.md` / `perf-stack.md` / `qbin-v3.md` specs.
 
-## Files (all under `cli/src/design/widgets/`)
+## Files shipped
 
 | File | Public API / role |
 |---|---|
-| `__init__.py` | Re-exports the complete public API and theme/token helpers; exports `List` as an alias of `ListRenderable`. |
-| `theme.py` | Token/glyph bridge: `token`, `color`, `style`, `has_token_provider`, `glyph`, `glyphs`, `glyph_mode`, `spinner_names`, `spinner_spec`, `progress_chars`, `spark_levels`, `bar_levels`, `box_chars`, `normalize_box_style`, `text_width`, `truncate`, `pad`, `fit`, `blend`, `tint`, `hex_to_rgb`, `severity_color`, `severity_icon`, `reset_caches`. Constants `FALLBACK_TOKENS`, `BOX_STYLES`, `SPINNER_NAMES`. Lazy token/glyph caches; resolves `design.tokens` semantic maps (`semantic_map`/`theme_semantic` via `as_dict()`) and `design.glyphs`/`design.glyphs.spinners`/`design.glyphs.unicode_width`; documented fallbacks when peers are absent. |
-| `base.py` | `RichWidget`, `AnimatedWidget`, `state_lines`, `state_text`, `dim_if_disabled`, `surface_style`, `DEFAULT_LOADING_TEXT`, `DEFAULT_EMPTY_TEXT`. Shared reactive `loading`/`empty`, disabled/focus refresh, managed animation timer. |
-| `box.py` | `Box` (Rich renderable) and `BoxWidget`; `coerce_content`, `PaddingLike`. Border styles, title/subtitle/footer, plain-vs-markup content, loading/empty/disabled/focus states. |
-| `panel.py` | `Panel`, `PanelWidget`; titled section card with description, icon/badge/status/severity variants, collapsible header, `Toggled` message, keyboard/mouse collapse toggle, loading/empty/disabled states. |
-| `table.py` | `Column`, `TableModel`, `TableLayout`, `Table`, `TableWidget`, `normalize_columns`, `compute_table_layout`, `column_at_x`, `render_table_lines`. Sortable (asc/desc/clear), filterable, selectable (single/multi/checkbox), cursor navigation, click hit-testing, loading/empty/disabled states. Nested messages: `RowSelected`, `RowActivated`, `SelectionChanged`, `SortChanged`, `FilterChanged`. |
-| `tree.py` | `TreeItem`, `TreeRow`, `TreeModel`, `Tree`, `TreeWidget`, `coerce_tree_item`, `normalize_roots`, `render_tree_lines`. Expand/collapse, filtering, path-based selection, click/keyboard navigation; nested messages `NodeSelected`, `NodeActivated`, `NodeToggled`, `FilterChanged`. |
-| `list.py` | `ListItem`, `ListModel`, `ListRenderable`, `ListWidget`, `coerce_list_item`, `normalize_list_items`, `render_list_lines`. Selection (single/multi), filtering, cursor, click/keyboard, states; messages `ItemSelected`, `ItemActivated`, `SelectionChanged`, `FilterChanged`. |
-| `input.py` | Validation helpers (`FieldValidation`, `FieldValidator`, `required`, `min_length`, `max_length`, `length_between`, `pattern`, `email`, `integer`, `number`, `one_of`, `custom`, `validate_value`), `InputView`, `InputWidget`. Wraps Textual `Input`; forwards `Changed`/`Submitted`/`Blurred` as nested messages, adds `ValidationChanged`, validation message area, password mask, compact mode, loading/empty/disabled states. |
-| `select.py` | `SelectOption`, `normalize_options`, `SelectView`, `MultiSelectView`, `SelectWidget`, `MultiSelectWidget`. Select wraps Textual `Select` (disabled options filtered; `NULL` normalized to `None`; `Changed` message). Multi-select wraps `SelectionList` plus optional filter `Input`; visible selection merging preserves off-screen picks; messages `SelectedChanged`, `FilterChanged`. |
-| `progress.py` | Easing functions (`ease_linear`, `ease_in_quad`, `ease_out_quad`, `ease_in_out_quad`, `ease_out_cubic`, `ease_out_quint`, `ease_in_out_cubic`, `smoothstep`), `EASINGS`, `resolve_easing`, `Progress`, `ProgressWidget`, `EasingFunction`. Determinate eased transitions + indeterminate sliding segment, cancellation/timer sync, loading/empty/disabled/focus. |
-| `spinner.py` | `Spinner`, `SpinnerWidget`, `default_frames`, `spinner_interval`, `normalize_frames`, `spinner_names_available`, `DEFAULT_SPINNER_PRESET`. Preset/custom frames, start/stop/set_preset/set_frames, interval timer restart, empty/disabled handling. |
-| `charts.py` | `Sparkline`/`SparklineWidget`, `BarChart`/`BarChartWidget`, `Gauge`/`GaugeWidget`. Sparkline vertical/horizontal data with min/max gradient, values/last label; bar charts with labels/values, vertical/horizontal layouts, gap control; gauge with zones, needle, min/max, eased value transitions. Loading/empty/disabled/focus covered. |
-| `keyvalue.py` | `KeyValueItem`, `coerce_key_value_item`, `normalize_kv_items`, `KeyValue`, `KeyValueWidget`. Horizontal/vertical layouts, key alignment/width, separator/formatting, statuses/descriptions, dynamic set/get/remove/clear, loading/empty/disabled. |
-| `code.py` | `Token`, `style_for_kind`, `normalize_language`, `tokenize_lines`, `CodeBlock`, `CodeBlockWidget`. Self-contained regex lexer (python/json/javascript/shell/generic; context reclassification of def/class names), line numbers, highlighted lines, max-height/scroll window, loading/empty/disabled. Widget supports up/down/page/home/end scrolling, mouse wheel, `n` line numbers, `c` copy to clipboard with `Copied` message, `ScrollChanged`. |
-| `diff.py` | `DiffLine`, `DiffHunk`, `intraline_ranges`, `annotate_intraline`, `parse_unified_diff`, `make_unified_diff`, `build_diff`, `Diff`, `DiffWidget`. Unified and side-by-side modes, hunk headers/file labels, line-number pairs, intra-line change ranges; widget `t` mode toggle, scroll keys/wheel, `ModeChanged`/`ScrollChanged`, loading/empty/disabled. |
-| `toast.py` | `ToastItem`, `ToastAction`, `ToastDismissed` (Textual `Message` subclasses usable as dataclasses), `Toast`, `ToastStack`, `ToastWidget`, `ToastHost`. Single toast card with severity icon/title/message/action/countdown/close; focusable widget with timer pause/resume, action/enter, escape/close-click dismiss; host enforces `max_visible` by dismissing oldest, supports `notify`/`show`/`dismiss`/`clear`. |
-| `modal.py` | `ModalButton`, `normalize_buttons`, `Modal`, `ModalWidget`, `ModalScreen`. Renderable dialog with title/subtitle/body/right-aligned button row and focused-button highlight; focusable widget with left/right/tab/up/down focus movement, enter/space activate, escape dismiss, click hit-testing, disabled button skipping, loading/empty/disabled. `ModalScreen` subclasses Textual `ModalScreen[Optional[str]]`, mounts the `ModalWidget`, and dismisses with the selected button value or `None`; nested `ActionSelected`/`Dismissed` messages. |
-| `tabs.py` | `TabItem`, `normalize_tabs`, `TabsView`, `TabsWidget`. Tab bar with icon/badge, active highlight, disabled/hidden tabs; optional content panel; keyboard left/right/home/end/enter/space; mouse tab-bar spans; `TabChanged`/`TabActivated`; add/remove/set/activate APIs; loading/empty/disabled states. |
-| `splitpane.py` | `normalize_orientation`, `SplitPane`, `SplitPaneWidget`. Rich renderable using `rich.table.Table.grid` ratio columns with box-drawing divider (horizontal/vertical, optional divider); widget composes two panes + draggable `_SplitHandle` + state overlay, keyboard resize arrows, mouse drag with capture, clamping/min/max, ratio/orientation APIs, `RatioChanged`/`OrientationChanged`, loading/empty/disabled states. |
+| `types.hpp` | Reuses `dense::Status`, `TensorView`, `ConstTensorView`, `Shape`, `DType`, `StatusCode`; f32 validation helpers; deterministic `SplitMix64`, `splitmix64_hash`, and Box–Muller normal helper for noisy gating. |
+| `router.hpp` / `router.cpp` | `RoutingScore` (Softmax/Sigmoid), `OverflowPolicy` (Drop/Residual), `RouterConfig`, `RouterOutput`, `generate_router_noise`, `router_forward`, `router_backward`, `router_logits_forward`, `router_parameter_grads`. Deterministic top-k with lower-expert-index tie-breaking, optional gate normalization, temperature, deterministic noisy gating, capacity-factor clipping with min capacity, token-major/rank-major capacity assignment, accepted counts and dropped flags. Backward covers normalization, softmax/sigmoid Jacobian, temperature, capacity mask, noisy-gating gradient; parameter grads for router weight/bias/input. |
+| `loss.hpp` / `loss.cpp` | `AuxLossOptions`, `AuxLossBreakdown`, `auxiliary_loss_forward`, `load_balancing_loss_forward`. Switch-style load-balancing loss `coeff * E * sum_e f_e P_e` over accepted assignments plus router z-loss `coeff * mean(logsumexp(logits/T)^2)`; gradients wrt router probabilities and logits; diagnostics (`mean_max_prob`, `mean_entropy`). |
+| `sparse_matmul.hpp` / `sparse_matmul.cpp` | `CsrMatrix` (validation/build from dense/SpMV/SpMM) and `Sparse24Matrix` (2:4 structured compression/validation/SpMV/SpMM). Deterministic ascending column/group order and stable lower-index tie selection. |
+| `grouped_gemm.hpp` / `grouped_gemm.cpp` | `GemmBackend` (Dense/Csr/Structured24), `GroupedGemmTask`, `GroupedGemmOptions`, `GroupedGemmStats`, `grouped_gemm_dispatch`. Dispatches per-task dense `dense::gemm`, CSR `spmm_csr`, or 2:4 `spmm_24`, accumulating in fixed task/group/column order. |
+| `moe.hpp` / `moe.cpp` | `MlpActivation` (SiLU/GELU/ReLU/None), `LinearParams`, `ExpertParams`, `MoeConfig`, `MoeWeights`, `MoeCache`, `MoeTrainingHooks`, `moe_forward`, `moe_router_backward`, `moe_aux_loss`, `expert_parameter_count`. Full MoE layer: dense router projection + routing, grouped per-expert gated/plain FFNs via dense GEMM, shared experts, optional input residual, Drop vs Residual overflow behavior, unweighted expert-output cache for gate gradient, router weight/bias/input gradient hook. |
+| `accounting.hpp` / `accounting.cpp` | `ActiveParamReport`, `account_moe_params`, `moe_weight_bytes_per_token`, `moe_weight_bandwidth_gbs`, `total_weight_bandwidth_gbs`. Reports total router/shared/expert params, expected and routing-measured active params/token, active fraction, per-token active expert params, assignment counts/utilization, and bandwidth at a given effective bits/param. |
+| `qbin_v3_metadata.hpp` / `qbin_v3_metadata.cpp` | qbin v3 section constants and fixed-size little-endian records: `MoEConfigRec` (64 B, section 40), `MoELayerRec` (64 B, section 41), `MoEExpertRec` (96 B, section 42), `MoETensorMapRec` (32 B, section 43), `SparseDirHeader` (32 B, section 34), `SparseDesc` (160 B, section 34). Serializers, single/array parsers, reserved-field/enum/shape/range validation, and cross-section `validate_moe_metadata_sections`. |
+| `all.hpp` | Umbrella include for the module. |
 
-## Shared behavior
+## Routing and MoE semantics
 
-- Every live widget accepts `loading`, `empty`, `disabled` (plus state
-  labels/text where relevant) and inherits `set_loading`, `set_empty`,
-  `clear_states`, `is_busy`, `render_state` from `RichWidget`.
-- Stateful/animating widgets inherit `AnimatedWidget` and run a single
-  managed interval timer that only starts when mounted and needed, and stops on
-  unmount or when the state disables animation.
-- Pure Rich renderables are independent of Textual and usable for docs,
-  snapshots and plain consoles; widget wrappers expose Textual APIs, bindings
-  and messages.
+- **Deterministic top-k:** ties are broken toward the lower expert index (strict
+  `>` scan). Token order and rank order are fixed, so outputs are reproducible.
+- **Scoring:** stabilized softmax or stabilized sigmoid, divided by configured
+  temperature. `noisy_gating` adds normal noise (caller-supplied or derived
+  deterministically from `noise_seed`, token, expert). If a caller passes the
+  same noise array, forward is replayable and backward can produce `grad_noise`.
+- **Gates:** selected gates are optionally renormalized over top-k. Dropped
+  assignments under `Drop` have zero weight; under `Residual` they retain the
+  normalized gate and act as an identity contribution `gate * input_row`, while
+  `grad_output · input_row` is cached as the corresponding gate gradient.
+- **Capacity:** `capacity = ceil(T * top_k / E * capacity_factor)` clamped by
+  `min_capacity` and `[1, T*top_k]` when enabled; capacity `0` means unlimited.
+- **MoE FFN:** experts are gathered by expert in token-major order and executed
+  through dense grouped GEMMs (`gate`, optional `up`, `down`), with optional
+  shared experts on all tokens and optional input residual. Gated MLP uses
+  `act(gate) * up`; plain MLP uses `act(gate)`. No global mutable state.
+- **Backward hooks:** `MoeTrainingHooks::on_routing` receives logits/routing
+  after forward; `on_router_grad` receives `dL/dlogits` at the end of
+  `moe_router_backward`. `moe_aux_loss` computes load-balance/z-loss from a
+  cached pass and emits `dL/dlogits`/`dL/dscores`.
 
-## Theming and fallbacks
+## Active-parameter / bandwidth contribution
 
-- `theme.token(name, default=None)` resolves colours/styles through
-  `design.tokens` when importable. It checks callable resolvers, semantic
-  tables (`semantic_map`/`theme_semantic` via `as_dict()`), mapping registries
-  and direct attributes, follows semantic aliases (e.g. `primary`→`accent`,
-  `muted`→`text_muted`, `selection`, `focus`), caches successful resolutions,
-  and falls back to the built-in Catppuccin-like palette in `FALLBACK_TOKENS`
-  (including `accent`, `text_muted`, etc.) when peers are unavailable or a
-  name is unknown. `reset_caches()` clears token/glyph caches.
-- `theme.glyph`/`glyphs` prefer `design.glyphs` (`GlyphSet`,
-  `design.glyphs.spinners`, `unicode_width`) and degrade to built-in Unicode or
-  ASCII glyph tables; ASCII mode can be forced via peer/environment detection.
-  Spinner frames/intervals, progress characters, sparkline/bar levels and box
-  borders all route through this bridge.
-- Widget CSS uses Textual variables (`$text`, `$text-muted`, `$primary`,
-  `$background`, `$surface`, `$error`, `$success`, `$border`, etc.) with
-  literal defaults where the variable is optional, so themes can be applied by
-  the host app without changing widget code.
+Per-layer accounting follows `perf-budget.md`:
+
+```text
+P_router = E * hidden + (router_bias ? E : 0)
+P_expert = gate + (gated ? up : 0) + down + optional biases
+           = (gated ? 3 : 2) * hidden * intermediate + bias terms
+P_shared = num_shared * P_expert
+P_total(moe) = P_router + P_shared + E * P_expert
+P_active_token(moe) = P_router + P_shared + accepted_experts_token * P_expert
+```
+
+`account_moe_params` reports both analytic expected active params
+(`top_k * P_expert + P_router + P_shared`) and measured average active params
+when a `RouterOutput` is supplied (only accepted slots count; residual-overflow
+slots read no expert weights). It also reports `P_total` so residency and
+active-fraction checks reflect inactive experts.
+
+Bandwidth helpers implement:
+
+```text
+bytes_per_token = P_active_token * b_eff_bits / 8
+GB/s            = bytes_per_token * tokens_per_second / 1e9
+```
+
+Worked example (no biases, `hidden=768`, `intermediate=2048`, `E=8`,
+`top_k=2`, `num_shared=1`, gated):
+- `P_expert = 3 * 768 * 2048 = 4,718,592`
+- `P_router = 8 * 768 = 6,144`; `P_shared = 4,718,592`
+- `P_total = 42,473,472`; expected `P_active = 6,144 + 4,718,592 + 2*4,718,592 = 14,161,920` (~33.3% active)
+- at `b_eff=5 bits/param`: `8,851,200 B/token` (~8.85 MB/token) for the MoE block alone.
+
+In a full model, add `P_active_token` to the dense attention/norm/head terms in
+the `perf-budget.md` worksheet. For batched decode, routing is per token; weight
+reads are only amortized when tokens in the batch route to the same expert, so
+the workbook should use the measured active/expert-group counts rather than
+assuming ideal weight reuse.
+
+## qbin v3 expert metadata
+
+Section IDs, kinds, and record sizes match `qbin-v3.md`:
+
+- `SparseDirectory` id 34 kind 10: 32-byte header + 160-byte `SparseDesc` records
+  (magic `QSPD`, version 1, LE fields, reserved zero).
+- `MoEConfig` id 40 kind 11: 64-byte record.
+- `MoELayerTable` id 41 kind 11: 64-byte records.
+- `MoEExpertTable` id 42 kind 11: 96-byte records (gate/up/down param counts,
+  total params, weight bytes, tensor/bias ids, activation, sparse desc, name id).
+- `MoEExpertTensorMap` id 43 kind 11: 32-byte records (byte offset, expert,
+  layer, role, tensor id/descriptor index).
+
+Important open item: `qbin-v3.md` revision 3.0 specifies IDs/sizes but not the
+field-by-field layouts for these five sparse/MoE records. The layouts in
+`qbin_v3_metadata.hpp` are the runtime's explicit little-endian contract and
+must be reconciled with the A23/A24 writer/loader implementation before files
+cross that boundary. Parsers reject nonzero reserved fields and structural
+inconsistencies.
 
 ## Integration notes
 
-- Import directly from `design.widgets` (all names listed above plus the
-  `List` alias). `ListRenderable` remains available under its explicit name.
-- Widgets wrap standard Textual widgets (`Input`, `Select`, `SelectionList`,
-  `Static`, `ModalScreen`) rather than reimplementing their editing/focus
-  primitives, while pure renderables remain available for standalone use.
-- Child Textual events in `InputWidget`, `SelectWidget`, `MultiSelectWidget`
-  are stopped at the wrapper and re-emitted as nested `Message` classes with a
-  `control` property back to the wrapper, so host apps can use
-  `@on(Widget.Changed)` selectors.
-- Modal screens return `Optional[str]` via `ModalScreen.dismiss(value)`.
-  Toast actions bubble as `ToastAction`; toast dismissal posts
-  `ToastDismissed` and the host unmounts the toast.
-
-## Assumptions / open items
-
-- API behavior was designed against Textual 8.2.8 (installed reference) and
-  Python 3.10+ syntax; other Textual versions may differ slightly in internal
-  widget CSS or child event names.
-- Click/hit-test coordinates, especially for modal button rows and split-pane
-  dragging, are approximate geometry calculations from widget size/region and
-  could need visual fine-tuning once the host shell mounts the widgets.
-- Peer `design.tokens`/`design.glyphs` packages were present during inspection
-  and their public names were matched; if those peers change signatures, the
-  guarded fallbacks keep widgets rendering, though semantic colours may revert
-  to fallback values.
-- Shell/app integration (global bindings, theme switching, queueing/overlays)
-  is intentionally left to the consuming application; these widgets expose
-  APIs/messages rather than imposing app-level policies.
+- The current root `Makefile` / `CMakeLists.txt` do not glob
+  `src/runtime/sparse/*.cpp`. Integration must add them to `LIB_SRCS` /
+  `QWAN_LIB_SOURCES` (not edited here because A03 only owns
+  `src/runtime/sparse/` and this report). The module links against the existing
+  dense runtime sources for `dense::gemm`.
+- Recommended runtime flow: compute router logits with `router_logits_forward`
+  (or let `moe_forward` do it), run `moe_forward` with optional `MoeCache`,
+  then during training call `moe_router_backward` and `moe_aux_loss`; pass
+  `grad_router_weight`/`grad_router_bias` to the optimizer and `grad_input` to
+  the previous layer. Hook callbacks can accumulate routing statistics or
+  auxiliary gradients without modifying the module.
+- Sparse storage is exposed as CSR/2:4 matrices and `grouped_gemm_dispatch`
+  tasks; loader/compiler integration can map qbin v3 `SparseDesc` records into
+  `CsrMatrix`/`Sparse24Matrix` and choose backends per task.
+- For residency checks use `P_total` (all experts stored) while bandwidth/FLOPs
+  use measured active params. Routing determinism requires the same seed/noise
+  and stable token order.
