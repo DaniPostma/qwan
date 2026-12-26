@@ -1,25 +1,34 @@
-// QWAN compiler frontend — recursive-descent + Pratt parser.
-// C++17 standard library only.
+// QWAN compiler frontend — recursive-descent + Pratt parser for model spec
+// language v2.0 and declarative extension blocks. C++17 standard library only.
 #pragma once
 
 #include "ast.hpp"
 #include "lexer.hpp"
 #include "source.hpp"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
 namespace qwan::compiler::frontend {
 
+struct ParserOptions {
+    bool strictSyntax = true;
+    bool allowTopLevelOps = true;
+    std::size_t maxNesting = 128;
+    std::size_t maxAstNodes = 1000000;
+};
+
 class Parser {
 public:
     Parser(std::vector<Token> tokens, std::string fileName,
-           DiagnosticBag& diagnostics);
+           DiagnosticBag& diagnostics, ParserOptions options = ParserOptions());
 
     Program parseProgram();
 
     static Program parse(std::vector<Token> tokens, std::string fileName,
-                         DiagnosticBag& diagnostics);
+                         DiagnosticBag& diagnostics,
+                         ParserOptions options = ParserOptions());
 
 private:
     const Token& peek(std::size_t n = 0) const;
@@ -30,60 +39,108 @@ private:
     bool expect(TokenKind kind, const std::string& what);
     bool isAtEnd() const;
     const Token& current() const { return peek(0); }
+    const Token& last() const { return previous(); }
 
     void error(const Token& tok, const std::string& code,
-               const std::string& message);
+               const std::string& message, std::string hint = {});
     void errorAt(const Span& span, const std::string& code,
-                 const std::string& message);
+                 const std::string& message, std::string hint = {});
 
-    void skipSeparators();
-    void skipNewlines();
-    void consumeStatementEnd(const std::string& afterWhat);
-    Token expectIdentifier(const std::string& what);
-    std::string expectIdentifierText(const std::string& what);
+    std::string tokenDescription(const Token& tok) const;
+    std::string expectIdentifierText(const std::string& what,
+                                     bool allowDType = false);
+    bool checkIdentifier(bool allowDType = false) const;
+    bool matchIdentifier(std::string& out, bool allowDType = false);
+    ExprPtr parseLiteralExpr();
+    ExprPtr parseConstOrLiteralExpr();
 
-    // Top-level declarations
+    // Top level.
     void parseVersionDirective(Program& program);
     ImportDecl parseImport();
     ModelDecl parseModel();
-    TensorDecl parseTensor();
-    TypeExpr parseTypeExpr();
-    std::vector<ExprPtr> parseShapeDims();
+    ModelDecl parseModelBody(const std::string& name, const Span& start);
     OpDecl parseOp();
-    OpParam parseOpParam();
+    OpDecl parseOpAfterKeyword(const Token& keyword);
     void parseOpBody(OpDecl& op);
+    void parseMetaOrTokenizerBlock(std::vector<MetaEntry>& entries,
+                                   const std::string& owner,
+                                   const Span& start);
+    MetaEntry parseMetaEntry(const std::string& owner);
+    TypeExpr parseTypeExpr();
+    ExprPtr parseDim();
+    TensorDecl parseTensor();
+    TensorInit parseTensorInit();
+    QuantClause parseQuantClause();
+    QuantData parseQuantData();
+    void parseNamedInitArgs(std::vector<CallArg>& out);
+    void parseOptionalTensorAttributes(TensorDecl& decl);
     GraphDecl parseGraph();
-    GraphIO parseGraphIO(GraphIO::Direction dir);
+    GraphIO parseGraphInput();
+    GraphIO parseGraphOutput();
+    GraphNode parseGraphNode();
     TrainDecl parseTrain();
-    void parseBraceAttributes(std::vector<Attribute>& out,
-                              const std::string& owner);
-    void parseInlineAttributes(std::vector<Attribute>& out);
-    Attribute parseOneAttribute(const std::string& owner);
+    TrainEntry parseTrainEntry();
+    ExprPtr parseTrainValue();
+    ConfigBlock parseConfigBlock(ConfigBlockKind kind,
+                                 const std::string& keyword,
+                                 bool allowOptionalName = true);
+    ConfigBlockKind extensionKindFor(const std::string& word) const;
+    void parseConfigBody(ConfigBlock& block);
+    void parseAttributeBlock(std::vector<Attribute>& out,
+                             const std::string& owner);
+    void parseCallArgs(std::vector<CallArg>& out);
+    void parseInlineElements(std::vector<ExprPtr>& out);
 
-    // Expressions
+    // Expressions.
     ExprPtr parseExpression(int minPrecedence = 0);
-    ExprPtr parsePrefix();
-    ExprPtr parseCall(ExprPtr callee, const Span& startSpan);
-    ExprPtr parseListLiteral();
-    ExprPtr parseTupleOrGroup();
-    ExprPtr parseShapeLiteral(const Span& startSpan);
+    ExprPtr parseUnary();
+    ExprPtr parsePostfix();
+    ExprPtr parsePrimary();
+    ExprPtr parseCallOrAttrSuffix(ExprPtr callee);
     bool binaryOpFor(TokenKind kind, BinaryOp& op, int& precedence) const;
 
-    // Statements / blocks
-    StmtPtr parseStatement();
-    StmtPtr parseBlockStatement();
-    StmtPtr parseStatementOrBlock();
+    // Statements.
+    StmtPtr parseOpStatement();
 
-    // Recovery
+    // Recovery.
     void synchronizeTopLevel();
+    void synchronizeModelItem();
     void synchronizeStatement();
-    void recoverToAttributeBoundary();
+    void skipBalanced(TokenKind open, TokenKind close);
+
+    struct DepthGuard {
+        DepthGuard(Parser& p, const Span& span) : parser(p) {
+            ++parser.nesting_;
+            if (parser.nesting_ > parser.options_.maxNesting) {
+                if (!parser.depthReported_) {
+                    parser.depthReported_ = true;
+                    parser.errorAt(span, diag::limitExceeded(),
+                                   "maximum expression nesting depth exceeded");
+                }
+                parser.depthExceeded_ = true;
+            }
+        }
+        ~DepthGuard() {
+            --parser.nesting_;
+            if (parser.nesting_ <= parser.options_.maxNesting) {
+                parser.depthExceeded_ = false;
+            }
+        }
+        Parser& parser;
+    };
+
+    void countNode(const Span& span);
 
     std::vector<Token> tokens_;
     std::string file_;
     DiagnosticBag& diagnostics_;
+    ParserOptions options_;
     std::size_t pos_ = 0;
-    bool panic_ = false;
+    std::size_t nesting_ = 0;
+    bool depthReported_ = false;
+    bool depthExceeded_ = false;
+    std::size_t nodeCount_ = 0;
+    bool nodeLimitReported_ = false;
 };
 
 } // namespace qwan::compiler::frontend

@@ -1,15 +1,24 @@
+// QWAN compiler frontend — semantic analysis, symbol tables, type/shape
+// checking, constant evaluation, import namespaces, graph elaboration and
+// schema-aware settings validation. C++17 standard library only.
 #include "sema.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <fstream>
 #include <limits>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <utility>
+#include <vector>
 
 namespace qwan::compiler::frontend {
 
-// ---- Value / Shape / TypeInfo formatting ---------------------------------
+// ---- value / shape / type formatting --------------------------------------
 
 std::string Dim::toString() const {
     switch (kind) {
@@ -185,306 +194,35 @@ std::vector<Symbol> SymbolTable::globalSymbols() const {
     return out;
 }
 
-// ---- helpers --------------------------------------------------------------
+std::string SymbolTable::dump() const {
+    std::ostringstream out;
+    for (std::size_t i = 0; i < scopes_.size(); ++i) {
+        out << "scope " << i << " (" << scopes_[i].label << ")\n";
+        for (const auto& kv : scopes_[i].symbols) {
+            out << "  " << symbolKindName(kv.second.kind) << ' '
+                << kv.second.name << " : " << kv.second.type.toString()
+                << '\n';
+        }
+    }
+    return out.str();
+}
+
+// ---- built-in op/function registries --------------------------------------
 
 namespace {
 
-std::string lowerString(std::string s) {
-    for (char& c : s) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return s;
+TypeInfo tyInt() { return TypeInfo::primitive(TypeInfo::Kind::Int); }
+TypeInfo tyFloat() { return TypeInfo::primitive(TypeInfo::Kind::Float); }
+TypeInfo tyBool() { return TypeInfo::primitive(TypeInfo::Kind::Bool); }
+TypeInfo tyString() { return TypeInfo::primitive(TypeInfo::Kind::String); }
+TypeInfo tyTensor() { return TypeInfo::tensor(); }
+TypeInfo tyShape() { return TypeInfo::shapeType(); }
+TypeInfo tyIntList() {
+    TypeInfo t;
+    t.kind = TypeInfo::Kind::List;
+    t.elements.push_back(tyInt());
+    return t;
 }
-
-bool isKnownDType(const std::string& raw, std::string* normalized = nullptr) {
-    static const std::set<std::string> dtypes = {
-        "f32", "f16", "bf16", "fp32", "fp16", "f64", "fp64",
-        "i8", "i16", "i32", "i64", "int8", "int16", "int32", "int64",
-        "u8", "u16", "u32", "u64", "uint8", "uint16", "uint32", "uint64",
-        "i4", "i2", "u4", "q4", "q8", "tri", "ternary", "bool"};
-    std::string low = lowerString(raw);
-    if (dtypes.find(low) == dtypes.end()) return false;
-    if (normalized) *normalized = low;
-    return true;
-}
-
-bool isScalarTypeName(const std::string& raw) {
-    std::string low = lowerString(raw);
-    return low == "int" || low == "float" || low == "bool" || low == "string" ||
-           low == "scalar";
-}
-
-// Numeric suffixes: 120d (dimension marker), 4k, 2m, 1g, 4ki, 2mi, 1gi,
-// plus kb/mb/gb and kib/mib/gib aliases.
-struct SuffixInfo {
-    bool ok = true;
-    bool dimension = false;
-    std::int64_t intScale = 1;
-    double floatScale = 1.0;
-    std::string error;
-};
-
-SuffixInfo interpretSuffix(const std::string& suffix) {
-    SuffixInfo info;
-    if (suffix.empty()) return info;
-    if (suffix == "d") {
-        info.dimension = true;
-        return info;
-    }
-    struct Entry {
-        const char* name;
-        std::int64_t scale;
-    };
-    static const Entry entries[] = {
-        {"k", 1000LL},       {"K", 1000LL},
-        {"m", 1000000LL},    {"M", 1000000LL},
-        {"g", 1000000000LL}, {"G", 1000000000LL},
-        {"kb", 1000LL},      {"KB", 1000LL},
-        {"mb", 1000000LL},   {"MB", 1000000LL},
-        {"gb", 1000000000LL},{"GB", 1000000000LL},
-        {"ki", 1024LL},      {"Ki", 1024LL},      {"KI", 1024LL},
-        {"kib", 1024LL},     {"KiB", 1024LL},     {"KIB", 1024LL},
-        {"mi", 1048576LL},   {"Mi", 1048576LL},   {"MI", 1048576LL},
-        {"mib", 1048576LL},  {"MiB", 1048576LL},  {"MIB", 1048576LL},
-        {"gi", 1073741824LL},{"Gi", 1073741824LL},{"GI", 1073741824LL},
-        {"gib", 1073741824LL},{"GiB", 1073741824LL},{"GIB", 1073741824LL},
-    };
-    for (const Entry& e : entries) {
-        if (suffix == e.name) {
-            info.intScale = e.scale;
-            info.floatScale = static_cast<double>(e.scale);
-            return info;
-        }
-    }
-    info.ok = false;
-    info.error = "unknown numeric suffix '" + suffix + "'";
-    return info;
-}
-
-bool scaleIntegerLiteral(std::int64_t base, const std::string& suffix,
-                         std::int64_t& out, std::string& error) {
-    SuffixInfo si = interpretSuffix(suffix);
-    if (!si.ok) {
-        error = si.error;
-        return false;
-    }
-    if (si.intScale == 1) {
-        out = base;
-        return true;
-    }
-    const std::int64_t maxv = std::numeric_limits<std::int64_t>::max();
-    const std::int64_t minv = std::numeric_limits<std::int64_t>::min();
-    if (base > 0 && base > maxv / si.intScale) {
-        error = "integer literal with suffix '" + suffix + "' overflows 64 bits";
-        return false;
-    }
-    if (base < 0 && base < minv / si.intScale) {
-        error = "integer literal with suffix '" + suffix + "' overflows 64 bits";
-        return false;
-    }
-    out = base * si.intScale;
-    return true;
-}
-
-bool scaleFloatLiteral(double base, const std::string& suffix, double& out,
-                       std::string& error) {
-    SuffixInfo si = interpretSuffix(suffix);
-    if (!si.ok) {
-        error = si.error;
-        return false;
-    }
-    if (si.dimension) {
-        error = "dimension suffix 'd' cannot be used on a floating point literal";
-        return false;
-    }
-    out = base * si.floatScale;
-    return true;
-}
-
-std::string describeExpr(const Expr& e) {
-    switch (e.kind) {
-        case Expr::Kind::Error: return "<error>";
-        case Expr::Kind::IntLit: return e.text.empty() ? std::to_string(e.intValue) : e.text;
-        case Expr::Kind::FloatLit: return e.text.empty() ? std::to_string(e.floatValue) : e.text;
-        case Expr::Kind::BoolLit: return e.boolValue ? "true" : "false";
-        case Expr::Kind::StringLit: return "\"" + e.stringValue + "\"";
-        case Expr::Kind::NullLit: return "null";
-        case Expr::Kind::Ident: return e.name;
-        case Expr::Kind::Member:
-            return (e.base ? describeExpr(*e.base) : std::string("?")) + "." + e.name;
-        case Expr::Kind::Unary:
-            return std::string(unaryOpName(e.unaryOp)) +
-                   (e.lhs ? describeExpr(*e.lhs) : std::string("?"));
-        case Expr::Kind::Binary:
-            return "(" + (e.lhs ? describeExpr(*e.lhs) : std::string("?")) + " " +
-                   binaryOpName(e.binaryOp) + " " +
-                   (e.rhs ? describeExpr(*e.rhs) : std::string("?")) + ")";
-        case Expr::Kind::Conditional:
-            return "(" + (e.lhs ? describeExpr(*e.lhs) : std::string("?")) + " ? " +
-                   (e.rhs ? describeExpr(*e.rhs) : std::string("?")) + " : " +
-                   (e.third ? describeExpr(*e.third) : std::string("?")) + ")";
-        case Expr::Kind::Call: {
-            std::string s = e.base ? describeExpr(*e.base) : std::string("?");
-            s += "(";
-            for (std::size_t i = 0; i < e.args.size(); ++i) {
-                if (i) s += ", ";
-                if (!e.args[i].name.empty()) s += e.args[i].name + "=";
-                s += e.args[i].value ? describeExpr(*e.args[i].value) : "?";
-            }
-            s += ")";
-            return s;
-        }
-        case Expr::Kind::Index:
-            return (e.base ? describeExpr(*e.base) : std::string("?")) + "[" +
-                   (e.index ? describeExpr(*e.index) : std::string("?")) + "]";
-        case Expr::Kind::Tuple: {
-            std::string s = "(";
-            for (std::size_t i = 0; i < e.elements.size(); ++i) {
-                if (i) s += ", ";
-                if (e.elements[i]) s += describeExpr(*e.elements[i]);
-            }
-            s += ")";
-            return s;
-        }
-        case Expr::Kind::List: {
-            std::string s = "[";
-            for (std::size_t i = 0; i < e.elements.size(); ++i) {
-                if (i) s += ", ";
-                if (e.elements[i]) s += describeExpr(*e.elements[i]);
-            }
-            s += "]";
-            return s;
-        }
-        case Expr::Kind::Shape: {
-            std::string s = "shape[";
-            for (std::size_t i = 0; i < e.elements.size(); ++i) {
-                if (i) s += ", ";
-                if (e.elements[i]) s += describeExpr(*e.elements[i]);
-            }
-            s += "]";
-            return s;
-        }
-    }
-    return "<expr>";
-}
-
-bool broadcastDim(const Dim& a, const Dim& b, Dim& out, bool& compatible) {
-    compatible = true;
-    if (a.kind == Dim::Kind::Unknown || b.kind == Dim::Kind::Unknown) {
-        out = Dim::unknown();
-        return true;
-    }
-    if (a.kind == Dim::Kind::Literal && a.value == 1) {
-        out = b;
-        return true;
-    }
-    if (b.kind == Dim::Kind::Literal && b.value == 1) {
-        out = a;
-        return true;
-    }
-    if (a.kind == b.kind) {
-        if (a.kind == Dim::Kind::Literal) {
-            if (a.value == b.value) {
-                out = a;
-                return true;
-            }
-            compatible = false;
-            return false;
-        }
-        if (a.symbol == b.symbol) {
-            out = a;
-            return true;
-        }
-        compatible = false;
-        return false;
-    }
-    // One literal (non-1) and one symbol: keep unknown.
-    out = Dim::unknown();
-    return true;
-}
-
-bool broadcastShapes(const ShapeInfo& a, const ShapeInfo& b, ShapeInfo& out) {
-    if (!a.known || !b.known) {
-        out = ShapeInfo::unknown();
-        return true;
-    }
-    if (a.isScalar) {
-        out = b;
-        return true;
-    }
-    if (b.isScalar) {
-        out = a;
-        return true;
-    }
-    std::size_t rank = std::max(a.dims.size(), b.dims.size());
-    out = ShapeInfo{};
-    out.known = true;
-    out.isScalar = (rank == 0);
-    out.dims.resize(rank, Dim::unknown());
-    for (std::size_t i = 0; i < rank; ++i) {
-        const Dim& da = i < rank - a.dims.size()
-                            ? Dim::literal(1)
-                            : a.dims[i - (rank - a.dims.size())];
-        const Dim& db = i < rank - b.dims.size()
-                            ? Dim::literal(1)
-                            : b.dims[i - (rank - b.dims.size())];
-        bool compatible = true;
-        Dim merged;
-        broadcastDim(da, db, merged, compatible);
-        if (!compatible) return false;
-        out.dims[i] = merged;
-    }
-    return true;
-}
-
-bool isNumericKind(TypeInfo::Kind k) {
-    return k == TypeInfo::Kind::Int || k == TypeInfo::Kind::Float;
-}
-
-TypeInfo promoteNumeric(const TypeInfo& a, const TypeInfo& b) {
-    if (a.kind == TypeInfo::Kind::Error || b.kind == TypeInfo::Kind::Error) {
-        return TypeInfo::error();
-    }
-    if (a.kind == TypeInfo::Kind::Unknown || b.kind == TypeInfo::Kind::Unknown) {
-        return TypeInfo::unknown();
-    }
-    if (a.kind == TypeInfo::Kind::Float || b.kind == TypeInfo::Kind::Float) {
-        return TypeInfo::primitive(TypeInfo::Kind::Float);
-    }
-    return TypeInfo::primitive(TypeInfo::Kind::Int);
-}
-
-TypeInfo tensorType() { return TypeInfo::tensor(); }
-TypeInfo intType() { return TypeInfo::primitive(TypeInfo::Kind::Int); }
-TypeInfo floatType() { return TypeInfo::primitive(TypeInfo::Kind::Float); }
-TypeInfo boolType() { return TypeInfo::primitive(TypeInfo::Kind::Bool); }
-TypeInfo stringType() { return TypeInfo::primitive(TypeInfo::Kind::String); }
-
-std::string joinAllowed(const std::vector<std::string>& values) {
-    std::string s;
-    for (std::size_t i = 0; i < values.size(); ++i) {
-        if (i) s += ", ";
-        s += "'" + values[i] + "'";
-    }
-    return s;
-}
-
-bool valueInAllowed(const std::string& value,
-                    const std::vector<std::string>& allowed,
-                    const std::string& context, DiagnosticBag& diags,
-                    const Span& span) {
-    if (allowed.empty()) return true;
-    if (std::find(allowed.begin(), allowed.end(), value) != allowed.end()) {
-        return true;
-    }
-    diags.error("SEMA009",
-                context + " must be one of " + joinAllowed(allowed) +
-                    ", found '" + value + "'",
-                span);
-    return false;
-}
-
-// ---- built-in registries --------------------------------------------------
 
 OpParamInfo makeParam(std::string name, TypeInfo type, bool optional = false) {
     OpParamInfo p;
@@ -495,7 +233,7 @@ OpParamInfo makeParam(std::string name, TypeInfo type, bool optional = false) {
 }
 
 OpAttributeInfo makeAttr(std::string name, TypeInfo type, bool required,
-                         bool hasDefault = false, Value def = Value{},
+                         bool hasDefault = false, Value def = Value::invalid(),
                          std::vector<std::string> allowed = {}) {
     OpAttributeInfo a;
     a.name = std::move(name);
@@ -507,18 +245,20 @@ OpAttributeInfo makeAttr(std::string name, TypeInfo type, bool required,
     return a;
 }
 
-OpSignature makeOp(const std::string& name, std::vector<OpParamInfo> params,
-                   int minArgs, int maxArgs, ShapeRule rule,
-                   std::vector<OpAttributeInfo> attrs = {},
+OpSignature makeOp(std::string name, int opCode, int outputCount,
+                   std::vector<OpParamInfo> params, int minArgs, int maxArgs,
+                   ShapeRule rule, std::vector<OpAttributeInfo> attrs = {},
                    bool variadic = false) {
     OpSignature s;
-    s.name = name;
+    s.name = std::move(name);
+    s.opCode = opCode;
+    s.outputCount = outputCount;
     s.params = std::move(params);
     s.minArgs = minArgs;
     s.maxArgs = maxArgs;
     s.variadic = variadic;
     s.attributes = std::move(attrs);
-    s.returnType = TypeInfo::tensor();
+    s.returnType = tyTensor();
     s.shapeRule = rule;
     s.builtin = true;
     return s;
@@ -526,290 +266,713 @@ OpSignature makeOp(const std::string& name, std::vector<OpParamInfo> params,
 
 std::map<std::string, OpSignature> buildBuiltinOps() {
     std::map<std::string, OpSignature> m;
-
     auto add = [&](OpSignature sig) {
         std::string name = sig.name;
         m.emplace(std::move(name), std::move(sig));
     };
 
-    add(makeOp("identity", {makeParam("x", tensorType())}, 1, 1,
+    // Codes 1-3 are generated by declarations and are not callable.
+    add(makeOp("input", 1, 1, {}, 0, 0, ShapeRule::Unknown));
+    add(makeOp("output", 2, 0, {}, 0, 0, ShapeRule::Unknown));
+    add(makeOp("const", 3, 1, {}, 0, 0, ShapeRule::Unknown));
+
+    {
+        OpSignature s = makeOp(
+            "matmul", 4, 1,
+            {makeParam("a", tyTensor()), makeParam("b", tyTensor())}, 2, 2,
+            ShapeRule::MatMul,
+            {makeAttr("transpose_a", tyBool(), false, true,
+                      Value::makeBool(false)),
+             makeAttr("transpose_b", tyBool(), false, true,
+                      Value::makeBool(false))});
+        add(std::move(s));
+    }
+    {
+        auto hb = makeAttr("has_bias", tyBool(), false, true,
+                           Value::makeBool(true));
+        add(makeOp("linear", 5, 1,
+                   {makeParam("x", tyTensor()),
+                    makeParam("weight", tyTensor()),
+                    makeParam("bias", tyTensor(), true)},
+                   2, 3, ShapeRule::Linear, {hb}));
+    }
+    {
+        auto vocab = makeAttr("vocab_size", tyInt(), true);
+        vocab.positive = true;
+        auto dim = makeAttr("dim", tyInt(), true);
+        dim.positive = true;
+        add(makeOp("embedding", 6, 1,
+                   {makeParam("indices", tyTensor()),
+                    makeParam("table", tyTensor())},
+                   2, 2, ShapeRule::Embedding,
+                   {vocab, dim,
+                    makeAttr("padding_idx", tyInt(), false, true,
+                             Value::makeInt(-1))}));
+    }
+    {
+        auto axis = makeAttr("axis", tyInt(), false, true, Value::makeInt(-1));
+        auto eps = makeAttr("eps", tyFloat(), false, true,
+                            Value::makeFloat(1e-5));
+        eps.positive = true;
+        add(makeOp("layernorm", 7, 1,
+                   {makeParam("x", tyTensor()),
+                    makeParam("gamma", tyTensor()),
+                    makeParam("beta", tyTensor())},
+                   3, 3, ShapeRule::LayerNorm, {axis, eps}));
+    }
+    {
+        auto axis = makeAttr("axis", tyInt(), false, true, Value::makeInt(-1));
+        auto eps = makeAttr("eps", tyFloat(), false, true,
+                            Value::makeFloat(1e-5));
+        eps.positive = true;
+        add(makeOp("rmsnorm", 8, 1,
+                   {makeParam("x", tyTensor()), makeParam("weight", tyTensor())},
+                   2, 2, ShapeRule::RMSNorm, {axis, eps}));
+    }
+    add(makeOp("relu", 9, 1, {makeParam("x", tyTensor())}, 1, 1,
                ShapeRule::SameAsFirst));
-    add(makeOp("matmul",
-               {makeParam("a", tensorType()), makeParam("b", tensorType())}, 2,
-               2, ShapeRule::MatMul,
-               {makeAttr("transpose_a", boolType(), false, true,
-                         Value::makeBool(false)),
-                makeAttr("transpose_b", boolType(), false, true,
-                         Value::makeBool(false))}));
-    add(makeOp("linear",
-               {makeParam("x", tensorType()), makeParam("weight", tensorType()),
-                makeParam("bias", tensorType(), true)},
-               2, 3, ShapeRule::Linear,
-               {makeAttr("axis", intType(), false, true, Value::makeInt(-1))}));
-    add(makeOp("embedding",
-               {makeParam("ids", tensorType()),
-                makeParam("weight", tensorType())},
-               2, 2, ShapeRule::Embedding,
-               {makeAttr("padding_idx", intType(), false, true,
-                         Value::makeInt(-1))}));
-    add(makeOp("layernorm",
-               {makeParam("x", tensorType()),
-                makeParam("weight", tensorType(), true),
-                makeParam("bias", tensorType(), true)},
-               1, 3, ShapeRule::SameAsFirst,
-               {makeAttr("eps", floatType(), false, true,
-                         Value::makeFloat(1e-5)),
-                makeAttr("axis", intType(), false, true, Value::makeInt(-1))}));
-    add(makeOp("rmsnorm",
-               {makeParam("x", tensorType()),
-                makeParam("weight", tensorType(), true)},
-               1, 2, ShapeRule::SameAsFirst,
-               {makeAttr("eps", floatType(), false, true,
-                         Value::makeFloat(1e-5)),
-                makeAttr("axis", intType(), false, true, Value::makeInt(-1))}));
-    add(makeOp("softmax", {makeParam("x", tensorType())}, 1, 1,
+    add(makeOp("gelu", 10, 1, {makeParam("x", tyTensor())}, 1, 1,
                ShapeRule::SameAsFirst,
-               {makeAttr("axis", intType(), false, true, Value::makeInt(-1)),
-                makeAttr("temperature", floatType(), false, false)}));
-    auto unary = [&](const std::string& name) {
-        add(makeOp(name, {makeParam("x", tensorType())}, 1, 1,
-                   ShapeRule::SameAsFirst));
-    };
-    unary("gelu");
-    unary("silu");
-    unary("relu");
-    unary("tanh");
-    unary("sigmoid");
-    unary("exp");
-    unary("log");
-    unary("sqrt");
-    unary("neg");
-    unary("abs");
-    unary("dropout");
-    // Give dropout its common attributes.
-    m["dropout"].attributes.push_back(
-        makeAttr("p", floatType(), false, true, Value::makeFloat(0.1)));
-    m["dropout"].attributes.back().hasMin = true;
-    m["dropout"].attributes.back().minValue = 0.0;
-    m["dropout"].attributes.back().hasMax = true;
-    m["dropout"].attributes.back().maxValue = 1.0;
-    m["dropout"].attributes.push_back(
-        makeAttr("training", boolType(), false, true, Value::makeBool(true)));
-    m["gelu"].attributes.push_back(makeAttr(
-        "approximate", stringType(), false, true, Value::makeString("none"),
-        {"none", "tanh"}));
-
-    auto binary = [&](const std::string& name) {
-        add(makeOp(name,
-                   {makeParam("a", tensorType()), makeParam("b", tensorType())},
-                   2, 2, ShapeRule::Broadcast));
-    };
-    binary("add");
-    binary("sub");
-    binary("mul");
-    binary("div");
-    binary("max");
-    binary("min");
-    binary("pow");
-
+               {makeAttr("approximate", tyString(), false, true,
+                         Value::makeString("none"), {"none", "tanh"})}));
+    add(makeOp("silu", 11, 1, {makeParam("x", tyTensor())}, 1, 1,
+               ShapeRule::SameAsFirst));
+    add(makeOp("softmax", 12, 1, {makeParam("x", tyTensor())}, 1, 1,
+               ShapeRule::SameAsFirst,
+               {makeAttr("axis", tyInt(), false, true, Value::makeInt(-1))}));
     {
-        OpSignature attn = makeOp(
-            "attention",
-            {makeParam("q", tensorType()), makeParam("k", tensorType()),
-             makeParam("v", tensorType()), makeParam("mask", tensorType(), true)},
-            3, 4, ShapeRule::Attention);
-        auto heads = makeAttr("heads", intType(), false, true,
-                              Value::makeInt(1));
-        heads.hasMin = true;
-        heads.minValue = 1.0;
-        attn.attributes.push_back(heads);
-        attn.attributes.push_back(
-            makeAttr("head_dim", intType(), false, false));
-        attn.attributes.push_back(
-            makeAttr("causal", boolType(), false, true, Value::makeBool(false)));
-        attn.attributes.push_back(
-            makeAttr("dropout", floatType(), false, true,
-                     Value::makeFloat(0.0)));
-        attn.attributes.push_back(
-            makeAttr("scale", floatType(), false, false));
-        add(attn);
+        auto heads = makeAttr("num_heads", tyInt(), true);
+        heads.positive = true;
+        auto headDim = makeAttr("head_dim", tyInt(), true);
+        headDim.positive = true;
+        auto kv = makeAttr("num_kv_heads", tyInt(), false, true,
+                           Value::makeInt(0));
+        kv.nonNegative = true;
+        auto scale = makeAttr("scale", tyFloat(), false, true,
+                              Value::makeFloat(0.0));
+        scale.nonNegative = true;
+        add(makeOp("attention", 13, 1,
+                   {makeParam("q", tyTensor()), makeParam("k", tyTensor()),
+                    makeParam("v", tyTensor()),
+                    makeParam("mask", tyTensor(), true)},
+                   3, 4, ShapeRule::Attention,
+                   {heads, kv, headDim, scale,
+                    makeAttr("causal", tyBool(), false, true,
+                             Value::makeBool(false))}));
     }
     {
-        OpSignature rope = makeOp(
-            "rope",
-            {makeParam("q", tensorType()), makeParam("k", tensorType(), true)},
-            1, 2, ShapeRule::SameAsFirst);
-        rope.attributes.push_back(
-            makeAttr("dim", intType(), false, true, Value::makeInt(0)));
-        rope.attributes.push_back(makeAttr("base", floatType(), false, true,
-                                           Value::makeFloat(10000.0)));
-        rope.attributes.push_back(
-            makeAttr("pos_offset", intType(), false, true, Value::makeInt(0)));
-        add(rope);
+        auto ign = makeAttr("ignore_index", tyInt(), false, true,
+                            Value::makeInt(-1));
+        auto red = makeAttr("reduction", tyString(), false, true,
+                            Value::makeString("mean"),
+                            {"mean", "sum", "none"});
+        add(makeOp("cross_entropy", 14, 1,
+                   {makeParam("logits", tyTensor()),
+                    makeParam("targets", tyTensor())},
+                   2, 2, ShapeRule::Loss, {ign, red}));
     }
     {
-        OpSignature reshape =
-            makeOp("reshape", {makeParam("x", tensorType())}, 1, 1,
-                   ShapeRule::ReshapeAttr);
-        reshape.attributes.push_back(
-            makeAttr("shape", TypeInfo::shapeType(), true));
-        add(reshape);
+        auto red = makeAttr("reduction", tyString(), false, true,
+                            Value::makeString("mean"),
+                            {"mean", "sum", "none"});
+        add(makeOp("mse", 15, 1,
+                   {makeParam("pred", tyTensor()), makeParam("target", tyTensor())},
+                   2, 2, ShapeRule::Loss, {red}));
+    }
+    add(makeOp("add", 16, 1,
+               {makeParam("a", tyTensor()), makeParam("b", tyTensor())}, 2, 2,
+               ShapeRule::Broadcast));
+    add(makeOp("mul", 17, 1,
+               {makeParam("a", tyTensor()), makeParam("b", tyTensor())}, 2, 2,
+               ShapeRule::Broadcast));
+    add(makeOp("reshape", 18, 1, {makeParam("x", tyTensor())}, 1, 1,
+               ShapeRule::ReshapeAttr,
+               {makeAttr("shape", tyIntList(), true)}));
+    add(makeOp("transpose", 19, 1, {makeParam("x", tyTensor())}, 1, 1,
+               ShapeRule::Transpose,
+               {makeAttr("perm", tyIntList(), false)}));
+    add(makeOp("concat", 20, 1,
+               {makeParam("a", tyTensor()), makeParam("b", tyTensor())}, 2, -1,
+               ShapeRule::Concat,
+               {makeAttr("axis", tyInt(), true)}, true));
+    add(makeOp("cast", 21, 1, {makeParam("x", tyTensor())}, 1, 1,
+               ShapeRule::Cast,
+               {makeAttr("dtype", tyString(), true, false, Value::invalid(),
+                         {"f32", "f16", "i32", "u8"})}));
+    {
+        auto dtype = makeAttr("dtype", tyString(), true, false,
+                              Value::invalid(), {"i8", "i4"});
+        auto scheme = makeAttr("scheme", tyString(), true, false,
+                               Value::invalid(),
+                               {"per_tensor", "per_channel", "per_group"});
+        add(makeOp("quantize", 22, 3, {makeParam("x", tyTensor())}, 1, 1,
+                   ShapeRule::Quantize,
+                   {dtype, scheme,
+                    makeAttr("axis", tyInt(), false, true,
+                             Value::makeInt(0)),
+                    makeAttr("group_size", tyInt(), false, true,
+                             Value::makeInt(0))}));
     }
     {
-        OpSignature tr = makeOp("transpose", {makeParam("x", tensorType())}, 1,
-                                1, ShapeRule::Transpose);
-        tr.attributes.push_back(
-            makeAttr("dim0", intType(), false, true, Value::makeInt(0)));
-        tr.attributes.push_back(
-            makeAttr("dim1", intType(), false, true, Value::makeInt(1)));
-        add(tr);
-    }
-    {
-        OpSignature perm = makeOp("permute", {makeParam("x", tensorType())}, 1,
-                                  1, ShapeRule::Permute);
-        perm.attributes.push_back(
-            makeAttr("dims", TypeInfo::list(intType()), true));
-        add(perm);
-    }
-    {
-        OpSignature flatten = makeOp("flatten", {makeParam("x", tensorType())},
-                                     1, 1, ShapeRule::Unknown);
-        flatten.attributes.push_back(
-            makeAttr("start_dim", intType(), false, true, Value::makeInt(0)));
-        flatten.attributes.push_back(
-            makeAttr("end_dim", intType(), false, true, Value::makeInt(-1)));
-        add(flatten);
-    }
-    {
-        OpSignature concat = makeOp(
-            "concat",
-            {makeParam("a", tensorType()), makeParam("b", tensorType())}, 2,
-            -1, ShapeRule::Concat,
-            {makeAttr("axis", intType(), false, true, Value::makeInt(0))},
-            true);
-        add(concat);
-    }
-    {
-        OpSignature slice = makeOp("slice", {makeParam("x", tensorType())}, 1,
-                                   1, ShapeRule::Unknown);
-        slice.attributes.push_back(
-            makeAttr("axis", intType(), false, true, Value::makeInt(0)));
-        slice.attributes.push_back(
-            makeAttr("start", intType(), false, true, Value::makeInt(0)));
-        slice.attributes.push_back(makeAttr("end", intType(), false, false));
-        slice.attributes.push_back(
-            makeAttr("step", intType(), false, true, Value::makeInt(1)));
-        add(slice);
-    }
-    {
-        auto makeReduce = [&](const std::string& name) {
-            OpSignature red = makeOp(name, {makeParam("x", tensorType())}, 1,
-                                     1, ShapeRule::Reduce);
-            red.attributes.push_back(makeAttr("axis", intType(), false, false));
-            red.attributes.push_back(makeAttr("keepdims", boolType(), false,
-                                              true, Value::makeBool(false)));
-            add(red);
-        };
-        makeReduce("reduce_sum");
-        makeReduce("reduce_mean");
-        makeReduce("reduce_max");
-    }
-    {
-        OpSignature cast = makeOp("cast", {makeParam("x", tensorType())}, 1, 1,
-                                  ShapeRule::Cast);
-        cast.attributes.push_back(makeAttr(
-            "dtype", stringType(), true, false, Value{},
-            {"f32", "f16", "bf16", "i8", "i16", "i32", "i64", "u8", "u16",
-             "u32", "u64", "bool", "ternary"}));
-        add(cast);
-    }
-    {
-        OpSignature ce = makeOp(
-            "cross_entropy",
-            {makeParam("logits", tensorType()),
-             makeParam("targets", tensorType())},
-            2, 2, ShapeRule::Scalar);
-        ce.attributes.push_back(makeAttr(
-            "reduction", stringType(), false, true, Value::makeString("mean"),
-            {"mean", "sum", "none"}));
-        ce.attributes.push_back(
-            makeAttr("ignore_index", intType(), false, true,
-                     Value::makeInt(-100)));
-        add(ce);
-    }
-    {
-        OpSignature mse = makeOp(
-            "mse_loss",
-            {makeParam("a", tensorType()), makeParam("b", tensorType())}, 2, 2,
-            ShapeRule::Scalar);
-        mse.attributes.push_back(makeAttr(
-            "reduction", stringType(), false, true, Value::makeString("mean"),
-            {"mean", "sum", "none"}));
-        add(mse);
-    }
-    {
-        OpSignature nll = makeOp("nll_loss",
-                                 {makeParam("log_probs", tensorType()),
-                                  makeParam("targets", tensorType())},
-                                 2, 2, ShapeRule::Scalar);
-        nll.attributes.push_back(makeAttr(
-            "reduction", stringType(), false, true, Value::makeString("mean"),
-            {"mean", "sum", "none"}));
-        add(nll);
-    }
-    {
-        OpSignature conv1d = makeOp(
-            "conv1d",
-            {makeParam("x", tensorType()), makeParam("weight", tensorType()),
-             makeParam("bias", tensorType(), true)},
-            2, 3, ShapeRule::Unknown);
-        conv1d.attributes.push_back(
-            makeAttr("stride", intType(), false, true, Value::makeInt(1)));
-        conv1d.attributes.push_back(
-            makeAttr("padding", intType(), false, true, Value::makeInt(0)));
-        conv1d.attributes.push_back(
-            makeAttr("dilation", intType(), false, true, Value::makeInt(1)));
-        conv1d.attributes.push_back(
-            makeAttr("groups", intType(), false, true, Value::makeInt(1)));
-        add(conv1d);
-    }
-    {
-        OpSignature conv2d = makeOp(
-            "conv2d",
-            {makeParam("x", tensorType()), makeParam("weight", tensorType()),
-             makeParam("bias", tensorType(), true)},
-            2, 3, ShapeRule::Unknown);
-        conv2d.attributes.push_back(
-            makeAttr("stride", intType(), false, true, Value::makeInt(1)));
-        conv2d.attributes.push_back(
-            makeAttr("padding", intType(), false, true, Value::makeInt(0)));
-        conv2d.attributes.push_back(
-            makeAttr("dilation", intType(), false, true, Value::makeInt(1)));
-        conv2d.attributes.push_back(
-            makeAttr("groups", intType(), false, true, Value::makeInt(1)));
-        add(conv2d);
-    }
-    {
-        OpSignature argmax = makeOp("argmax", {makeParam("x", tensorType())},
-                                    1, 1, ShapeRule::Reduce);
-        argmax.attributes.push_back(
-            makeAttr("axis", intType(), false, true, Value::makeInt(-1)));
-        argmax.attributes.push_back(makeAttr("keepdims", boolType(), false,
-                                             true, Value::makeBool(false)));
-        add(argmax);
-    }
-    {
-        OpSignature gather = makeOp(
-            "gather",
-            {makeParam("x", tensorType()), makeParam("indices", tensorType())},
-            2, 2, ShapeRule::Unknown,
-            {makeAttr("axis", intType(), false, true, Value::makeInt(0))});
-        add(gather);
+        auto dtype = makeAttr("dtype", tyString(), true, false,
+                              Value::invalid(), {"i8", "i4"});
+        auto scheme = makeAttr("scheme", tyString(), true, false,
+                               Value::invalid(),
+                               {"per_tensor", "per_channel", "per_group"});
+        add(makeOp("dequantize", 23, 1,
+                   {makeParam("q", tyTensor()), makeParam("scales", tyTensor()),
+                    makeParam("zero_points", tyTensor())},
+                   3, 3, ShapeRule::Dequantize,
+                   {dtype, scheme,
+                    makeAttr("axis", tyInt(), false, true,
+                             Value::makeInt(0)),
+                    makeAttr("group_size", tyInt(), false, true,
+                             Value::makeInt(0))}));
     }
     return m;
 }
 
+// ---- general helpers ------------------------------------------------------
+
+bool isValidUtf8(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        unsigned char c = static_cast<unsigned char>(s[i]);
+        if (c < 0x80) {
+            ++i;
+            continue;
+        }
+        std::size_t n = 0;
+        std::uint32_t cp = 0;
+        if ((c & 0xE0) == 0xC0) {
+            n = 2;
+            cp = c & 0x1F;
+        } else if ((c & 0xF0) == 0xE0) {
+            n = 3;
+            cp = c & 0x0F;
+        } else if ((c & 0xF8) == 0xF0) {
+            n = 4;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        if (i + n > s.size()) return false;
+        for (std::size_t k = 1; k < n; ++k) {
+            unsigned char cc = static_cast<unsigned char>(s[i + k]);
+            if ((cc & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        if ((n == 2 && cp < 0x80) || (n == 3 && cp < 0x800) ||
+            (n == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+            (cp >= 0xD800 && cp <= 0xDFFF)) {
+            return false;
+        }
+        i += n;
+    }
+    return true;
+}
+
+bool containsNul(const std::string& s) {
+    return s.find('\0') != std::string::npos;
+}
+
+bool looksLikeUrl(const std::string& s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == ':') {
+            if (i == 1 &&
+                ((s[0] >= 'a' && s[0] <= 'z') ||
+                 (s[0] >= 'A' && s[0] <= 'Z'))) {
+                continue; // Windows drive letter; handled as absolute below.
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isAbsPath(const std::string& p) {
+    if (p.empty()) return false;
+    if (p[0] == '/' || p[0] == '\\') return true;
+    return p.size() >= 2 && p[1] == ':';
+}
+
+std::string normalizePathSimple(const std::string& path) {
+    if (path.empty()) return path;
+    std::string p = path;
+    for (char& c : p) {
+        if (c == '\\') c = '/';
+    }
+    bool abs = !p.empty() && p[0] == '/';
+    std::vector<std::string> parts;
+    std::size_t i = 0;
+    while (i < p.size()) {
+        while (i < p.size() && p[i] == '/') ++i;
+        if (i >= p.size()) break;
+        std::size_t j = i;
+        while (j < p.size() && p[j] != '/') ++j;
+        std::string seg = p.substr(i, j - i);
+        i = j;
+        if (seg == ".") continue;
+        if (seg == "..") {
+            if (!parts.empty() && parts.back() != "..") {
+                parts.pop_back();
+            } else if (!abs) {
+                parts.push_back("..");
+            }
+        } else {
+            parts.push_back(seg);
+        }
+    }
+    std::string out = abs ? "/" : "";
+    for (std::size_t k = 0; k < parts.size(); ++k) {
+        if (k) out += '/';
+        out += parts[k];
+    }
+    if (out.empty()) out = abs ? "/" : ".";
+    return out;
+}
+
+std::string dirOf(const std::string& path) {
+    std::string p = normalizePathSimple(path);
+    std::size_t pos = p.find_last_of('/');
+    if (pos == std::string::npos) return {};
+    if (pos == 0) return "/";
+    return p.substr(0, pos);
+}
+
+std::string joinPath(const std::string& dir, const std::string& rel) {
+    if (rel.empty()) return dir;
+    if (isAbsPath(rel) || dir.empty()) return normalizePathSimple(rel);
+    if (dir == "/") return normalizePathSimple("/" + rel);
+    return normalizePathSimple(dir + "/" + rel);
+}
+
+bool readWholeFile(const std::string& path,
+                   const std::function<bool(const std::string&, std::string&)>& reader,
+                   std::string& out) {
+    if (reader) {
+        if (reader(path, out)) return true;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream os;
+    os << in.rdbuf();
+    if (in.bad()) return false;
+    out = os.str();
+    return true;
+}
+
+std::uint32_t crc32cBytes(const std::string& data) {
+    static std::uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int k = 0; k < 8; ++k) {
+                c = (c & 1U) ? (0x82F63B78U ^ (c >> 1)) : (c >> 1);
+            }
+            table[i] = c;
+        }
+        ready = true;
+    }
+    std::uint32_t crc = 0xFFFFFFFFU;
+    for (unsigned char b : data) {
+        crc = table[(crc ^ b) & 0xFFU] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFU;
+}
+
+bool isFloatDtype(const std::string& d) { return d == "f32" || d == "f16"; }
+bool isQuantDtype(const std::string& d) { return d == "i8" || d == "i4"; }
+bool isIntDtype(const std::string& d) {
+    return d == "i8" || d == "i4" || d == "i32" || d == "u32" || d == "u8";
+}
+bool isTensorDeclDtype(const std::string& d) {
+    return d == "f32" || d == "f16" || d == "i8" || d == "i4" || d == "i32";
+}
+bool isGraphDtype(const std::string& d) {
+    return d == "f32" || d == "f16" || d == "i8" || d == "i4" || d == "i32" ||
+           d == "u8";
+}
+bool isFloatOrQuantDtype(const std::string& d) {
+    return d == "f32" || d == "f16" || d == "i8" || d == "i4";
+}
+
+std::string joinStrings(const std::vector<std::string>& items,
+                        const std::string& sep) {
+    std::string out;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (i) out += sep;
+        out += items[i];
+    }
+    return out;
+}
+
+bool checkedAdd64(std::int64_t a, std::int64_t b, std::int64_t& out) {
+    const std::int64_t mx = std::numeric_limits<std::int64_t>::max();
+    const std::int64_t mn = std::numeric_limits<std::int64_t>::min();
+    if ((b > 0 && a > mx - b) || (b < 0 && a < mn - b)) return false;
+    out = a + b;
+    return true;
+}
+
+bool checkedSub64(std::int64_t a, std::int64_t b, std::int64_t& out) {
+    const std::int64_t mx = std::numeric_limits<std::int64_t>::max();
+    const std::int64_t mn = std::numeric_limits<std::int64_t>::min();
+    if ((b < 0 && a > mx + b) || (b > 0 && a < mn + b)) return false;
+    out = a - b;
+    return true;
+}
+
+bool checkedMul64(std::int64_t a, std::int64_t b, std::int64_t& out) {
+    const std::int64_t mx = std::numeric_limits<std::int64_t>::max();
+    const std::int64_t mn = std::numeric_limits<std::int64_t>::min();
+    if (a == 0 || b == 0) {
+        out = 0;
+        return true;
+    }
+    if (a > 0) {
+        if (b > 0) {
+            if (a > mx / b) return false;
+        } else {
+            if (b < mn / a) return false;
+        }
+    } else {
+        if (b > 0) {
+            if (a < mn / b) return false;
+        } else {
+            if (a != 0 && b < mx / a) return false;
+        }
+    }
+    out = a * b;
+    return true;
+}
+
+bool checkedNeg64(std::int64_t a, std::int64_t& out) {
+    if (a == std::numeric_limits<std::int64_t>::min()) return false;
+    out = -a;
+    return true;
+}
+
+// ---- constant evaluation --------------------------------------------------
+
+struct EvalResult {
+    Value value = Value::invalid();
+    bool ok = false;
+    std::string code;
+    std::string message;
+};
+
+EvalResult evalFailure(const std::string& code, const std::string& msg) {
+    EvalResult r;
+    r.ok = false;
+    r.code = code;
+    r.message = msg;
+    return r;
+}
+
+EvalResult evalSuccess(Value v) {
+    EvalResult r;
+    r.value = std::move(v);
+    r.ok = true;
+    return r;
+}
+
+EvalResult evalConstExpr(const ExprPtr& expr, int depth = 0) {
+    if (!expr) return evalFailure("QMS0213", "empty constant expression");
+    if (depth > 128) {
+        return evalFailure("QMS0213", "constant expression nesting limit exceeded");
+    }
+    const Expr& e = *expr;
+    switch (e.kind) {
+        case Expr::Kind::Error:
+            return evalFailure("QMS0213", "invalid expression");
+        case Expr::Kind::IntLit:
+            return evalSuccess(Value::makeInt(e.intValue));
+        case Expr::Kind::FloatLit:
+            if (!std::isfinite(e.floatValue)) {
+                return evalFailure("QMS0213", "non-finite floating literal");
+            }
+            return evalSuccess(Value::makeFloat(e.floatValue));
+        case Expr::Kind::BoolLit:
+            return evalSuccess(Value::makeBool(e.boolValue));
+        case Expr::Kind::StringLit:
+            return evalSuccess(Value::makeString(e.stringValue));
+        case Expr::Kind::NullLit:
+            return evalSuccess(Value::makeNull());
+        case Expr::Kind::Wildcard:
+            return evalFailure("QMS0213", "'?' is not a constant value");
+        case Expr::Kind::Ident:
+            if (e.name == "true") return evalSuccess(Value::makeBool(true));
+            if (e.name == "false") return evalSuccess(Value::makeBool(false));
+            if (e.name == "null") return evalSuccess(Value::makeNull());
+            return evalFailure("QMS0213",
+                               "non-constant identifier '" + e.name +
+                                   "' in constant expression");
+        case Expr::Kind::Member:
+            return evalFailure("QMS0213",
+                               "qualified name is not a constant value");
+        case Expr::Kind::List: {
+            std::vector<Value> items;
+            for (const ExprPtr& item : e.elements) {
+                EvalResult r = evalConstExpr(item, depth + 1);
+                if (!r.ok) return r;
+                items.push_back(std::move(r.value));
+            }
+            return evalSuccess(Value::makeList(std::move(items)));
+        }
+        case Expr::Kind::Shape:
+        case Expr::Kind::Tuple:
+            return evalFailure("QMS0213", "unsupported constant expression form");
+        case Expr::Kind::Index:
+        case Expr::Kind::Call:
+            return evalFailure("QMS0213",
+                               "calls and indexing are not constant expressions");
+        case Expr::Kind::Unary: {
+            EvalResult r = evalConstExpr(e.lhs, depth + 1);
+            if (!r.ok) return r;
+            const Value& v = r.value;
+            if (e.unaryOp == UnaryOp::Not) {
+                if (v.kind != Value::Kind::Bool) {
+                    return evalFailure("QMS0213",
+                                       "'!' requires a bool operand");
+                }
+                return evalSuccess(Value::makeBool(!v.boolValue));
+            }
+            if (e.unaryOp == UnaryOp::Pos) {
+                if (v.kind != Value::Kind::Int && v.kind != Value::Kind::Float) {
+                    return evalFailure("QMS0213",
+                                       "unary '+' requires a numeric operand");
+                }
+                return r;
+            }
+            if (v.kind == Value::Kind::Int) {
+                std::int64_t out = 0;
+                if (!checkedNeg64(v.intValue, out)) {
+                    return evalFailure("QMS0213",
+                                       "integer overflow in unary '-'");
+                }
+                return evalSuccess(Value::makeInt(out));
+            }
+            if (v.kind == Value::Kind::Float) {
+                return evalSuccess(Value::makeFloat(-v.floatValue));
+            }
+            return evalFailure("QMS0213", "unary '-' requires a numeric operand");
+        }
+        case Expr::Kind::Conditional: {
+            EvalResult c = evalConstExpr(e.lhs, depth + 1);
+            if (!c.ok) return c;
+            if (c.value.kind != Value::Kind::Bool) {
+                return evalFailure("QMS0213",
+                                   "conditional expression requires bool condition");
+            }
+            EvalResult t = evalConstExpr(e.rhs, depth + 1);
+            if (!t.ok) return t;
+            EvalResult f = evalConstExpr(e.third, depth + 1);
+            if (!f.ok) return f;
+            if (t.value.kind != f.value.kind) {
+                return evalFailure("QMS0213",
+                                   "conditional branches have different types");
+            }
+            return c.value.boolValue ? t : f;
+        }
+        case Expr::Kind::Binary: {
+            EvalResult l = evalConstExpr(e.lhs, depth + 1);
+            if (!l.ok) return l;
+            EvalResult r = evalConstExpr(e.rhs, depth + 1);
+            if (!r.ok) return r;
+            const Value& a = l.value;
+            const Value& b = r.value;
+            bool bothInt = a.kind == Value::Kind::Int &&
+                           b.kind == Value::Kind::Int;
+            bool bothFloat = a.kind == Value::Kind::Float &&
+                             b.kind == Value::Kind::Float;
+            bool bothBool = a.kind == Value::Kind::Bool &&
+                            b.kind == Value::Kind::Bool;
+            switch (e.binaryOp) {
+                case BinaryOp::And:
+                case BinaryOp::Or:
+                    if (!bothBool) {
+                        return evalFailure("QMS0213",
+                                           "logical operator requires bool operands");
+                    }
+                    return evalSuccess(Value::makeBool(
+                        e.binaryOp == BinaryOp::And ? (a.boolValue && b.boolValue)
+                                                    : (a.boolValue || b.boolValue)));
+                case BinaryOp::Add:
+                case BinaryOp::Sub:
+                case BinaryOp::Mul:
+                case BinaryOp::Div:
+                case BinaryOp::Mod: {
+                    if (!bothInt && !bothFloat) {
+                        return evalFailure(
+                            "QMS0213",
+                            "arithmetic operands must have the same numeric type");
+                    }
+                    if (e.binaryOp == BinaryOp::Mod && !bothInt) {
+                        return evalFailure("QMS0213",
+                                           "'%' requires integer operands");
+                    }
+                    if (bothInt) {
+                        std::int64_t out = 0;
+                        if (e.binaryOp == BinaryOp::Add) {
+                            if (!checkedAdd64(a.intValue, b.intValue, out)) {
+                                return evalFailure("QMS0213",
+                                                   "integer overflow in '+'");
+                            }
+                        } else if (e.binaryOp == BinaryOp::Sub) {
+                            if (!checkedSub64(a.intValue, b.intValue, out)) {
+                                return evalFailure("QMS0213",
+                                                   "integer overflow in '-'");
+                            }
+                        } else if (e.binaryOp == BinaryOp::Mul) {
+                            if (!checkedMul64(a.intValue, b.intValue, out)) {
+                                return evalFailure("QMS0213",
+                                                   "integer overflow in '*'");
+                            }
+                        } else {
+                            if (b.intValue == 0) {
+                                return evalFailure("QMS0213",
+                                                   "integer division by zero");
+                            }
+                            if (a.intValue ==
+                                    std::numeric_limits<std::int64_t>::min() &&
+                                b.intValue == -1) {
+                                return evalFailure("QMS0213",
+                                                   "integer division overflow");
+                            }
+                            out = (e.binaryOp == BinaryOp::Div)
+                                      ? a.intValue / b.intValue
+                                      : a.intValue % b.intValue;
+                        }
+                        return evalSuccess(Value::makeInt(out));
+                    }
+                    double out = 0.0;
+                    if (e.binaryOp == BinaryOp::Add) out = a.floatValue + b.floatValue;
+                    else if (e.binaryOp == BinaryOp::Sub) out = a.floatValue - b.floatValue;
+                    else if (e.binaryOp == BinaryOp::Mul) out = a.floatValue * b.floatValue;
+                    else {
+                        if (b.floatValue == 0.0) {
+                            return evalFailure("QMS0213",
+                                               "floating division by zero");
+                        }
+                        out = a.floatValue / b.floatValue;
+                    }
+                    if (!std::isfinite(out)) {
+                        return evalFailure("QMS0213",
+                                           "non-finite floating result");
+                    }
+                    return evalSuccess(Value::makeFloat(out));
+                }
+                case BinaryOp::Eq:
+                case BinaryOp::NotEq: {
+                    bool eq = false;
+                    if (bothInt) eq = a.intValue == b.intValue;
+                    else if (bothFloat) eq = a.floatValue == b.floatValue;
+                    else if (bothBool) eq = a.boolValue == b.boolValue;
+                    else if (a.kind == Value::Kind::Null &&
+                             b.kind == Value::Kind::Null) eq = true;
+                    else {
+                        return evalFailure(
+                            "QMS0213",
+                            "equality operands must have the same scalar type");
+                    }
+                    return evalSuccess(Value::makeBool(
+                        e.binaryOp == BinaryOp::Eq ? eq : !eq));
+                }
+                case BinaryOp::Less:
+                case BinaryOp::LessEq:
+                case BinaryOp::Greater:
+                case BinaryOp::GreaterEq: {
+                    if (!bothInt && !bothFloat) {
+                        return evalFailure(
+                            "QMS0213",
+                            "relational operands must have the same numeric type");
+                    }
+                    bool res = false;
+                    if (bothInt) {
+                        if (e.binaryOp == BinaryOp::Less) res = a.intValue < b.intValue;
+                        else if (e.binaryOp == BinaryOp::LessEq) res = a.intValue <= b.intValue;
+                        else if (e.binaryOp == BinaryOp::Greater) res = a.intValue > b.intValue;
+                        else res = a.intValue >= b.intValue;
+                    } else {
+                        if (e.binaryOp == BinaryOp::Less) res = a.floatValue < b.floatValue;
+                        else if (e.binaryOp == BinaryOp::LessEq) res = a.floatValue <= b.floatValue;
+                        else if (e.binaryOp == BinaryOp::Greater) res = a.floatValue > b.floatValue;
+                        else res = a.floatValue >= b.floatValue;
+                    }
+                    return evalSuccess(Value::makeBool(res));
+                }
+            }
+            break;
+        }
+    }
+    return evalFailure("QMS0213", "unsupported constant expression");
+}
+
+bool valueToJson(const Value& v, JsonValue& out) {
+    switch (v.kind) {
+        case Value::Kind::Invalid:
+            return false;
+        case Value::Kind::Int:
+            out = JsonValue::makeInt(v.intValue);
+            return true;
+        case Value::Kind::Float:
+            out = JsonValue::makeNumber(v.floatValue);
+            return true;
+        case Value::Kind::Bool:
+            out = JsonValue::makeBool(v.boolValue);
+            return true;
+        case Value::Kind::String:
+            out = JsonValue::makeString(v.stringValue);
+            return true;
+        case Value::Kind::Null:
+            out = JsonValue::null();
+            return true;
+        case Value::Kind::List: {
+            std::vector<JsonValue> items;
+            for (const Value& item : v.list) {
+                JsonValue j;
+                if (!valueToJson(item, j)) return false;
+                items.push_back(std::move(j));
+            }
+            out = JsonValue::makeArray(std::move(items));
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+JsonValue metaValueToJson(const Value& v) {
+    JsonValue j;
+    if (valueToJson(v, j)) return j;
+    return JsonValue::makeString(v.toString());
+}
+
+// ---- module environments --------------------------------------------------
+
+struct ModuleEnv {
+    const Program* program = nullptr;
+    const ImportedModule* node = nullptr;
+    std::string path;
+    std::map<std::string, ModuleEnv*> aliases;
+    std::map<std::string, const TensorDecl*> localTensors;
+    std::map<std::string, const OpDecl*> localOps;
+    std::map<std::string, const ModelDecl*> localModels;
+    std::map<std::string, const TensorDecl*> importedTensors;
+    std::map<std::string, const OpDecl*> importedOps;
+    std::map<std::string, std::string> tensorOrigins;
+    // Exported namespace: own declarations plus unaliased imports.
+    std::map<std::string, const TensorDecl*> exportTensors;
+    std::map<std::string, const OpDecl*> exportOps;
+    std::map<std::string, const ModelDecl*> exportModels;
+    int state = 0; // 0 = unvisited, 1 = building, 2 = done
+};
+
 } // namespace
+
+// ---- builtin registry public accessors ------------------------------------
 
 const std::map<std::string, OpSignature>& builtinOpRegistry() {
     static const std::map<std::string, OpSignature> registry = buildBuiltinOps();
@@ -820,3878 +983,4905 @@ const std::map<std::string, TypeInfo>& builtinFunctionRegistry() {
     static const std::map<std::string, TypeInfo> registry = []() {
         std::map<std::string, TypeInfo> m;
         TypeInfo fn = TypeInfo::named(TypeInfo::Kind::Function, "builtin");
-        const char* names[] = {"len",   "range", "min",  "max",   "abs",
-                               "sqrt",  "exp",   "log",  "pow",   "clamp",
-                               "int",   "float", "bool", "str",   "floor",
-                               "ceil",  "round", "shape", "size"};
+        const char* names[] = {"len", "range", "min", "max", "abs", "sqrt",
+                               "exp", "log", "pow", "clamp", "int", "float",
+                               "bool", "str", "floor", "ceil", "round",
+                               "shape", "size"};
         for (const char* n : names) m.emplace(n, fn);
         return m;
     }();
     return registry;
 }
 
-// ---- SemanticAnalyzer -----------------------------------------------------
+// ---- semantic analyzer ----------------------------------------------------
 
-class SemanticAnalyzer {
+namespace {
+
+bool isCallableBuiltin(const OpSignature& sig) {
+    return sig.builtin && sig.opCode >= 4 && sig.opCode <= 23;
+}
+
+struct DimBindings {
+    std::map<std::string, std::int64_t> values;
+
+    Dim resolve(const Dim& d) const {
+        if (d.kind == Dim::Kind::Symbol) {
+            auto it = values.find(d.symbol);
+            if (it != values.end()) return Dim::literal(it->second);
+        }
+        return d;
+    }
+
+    bool unify(const Dim& a, const Dim& b, Dim& out) {
+        Dim ra = resolve(a);
+        Dim rb = resolve(b);
+        if (ra.kind == Dim::Kind::Unknown || rb.kind == Dim::Kind::Unknown) {
+            out = (ra.kind == Dim::Kind::Unknown) ? rb : ra;
+            return true;
+        }
+        if (ra.kind == Dim::Kind::Literal && rb.kind == Dim::Kind::Literal) {
+            if (ra.value == 0) {
+                out = rb;
+                return true;
+            }
+            if (rb.value == 0) {
+                out = ra;
+                return true;
+            }
+            if (ra.value != rb.value) return false;
+            out = ra;
+            return true;
+        }
+        if (ra.kind == Dim::Kind::Literal && rb.kind == Dim::Kind::Symbol) {
+            if (ra.value == 0) {
+                out = rb;
+                return true;
+            }
+            values[rb.symbol] = ra.value;
+            out = ra;
+            return true;
+        }
+        if (ra.kind == Dim::Kind::Symbol && rb.kind == Dim::Kind::Literal) {
+            if (rb.value == 0) {
+                out = ra;
+                return true;
+            }
+            values[ra.symbol] = rb.value;
+            out = rb;
+            return true;
+        }
+        if (ra.kind == Dim::Kind::Symbol && rb.kind == Dim::Kind::Symbol) {
+            if (ra.symbol == rb.symbol) {
+                out = ra;
+                return true;
+            }
+            out = ra;
+            return true;
+        }
+        out = ra;
+        return true;
+    }
+
+    bool unifyShape(const ShapeInfo& expected, const ShapeInfo& actual,
+                    ShapeInfo& out) {
+        if (!expected.known || expected.isScalar) {
+            out = actual;
+            return true;
+        }
+        if (!actual.known) {
+            out = expected;
+            return true;
+        }
+        if (actual.isScalar) {
+            out = expected;
+            return true;
+        }
+        if (expected.dims.size() != actual.dims.size()) return false;
+        ShapeInfo r;
+        r.known = true;
+        for (std::size_t i = 0; i < expected.dims.size(); ++i) {
+            Dim d;
+            if (!unify(expected.dims[i], actual.dims[i], d)) return false;
+            r.dims.push_back(d);
+        }
+        out = r;
+        return true;
+    }
+
+    ShapeInfo resolveShape(const ShapeInfo& s) const {
+        ShapeInfo out = s;
+        for (Dim& d : out.dims) {
+            d = resolve(d);
+        }
+        return out;
+    }
+};
+
+struct TensorCheckState {
+    bool quantized = false;
+    bool quantValid = true;
+    std::string scheme;
+    std::int64_t quantCount = 0;
+};
+
+struct GraphDeps {
+    std::map<std::string, std::vector<std::string>> edges;
+    std::map<std::string, Span> spans;
+};
+
+class Analyzer {
 public:
-    SemanticAnalyzer(const Program& program, const SemanticOptions& options)
+    Analyzer(const Program& program, const SemanticOptions& options)
         : program_(program), options_(options) {
+        file_ = options_.sourcePath.empty() ? "<input>" : options_.sourcePath;
+        result_.diagnostics.setDefaultFile(file_);
         result_.version = program.version;
-        result_.hasModel = program.hasModel;
-        result_.hasTrain = program.hasTrain;
+        result_.sourcePath = options_.sourcePath;
+        result_.hasModel = false;
+        result_.hasMeta = false;
+        result_.hasTokenizer = false;
+        result_.hasTrain = false;
     }
 
     CheckedModule run();
 
 private:
+    // Diagnostics.
     void error(const std::string& code, const std::string& message,
-               const Span& span, const std::string& detail = {}) {
-        result_.diagnostics.error(code, message, span, {}, detail);
+               const Span& span, const std::string& hint = {}) {
+        result_.diagnostics.error(code, message, span, file_, hint);
     }
     void warning(const std::string& code, const std::string& message,
-                 const Span& span, const std::string& detail = {}) {
-        result_.diagnostics.warning(code, message, span, {}, detail);
+                 const Span& span, const std::string& hint = {}) {
+        result_.diagnostics.warning(code, message, span, file_, hint);
     }
 
-    void registerBuiltins();
-    void registerImports();
-    void registerModel();
-    void registerUserOps();
-    void declareTensorNames();
-    void checkTensors();
-    void checkTensor(const TensorDecl& decl);
-    void checkGraphs();
-    void checkGraph(const GraphDecl& decl);
-    void checkTrain();
-    void checkUnusedTensors();
-    void checkStmt(const Stmt& stmt, bool inLoop);
-    void checkStmtList(const std::vector<StmtPtr>& stmts, bool inLoop);
+    // Settings/schema.
+    void loadSettingsConfig();
+    void populateSchemaDefaults();
+    void processConfigBlock(const ConfigBlock& block, ConfigBlockKind inherited,
+                            std::vector<std::string>& groups, bool record,
+                            std::map<std::string, JsonValue>* rawConfigs,
+                            std::map<std::string, JsonValue>* settingsOut);
 
-    TypeInfo typeFromTypeExpr(const TypeExpr& type, bool allowSymbolic,
-                              const std::string& context, bool report);
-    bool evalShapeDims(const std::vector<ExprPtr>& dims, ShapeInfo& out,
-                       bool allowSymbolic, bool allowNegativeOne,
-                       const std::string& context, bool report);
-    bool evalDimExpr(const Expr& expr, Dim& out, bool allowSymbolic,
-                     bool allowNegativeOne, const std::string& context,
-                     bool report);
-    bool evalShapeExpr(const Expr& expr, ShapeInfo& out, bool allowSymbolic,
-                       bool allowNegativeOne, const std::string& context,
-                       bool report);
-    bool shapeFromAttrExpr(const Expr& expr, ShapeInfo& out,
-                           bool allowNegativeOne, const std::string& context);
-    bool tryEvalConst(const Expr& expr, Value& out, bool report);
-    Value applyUnaryConst(UnaryOp op, const Value& v, bool& ok,
-                          std::string& err);
-    Value applyBinaryConst(BinaryOp op, const Value& a, const Value& b,
-                           bool& ok, std::string& err);
+    // Module/import environment.
+    ModuleEnv* ensureEnv(const Program* program, const std::string& path,
+                         const ImportedModule* node,
+                         std::vector<const Program*>& stack);
+    void collectUnitEnvs();
+    void buildModelMap();
+    const ModelDecl* selectModel();
+    std::string unitPath(const ModuleEnv* env) const {
+        return env && !env->path.empty() ? env->path : file_;
+    }
 
-    TypeInfo checkExpr(const Expr& expr);
-    TypeInfo checkIdentExpr(const Expr& expr);
-    TypeInfo checkMemberExpr(const Expr& expr);
-    TypeInfo checkCallExpr(const Expr& expr);
-    TypeInfo checkOpCall(const std::string& displayName,
-                         const OpSignature& sig, const Expr& callExpr);
-    TypeInfo checkBuiltinFunctionCall(const std::string& name,
-                                      const Expr& callExpr);
-    TypeInfo inferOpShape(const std::string& displayName,
-                          const OpSignature& sig,
-                          const std::vector<TypeInfo>& paramTypes,
-                          const std::vector<TypeInfo>& extraTypes,
-                          const std::map<std::string, Value>& attrs,
-                          const Span& span);
-    bool checkAttrValue(const Expr& expr, const OpAttributeInfo& spec,
-                        Value& out, const std::string& context);
-    bool expectBoolExpr(const Expr& expr, const std::string& context);
-    bool assignable(const TypeInfo& target, const TypeInfo& value) const;
-    bool validateInitExpr(const Expr& expr, std::string& description);
-    void validateModelConfigEntry(const std::string& key, const Value& value,
-                                  const Span& span);
-    void validateTrainAttribute(const Attribute& attr, bool& sawDataset,
-                                bool& sawEpochs, bool& sawBatchSize,
-                                bool& sawLr, std::set<std::string>& seen);
+    // Model metadata/config.
+    void validateMeta(const ModelDecl& model, bool record);
+    void validateTokenizer(const ModelDecl& model, bool record);
+
+    // Types and shapes.
+    bool evalTypeExpr(const TypeExpr& type, const std::string& mode,
+                      TypeInfo& out, bool report);
+    bool evalDimExpr(const ExprPtr& expr, const std::string& mode,
+                     Dim& out, bool report, int freshCounter);
+    Dim makeFreshSymbol();
+
+    // Tensors.
+    const TypeInfo& tensorSignature(const TensorDecl& decl, ModuleEnv* env);
+    void validateTensors(const ModelDecl& model, ModuleEnv* env, bool record);
+    void validateTensor(const TensorDecl& decl, bool record);
+    void validateQuantClause(const TensorDecl& decl, const ShapeInfo& shape,
+                             const std::string& dtype, TensorCheckState& st);
+    bool validateQuantData(const QuantData& data, const TensorDecl& decl,
+                           bool isScales, std::int64_t count,
+                           const std::string& dtype);
+    bool validateFileInit(const std::vector<CallArg>& args,
+                          const std::string& context, std::uint64_t requiredBytes,
+                          const std::string& expectedFormat,
+                          const std::string& dtypeForFormat,
+                          std::string* outBytes, bool report);
+    bool resolveDataPath(const std::string& spec, const Span& span,
+                         std::string& resolved, bool report);
+    bool validateConstLiteral(const Value& v, const std::string& dtype,
+                              const std::string& context, const Span& span,
+                              bool report);
+    bool validateInlineElement(const Value& v, const std::string& dtype,
+                               const std::string& context, const Span& span,
+                               bool report);
+    std::uint64_t dataSizeFor(const std::string& dtype,
+                              std::uint64_t elements) const;
+
+    // Ops.
+    struct Scope {
+        const ModelDecl* model = nullptr;
+        ModuleEnv* env = nullptr;
+        bool graphContext = false;
+        bool opBody = false;
+        std::map<std::string, TypeInfo> values; // op locals/params or graph values
+        std::map<std::string, const TensorDecl*> localTensors;
+        std::map<std::string, const OpDecl*> localOps;
+        std::map<std::string, std::set<std::string>>* deps = nullptr;
+        std::string nodeName;
+        std::set<std::string>* futureNodes = nullptr;
+        std::map<std::string, std::string>* producers = nullptr;
+        std::set<std::string> tensorUses;
+        std::set<std::string> trainableTensors;
+    };
+
+    struct CallInfo {
+        bool valid = false;
+        bool composite = false;
+        bool builtin = false;
+        std::string name;
+        const OpDecl* compositeDecl = nullptr;
+        std::vector<TypeInfo> outputs;
+        std::map<std::string, Value> attrs;
+    };
+
+    const TensorDecl* resolveTensorName(const Expr& expr, Scope& scope,
+                                        bool report);
+    const TensorDecl* findTensorByIdent(const std::string& name, Scope& scope);
+    const OpDecl* findCompositeOp(const Expr& callee, Scope& scope,
+                                  bool report);
+    std::string calleeName(const Expr& callee, bool& qualified,
+                           std::string& alias) const;
+
+    TypeInfo inferExprType(const ExprPtr& expr, Scope& scope, bool report);
+    CallInfo checkCallExpr(const Expr& expr, Scope& scope, bool report);
+    bool validateAttributes(const OpSignature& sig,
+                            const std::vector<Attribute>& attrs,
+                            const std::string& opName,
+                            std::map<std::string, Value>& out,
+                            bool report);
+    bool validateAttrValue(const OpAttributeInfo& attr, const Value& v,
+                           const std::string& opName, const Span& span,
+                           bool report);
+    bool inferBuiltin(const OpSignature& sig, const Expr& callExpr,
+                      const std::vector<TypeInfo>& args,
+                      const std::vector<Span>& argSpans,
+                      std::map<std::string, Value>& attrs, Scope& scope,
+                      std::vector<TypeInfo>& outputs, bool report);
+    bool requireTensorArg(const std::string& op, std::size_t idx,
+                          const std::string& pname, const TypeInfo& t,
+                          const Span& span, bool report);
+    bool requireFloatOrQuant(const std::string& op, const std::string& pname,
+                             const TypeInfo& t, const Span& span,
+                             bool report);
+    bool normalizeAxis(std::int64_t axis, int rank, int& out,
+                       const std::string& op, const Span& span, bool report);
+
+    // Composite ops.
+    void validateTopLevelOps(ModuleEnv* env);
+    void validateModelOps(const ModelDecl& model, ModuleEnv* env, bool record);
+    void validateOp(const OpDecl& op, bool record);
+    void checkOpRecursion(const ModelDecl& model, ModuleEnv* env);
+    void checkOpRecursionList(const std::vector<OpDecl>& ops,
+                              std::map<std::string, const OpDecl*>& all,
+                              ModuleEnv* env, bool topLevel);
+    bool bodyCallsName(const OpDecl& op, const std::string& name) const;
+
+    // Graphs.
+    void validateGraph(const GraphDecl& graph, const ModelDecl& model,
+                       ModuleEnv* env, bool record, Scope& modelScope);
+    bool checkGraphNodeCall(const Expr& expr, Scope& scope, bool record,
+                            CallInfo& info, std::vector<Span>& argSpans);
+    void detectGraphCycles(const GraphDeps& deps, ModuleEnv* env);
+
+    // Train.
+    void validateTrain(const ModelDecl& model, const Scope& modelScope,
+                       bool record);
+
+    // Model.
+    void validateModel(const ModelDecl& model, ModuleEnv* env, bool record);
+
+    // Graph graph values for train.
+    std::map<std::string, TypeInfo> trainValues_;
 
     const Program& program_;
     SemanticOptions options_;
     CheckedModule result_;
-    std::map<std::string, OpSignature> ops_;
-    std::map<std::string, std::map<std::string, Symbol>> namespaceSymbols_;
-    std::map<std::string, std::map<std::string, OpSignature>> namespaceOps_;
-    std::set<std::string> importAliases_;
+    std::string file_;
+    SettingsResolver resolver_;
+    bool settingsLoaded_ = false;
+    std::map<std::string, JsonValue> resolvedSettingsDefaults_;
+
+    std::map<const Program*, std::unique_ptr<ModuleEnv>> envPool_;
+    std::vector<ModuleEnv*> unitEnvs_;
+    ModuleEnv* rootEnv_ = nullptr;
+    std::map<const ModelDecl*, ModuleEnv*> modelEnv_;
+    std::map<std::string, const ModelDecl*> modelsByName_;
+    std::vector<const ModelDecl*> allModels_;
+    const ModelDecl* selectedModel_ = nullptr;
+    ModuleEnv* selectedEnv_ = nullptr;
+
+    std::map<const TensorDecl*, TypeInfo> tensorSigCache_;
+    std::map<const TensorDecl*, TypeInfo> tensorTypes_;
+    std::set<const TensorDecl*> quantBad_;
+    std::map<const TensorDecl*, TensorCheckState> tensorStates_;
+    int freshCounter_ = 0;
+    std::set<std::string> builtinNames_;
+    std::string activeOpName_;
+    bool recordActive_ = false;
+    ModuleEnv* opEnv_ = nullptr;
+    const ModelDecl* opModel_ = nullptr;
 };
 
-// ---- analysis utility methods --------------------------------------------
+// ---- settings/schema integration ------------------------------------------
 
-void SemanticAnalyzer::registerBuiltins() {
-    ops_ = builtinOpRegistry();
-}
-
-bool syntaxVersionSupported(const std::string& v) {
-    if (v.empty()) return false;
-    // Accept 1, 1.x, 1.x.y.
-    if (v[0] != '1') return false;
-    if (v.size() == 1) return true;
-    return v[1] == '.';
-}
-
-TypeInfo SemanticAnalyzer::typeFromTypeExpr(const TypeExpr& type,
-                                            bool allowSymbolic,
-                                            const std::string& context,
-                                            bool report) {
-    if (type.kind == TypeExpr::Kind::Shape) {
-        ShapeInfo sh;
-        if (!evalShapeDims(type.dims, sh, allowSymbolic, false, context,
-                           report)) {
-            sh = ShapeInfo::unknown();
+void Analyzer::loadSettingsConfig() {
+    std::string schemaErr;
+    bool explicitSchema = !options_.schemaPath.empty();
+    std::string schemaPath = options_.schemaPath;
+    if (schemaPath.empty() && options_.loadSettings) {
+        schemaPath = discoverSettingsFile(options_.sourcePath,
+                                          "schema/qwan.schema.json");
+        if (schemaPath.empty() && options_.sourcePath.empty()) {
+            schemaPath = "schema/qwan.schema.json";
         }
-        std::string dtype;
-        if (!type.name.empty()) {
-            std::string norm;
-            if (isKnownDType(type.name, &norm)) {
-                dtype = norm;
-            } else if (isScalarTypeName(type.name)) {
-                dtype = lowerString(type.name);
+    }
+    if (!schemaPath.empty()) {
+        std::string err;
+        if (result_.settingsSchema.loadFromFile(schemaPath, err,
+                                                options_.fileReader)) {
+            result_.settingsSchemaLoaded = true;
+            resolver_.setSchema(&result_.settingsSchema);
+        } else if (explicitSchema || options_.requireSettingsSchema) {
+            error(diag::trainError(),
+                  "failed to load settings schema: " + err, Span{});
+        }
+    } else if (options_.requireSettingsSchema) {
+        error(diag::trainError(),
+              "settings schema not found and --require-settings-schema is set",
+              Span{});
+    }
+
+    if (options_.loadSettings) {
+        std::string settingsPath = options_.settingsPath;
+        bool explicitSettings = !settingsPath.empty();
+        if (settingsPath.empty()) {
+            settingsPath = discoverSettingsFile(options_.sourcePath, "qwan.json");
+        }
+        if (!settingsPath.empty()) {
+            std::string err;
+            if (result_.settingsStore.loadFromFile(settingsPath, err,
+                                                   options_.fileReader)) {
+                result_.settingsFileLoaded = true;
+                resolver_.setStore(&result_.settingsStore);
+            } else if (explicitSettings) {
+                error(diag::trainError(),
+                      "failed to load project settings: " + err, Span{});
             } else {
-                if (report) {
-                    error("SEMA013",
-                          context + ": unknown dtype '" + type.name + "'",
-                          type.span);
-                }
-                dtype = type.name;
+                warning(diag::settingsWarning(),
+                        "ignoring unreadable project settings: " + err,
+                        Span{});
             }
         }
-        return TypeInfo::tensor(sh, dtype);
     }
-    std::string low = lowerString(type.name);
-    if (low == "int") return intType();
-    if (low == "float") return floatType();
-    if (low == "bool") return boolType();
-    if (low == "string") return stringType();
-    if (low == "scalar") return TypeInfo::tensor(ShapeInfo::scalar());
-    if (low == "tensor" || low == "any") return TypeInfo::tensor();
-    if (low == "shape") return TypeInfo::shapeType();
-    if (low == "list") return TypeInfo::list(TypeInfo::unknown());
-    if (low == "void" || low == "none") return TypeInfo::primitive(TypeInfo::Kind::Null);
-    std::string norm;
-    if (isKnownDType(type.name, &norm)) {
-        return TypeInfo::tensor(ShapeInfo::unknown(), norm);
-    }
-    if (report) {
-        error("SEMA013",
-              context + ": unknown type or dtype '" + type.name + "'",
-              type.span);
-    }
-    return TypeInfo::unknown();
+
+    populateSchemaDefaults();
 }
 
-bool SemanticAnalyzer::evalShapeDims(const std::vector<ExprPtr>& dims,
-                                     ShapeInfo& out, bool allowSymbolic,
-                                     bool allowNegativeOne,
-                                     const std::string& context, bool report) {
-    out = ShapeInfo{};
-    out.known = true;
-    out.isScalar = dims.empty();
+void Analyzer::populateSchemaDefaults() {
+    if (!result_.settingsSchemaLoaded) return;
+    SettingsResolver r(&result_.settingsSchema,
+                       result_.settingsStore.loaded() ? &result_.settingsStore
+                                                      : nullptr);
+    for (const auto& kv : result_.settingsSchema.knobs()) {
+        JsonValue v = r.effectiveValue(kv.second);
+        resolvedSettingsDefaults_[kv.first] = v;
+        if (selectedModel_ == nullptr) {
+            // Populate defaults globally; selected config blocks override later.
+            result_.settings[kv.first] = v;
+        }
+    }
+    // If defaults already populated, ensure all keys remain available after
+    // model-specific overrides.
+    if (!result_.settings.empty() || result_.settingsSchemaLoaded) {
+        for (const auto& kv : resolvedSettingsDefaults_) {
+            if (result_.settings.find(kv.first) == result_.settings.end()) {
+                result_.settings[kv.first] = kv.second;
+            }
+        }
+    }
+}
+
+void Analyzer::processConfigBlock(const ConfigBlock& block,
+                                  ConfigBlockKind inherited,
+                                  std::vector<std::string>& groups, bool record,
+                                  std::map<std::string, JsonValue>* rawConfigs,
+                                  std::map<std::string, JsonValue>* settingsOut) {
+    ConfigBlockKind kind = block.kind == ConfigBlockKind::Other ? inherited
+                                                               : block.kind;
+    JsonValue raw = JsonValue::makeObject();
+    std::set<std::string> seenKeys;
+    for (const ConfigEntry& entry : block.entries) {
+        if (!seenKeys.insert(entry.key).second) {
+            error(diag::duplicate(),
+                  "duplicate setting '" + entry.key + "' in '" +
+                      block.keyword + "' block",
+                  entry.span);
+            continue;
+        }
+        Value val;
+        if (!entry.value ||
+            entry.value->kind == Expr::Kind::Error) {
+            continue;
+        }
+        EvalResult er = evalConstExpr(entry.value);
+        if (!er.ok) {
+            error(er.code.empty() ? diag::constEval() : er.code,
+                  "setting '" + entry.key + "': " + er.message,
+                  entry.span);
+            continue;
+        }
+        val = std::move(er.value);
+        JsonValue jv;
+        if (!valueToJson(val, jv)) {
+            error(diag::invalidValue(),
+                  "setting '" + entry.key + "' has an unsupported value",
+                  entry.span);
+            continue;
+        }
+        raw.object[entry.key] = jv;
+
+        if (!result_.settingsSchemaLoaded) {
+            if (settingsOut) (*settingsOut)[entry.key] = jv;
+            continue;
+        }
+        const SchemaKnob* knob =
+            resolver_.resolveKey(kind, groups, entry.key);
+        if (!knob) {
+            error(diag::unknownAttr(),
+                  "unknown setting '" + entry.key + "' in '" +
+                      block.keyword + "' block",
+                  entry.span);
+            continue;
+        }
+        std::string verr;
+        if (!resolver_.validateValue(*knob, jv, verr)) {
+            error(diag::invalidValue(),
+                  "invalid value for setting '" + entry.key + "': " + verr,
+                  entry.span);
+            continue;
+        }
+        if (settingsOut) (*settingsOut)[knob->path] = jv;
+    }
+
+    for (const ConfigBlock& child : block.blocks) {
+        JsonValue childJson = JsonValue::makeObject();
+        std::vector<std::string> childGroups = groups;
+        std::string gname = child.name.empty() ? child.keyword : child.name;
+        if (!gname.empty()) childGroups.push_back(gname);
+        std::map<std::string, JsonValue> localRaw;
+        std::map<std::string, JsonValue> localSettings;
+        processConfigBlock(child, kind, childGroups, record,
+                           settingsOut ? &localRaw : &localRaw,
+                           settingsOut ? &localSettings : nullptr);
+        for (const auto& kv : localRaw) childJson.object[kv.first] = kv.second;
+        raw.object[gname] = std::move(childJson);
+        if (settingsOut) {
+            for (const auto& kv : localSettings) {
+                (*settingsOut)[kv.first] = kv.second;
+            }
+        }
+    }
+
+    if (record && rawConfigs) {
+        std::string key = block.name.empty() ? block.keyword
+                                             : block.keyword + "." + block.name;
+        if (rawConfigs->find(key) != rawConfigs->end()) {
+            int suffix = 2;
+            std::string base = key;
+            while (rawConfigs->find(base + "#" + std::to_string(suffix)) !=
+                   rawConfigs->end()) {
+                ++suffix;
+            }
+            key = base + "#" + std::to_string(suffix);
+        }
+        (*rawConfigs)[key] = std::move(raw);
+    }
+}
+
+// ---- module/import namespaces ---------------------------------------------
+
+ModuleEnv* Analyzer::ensureEnv(const Program* program, const std::string& path,
+                               const ImportedModule* node,
+                               std::vector<const Program*>& stack) {
+    if (!program) return nullptr;
+    auto it = envPool_.find(program);
+    if (it != envPool_.end()) {
+        ModuleEnv* env = it->second.get();
+        if (env->state == 1) {
+            return env; // cycle; driver normally reported it
+        }
+        return env;
+    }
+    auto owned = std::make_unique<ModuleEnv>();
+    ModuleEnv* env = owned.get();
+    env->program = program;
+    env->node = node;
+    env->path = path;
+    env->state = 1;
+    envPool_[program] = std::move(owned);
+    unitEnvs_.push_back(env);
+
+    // Local exports from models and top-level ops.
+    for (const OpDecl& op : program->ops) {
+        if (!env->localOps.emplace(op.name, &op).second) {
+            file_ = env->path;
+            error(diag::duplicate(),
+                  "duplicate top-level op '" + op.name + "'", op.span);
+        }
+    }
+    for (const ModelDecl& model : program->models) {
+        env->localModels[model.name] = &model;
+        modelEnv_[&model] = env;
+        for (const TensorDecl& t : model.tensors) {
+            if (env->localTensors.find(t.name) == env->localTensors.end()) {
+                env->localTensors[t.name] = &t;
+            }
+        }
+        for (const OpDecl& op : model.ops) {
+            if (env->localOps.find(op.name) == env->localOps.end()) {
+                env->localOps[op.name] = &op;
+            }
+        }
+    }
+
+    // Direct imports.
+    const std::vector<ImportedModule> emptyImports;
+    const std::vector<ImportedModule>& children =
+        node ? node->imports : options_.imports;
+    (void)emptyImports;
+    stack.push_back(program);
+    for (const ImportedModule& child : children) {
+        if (!child.program) continue;
+        ModuleEnv* childEnv = ensureEnv(child.program, child.path, &child,
+                                        stack);
+        if (!childEnv) continue;
+        if (!child.alias.empty()) {
+            if (env->aliases.find(child.alias) != env->aliases.end()) {
+                file_ = env->path;
+                error(diag::duplicate(),
+                      "duplicate import alias '" + child.alias + "'",
+                      child.span);
+                continue;
+            }
+            if (env->localTensors.count(child.alias) ||
+                env->localOps.count(child.alias) ||
+                env->localModels.count(child.alias)) {
+                file_ = env->path;
+                error(diag::duplicate(),
+                      "import alias '" + child.alias +
+                          "' collides with a local declaration",
+                      child.span);
+            }
+            env->aliases[child.alias] = childEnv;
+        } else {
+            for (const auto& kv : childEnv->exportTensors) {
+                if (env->localTensors.count(kv.first) ||
+                    env->importedTensors.count(kv.first)) {
+                    file_ = env->path;
+                    error(diag::duplicate(),
+                          "imported tensor '" + kv.first +
+                              "' collides with an existing declaration",
+                          child.span);
+                    continue;
+                }
+                env->importedTensors[kv.first] = kv.second;
+            }
+            for (const auto& kv : childEnv->exportOps) {
+                if (env->localOps.count(kv.first) ||
+                    env->importedOps.count(kv.first)) {
+                    file_ = env->path;
+                    error(diag::duplicate(),
+                          "imported op '" + kv.first +
+                              "' collides with an existing declaration",
+                          child.span);
+                    continue;
+                }
+                env->importedOps[kv.first] = kv.second;
+            }
+        }
+    }
+    stack.pop_back();
+
+    env->exportTensors = env->localTensors;
+    for (const auto& kv : env->importedTensors) {
+        env->exportTensors.emplace(kv.first, kv.second);
+    }
+    env->exportOps = env->localOps;
+    for (const auto& kv : env->importedOps) {
+        env->exportOps.emplace(kv.first, kv.second);
+    }
+    env->exportModels = env->localModels;
+    for (const auto& kv : env->aliases) {
+        for (const auto& mk : kv.second->exportModels) {
+            env->exportModels.emplace(mk.first, mk.second);
+        }
+    }
+    env->state = 2;
+    return env;
+}
+
+void Analyzer::collectUnitEnvs() {
+    std::vector<const Program*> stack;
+    rootEnv_ = ensureEnv(&program_, options_.sourcePath.empty()
+                                      ? std::string("<input>")
+                                      : options_.sourcePath,
+                         nullptr, stack);
+}
+
+void Analyzer::buildModelMap() {
+    std::set<std::string> seen;
+    for (ModuleEnv* env : unitEnvs_) {
+        for (const ModelDecl& model : env->program->models) {
+            allModels_.push_back(&model);
+            modelEnv_[&model] = env;
+            std::string previousFile = file_;
+            file_ = env->path;
+            if (!seen.insert(model.name).second) {
+                error(diag::duplicate(),
+                      "duplicate model name '" + model.name + "'", model.span);
+            }
+            modelsByName_[model.name] = &model;
+            result_.modelNames.push_back(model.name);
+            file_ = previousFile;
+        }
+    }
+}
+
+const ModelDecl* Analyzer::selectModel() {
+    if (allModels_.empty()) {
+        if (options_.requireModel) {
+            file_ = options_.sourcePath.empty() ? "<input>" : options_.sourcePath;
+            error(diag::trainError(), "no model declaration found", Span{});
+        }
+        return nullptr;
+    }
+    if (!options_.modelName.empty()) {
+        const std::string& want = options_.modelName;
+        std::size_t dot = want.find('.');
+        if (dot != std::string::npos) {
+            std::string alias = want.substr(0, dot);
+            std::string name = want.substr(dot + 1);
+            if (rootEnv_) {
+                auto ait = rootEnv_->aliases.find(alias);
+                if (ait != rootEnv_->aliases.end()) {
+                    ModuleEnv* target = ait->second;
+                    auto mit = target->exportModels.find(name);
+                    if (mit != target->exportModels.end()) {
+                        return mit->second;
+                    }
+                }
+            }
+            file_ = options_.sourcePath.empty() ? "<input>" : options_.sourcePath;
+            error(diag::trainError(),
+                  "model '" + want + "' not found in imported namespaces",
+                  Span{});
+            return nullptr;
+        }
+        auto it = modelsByName_.find(want);
+        if (it == modelsByName_.end()) {
+            file_ = options_.sourcePath.empty() ? "<input>" : options_.sourcePath;
+            error(diag::trainError(), "model '" + want + "' not found",
+                  Span{});
+            return nullptr;
+        }
+        // Check for duplicate names; modelsByName_ points at the last one.
+        int matches = 0;
+        for (const ModelDecl* m : allModels_) {
+            if (m->name == want) ++matches;
+        }
+        if (matches > 1) {
+            file_ = options_.sourcePath.empty() ? "<input>" : options_.sourcePath;
+            error(diag::trainError(),
+                  "model name '" + want + "' is ambiguous across imported files",
+                  Span{});
+        }
+        return it->second;
+    }
+    if (allModels_.size() == 1) return allModels_.front();
+    file_ = options_.sourcePath.empty() ? "<input>" : options_.sourcePath;
+    error(diag::trainError(),
+          "multiple models are available (" + std::to_string(allModels_.size()) +
+              "); specify --model NAME to select one",
+          Span{});
+    return nullptr;
+}
+
+// ---- types and shapes -----------------------------------------------------
+
+Dim Analyzer::makeFreshSymbol() {
+    ++freshCounter_;
+    return Dim::symbol("?" + std::to_string(freshCounter_));
+}
+
+bool Analyzer::evalDimExpr(const ExprPtr& expr, const std::string& mode,
+                           Dim& out, bool report, int freshCounter) {
+    (void)freshCounter;
+    if (!expr) {
+        if (report) error(diag::invalidShape(), "missing dimension expression",
+                          Span{});
+        return false;
+    }
+    if (expr->kind == Expr::Kind::Wildcard) {
+        if (mode == "tensor") {
+            if (report) {
+                error(diag::invalidShape(),
+                      "'?' is not allowed in a tensor declaration dimension",
+                      expr->span);
+            }
+            return false;
+        }
+        out = makeFreshSymbol();
+        return true;
+    }
+    if (expr->kind == Expr::Kind::Ident &&
+        (mode == "op" || mode == "graphInput")) {
+        // Dimension identifiers are symbolic variables in op/graph types.
+        out = Dim::symbol(expr->name);
+        return true;
+    }
+    EvalResult r = evalConstExpr(expr);
+    if (!r.ok) {
+        if (report) {
+            error(mode == "op" || mode == "graphInput" ? diag::invalidShape()
+                                                       : diag::invalidShape(),
+                  "dimension expression is not a constant integer: " +
+                      r.message,
+                  expr->span);
+        }
+        return false;
+    }
+    std::int64_t iv = 0;
+    if (r.value.kind == Value::Kind::Int) {
+        iv = r.value.intValue;
+    } else {
+        if (report) {
+            error(diag::invalidShape(),
+                  "dimension expression must evaluate to an integer",
+                  expr->span);
+        }
+        return false;
+    }
+    if (mode == "graphInput") {
+        if (iv == 0) {
+            out = Dim::literal(0);
+            return true;
+        }
+        if (iv < 0) {
+            if (report) {
+                error(diag::invalidShape(),
+                      "graph input dimension must be >= 0, found " + r.value.toString(),
+                      expr->span);
+            }
+            return false;
+        }
+        out = Dim::literal(iv);
+        return true;
+    }
+    if (mode == "op") {
+        if (iv < 0) {
+            if (report) {
+                error(diag::invalidShape(),
+                      "op type dimension must be >= 0, found " +
+                          std::to_string(iv),
+                      expr->span);
+            }
+            return false;
+        }
+        out = Dim::literal(iv);
+        return true;
+    }
+    if (iv < 1) {
+        if (report) {
+            error(diag::invalidShape(),
+                  "tensor dimension must be >= 1, found " + std::to_string(iv),
+                  expr->span);
+        }
+        return false;
+    }
+    out = Dim::literal(iv);
+    return true;
+}
+
+bool Analyzer::evalTypeExpr(const TypeExpr& type, const std::string& mode,
+                            TypeInfo& out, bool report) {
+    if (type.dtype.empty()) {
+        if (report) error(diag::typeMismatch(), "missing tensor dtype", type.span);
+        out = TypeInfo::error();
+        return false;
+    }
+    bool dtypeOk = false;
+    if (mode == "tensor") dtypeOk = isTensorDeclDtype(type.dtype);
+    else if (mode == "op") {
+        dtypeOk = isGraphDtype(type.dtype) && type.dtype != "u32" &&
+                  type.dtype != "bool";
+    } else {
+        dtypeOk = isGraphDtype(type.dtype);
+    }
+    if (type.dtype == "u32" || type.dtype == "bool") {
+        dtypeOk = false;
+    }
+    if (!dtypeOk) {
+        if (report) {
+            std::string msg = "unsupported dtype '" + type.dtype + "'";
+            if (type.dtype == "u32" || type.dtype == "bool") {
+                msg += " in .qms v2.0";
+            }
+            error(diag::typeMismatch(), msg, type.span);
+        }
+        out = TypeInfo::error();
+        return false;
+    }
+    ShapeInfo shape;
+    shape.known = true;
+    if (type.dims.empty()) {
+        if (report) {
+            error(diag::shapeMismatch(),
+                  "tensor type must have rank 1..8; empty dimension list is not allowed",
+                  type.span);
+        }
+        out = TypeInfo::tensor(ShapeInfo::unknown(), type.dtype);
+        return false;
+    }
+    if (type.dims.size() > 8) {
+        if (report) {
+            error(diag::limitExceeded(), "tensor rank exceeds limit of 8",
+                  type.span);
+        }
+        out = TypeInfo::tensor(ShapeInfo::unknown(), type.dtype);
+        return false;
+    }
     bool ok = true;
-    for (const ExprPtr& d : dims) {
-        if (!d) {
-            out.dims.push_back(Dim::unknown());
+    for (const ExprPtr& dimExpr : type.dims) {
+        Dim d;
+        if (!evalDimExpr(dimExpr, mode, d, report, 0)) {
             ok = false;
             continue;
         }
-        Dim dim;
-        if (!evalDimExpr(*d, dim, allowSymbolic, allowNegativeOne, context,
-                         report)) {
+        shape.dims.push_back(d);
+    }
+    out = TypeInfo::tensor(shape, type.dtype);
+    return ok && dtypeOk;
+}
+
+// ---- tensor helpers -------------------------------------------------------
+
+std::uint64_t Analyzer::dataSizeFor(const std::string& dtype,
+                                    std::uint64_t elements) const {
+    if (dtype == "f32" || dtype == "i32") return elements * 4ULL;
+    if (dtype == "f16") return elements * 2ULL;
+    if (dtype == "i8") return elements;
+    if (dtype == "i4") return (elements + 1ULL) / 2ULL;
+    return 0;
+}
+
+const TypeInfo& Analyzer::tensorSignature(const TensorDecl& decl,
+                                          ModuleEnv* env) {
+    auto it = tensorSigCache_.find(&decl);
+    if (it != tensorSigCache_.end()) return it->second;
+    (void)env;
+    // Quietly derive from the type expression so imported tensors have a type
+    // before their own file is validated in detail.
+    ShapeInfo shape;
+    shape.known = true;
+    bool ok = true;
+    for (const ExprPtr& dimExpr : decl.type.dims) {
+        if (!dimExpr || dimExpr->kind == Expr::Kind::Wildcard) {
             ok = false;
-            dim = Dim::unknown();
+            break;
         }
-        out.dims.push_back(dim);
+        EvalResult er = evalConstExpr(dimExpr);
+        if (!er.ok || er.value.kind != Value::Kind::Int ||
+            er.value.intValue < 1) {
+            ok = false;
+            break;
+        }
+        shape.dims.push_back(Dim::literal(er.value.intValue));
     }
-    return ok;
+    if (!ok) shape = ShapeInfo::unknown();
+    TypeInfo tmp = TypeInfo::tensor(shape, decl.type.dtype);
+    auto inserted = tensorSigCache_.emplace(&decl, std::move(tmp));
+    return inserted.first->second;
 }
 
-bool SemanticAnalyzer::evalDimExpr(const Expr& expr, Dim& out,
-                                   bool allowSymbolic, bool allowNegativeOne,
-                                   const std::string& context, bool report) {
-    auto fail = [&](const std::string& code, const std::string& msg) {
-        if (report) error(code, msg, expr.span);
-        out = Dim::unknown();
-        return false;
-    };
-    auto checkLiteral = [&](std::int64_t v, const Span& span) -> bool {
-        if (v <= 0 && !(allowNegativeOne && v == -1)) {
-            if (report) {
-                error("SEMA010",
-                      context + ": dimension must be a positive integer" +
-                          std::string(allowNegativeOne ? " or -1" : "") +
-                          ", found " + std::to_string(v),
-                      span);
-            }
-            return false;
+std::string Analyzer::calleeName(const Expr& callee, bool& qualified,
+                                 std::string& alias) const {
+    qualified = false;
+    alias.clear();
+    if (callee.kind == Expr::Kind::Ident) return callee.name;
+    if (callee.kind == Expr::Kind::Member) {
+        if (callee.base && callee.base->kind == Expr::Kind::Ident) {
+            qualified = true;
+            alias = callee.base->name;
+            return callee.name;
         }
-        return true;
-    };
-
-    switch (expr.kind) {
-        case Expr::Kind::Error:
-            out = Dim::unknown();
-            return false;
-        case Expr::Kind::IntLit: {
-            std::int64_t scaled = 0;
-            std::string err;
-            if (!scaleIntegerLiteral(expr.intValue, expr.suffix, scaled, err)) {
-                return fail("SEMA005", context + ": " + err);
-            }
-            if (!checkLiteral(scaled, expr.span)) {
-                out = Dim::unknown();
-                return false;
-            }
-            out = Dim::literal(scaled);
-            return true;
-        }
-        case Expr::Kind::FloatLit:
-            return fail("SEMA010",
-                        context +
-                            ": dimension must be an integer, found floating point literal");
-        case Expr::Kind::Ident: {
-            const Symbol* sym = result_.symbols.lookup(expr.name);
-            if (sym) {
-                if (sym->hasConstValue &&
-                    sym->constValue.kind == Value::Kind::Int) {
-                    std::int64_t v = sym->constValue.intValue;
-                    if (!checkLiteral(v, expr.span)) {
-                        out = Dim::unknown();
-                        return false;
-                    }
-                    out = Dim::literal(v);
-                    return true;
-                }
-                if (sym->hasConstValue) {
-                    return fail("SEMA010",
-                                context + ": '" + expr.name +
-                                    "' is not an integer constant");
-                }
-                return fail("SEMA010",
-                            context + ": '" + expr.name +
-                                "' does not have a constant integer value");
-            }
-            if (allowSymbolic) {
-                out = Dim::symbol(expr.name);
-                return true;
-            }
-            return fail("SEMA003",
-                        context + ": unresolved dimension '" + expr.name + "'");
-        }
-        case Expr::Kind::Unary: {
-            if (!expr.lhs) return fail("SEMA010", context + ": malformed unary dimension");
-            if (expr.unaryOp == UnaryOp::Pos) {
-                return evalDimExpr(*expr.lhs, out, allowSymbolic,
-                                   allowNegativeOne, context, report);
-            }
-            if (expr.unaryOp == UnaryOp::Neg) {
-                if (allowNegativeOne && expr.lhs->kind == Expr::Kind::IntLit &&
-                    expr.lhs->suffix.empty() && expr.lhs->intValue == 1) {
-                    out = Dim::literal(-1);
-                    return true;
-                }
-                Dim inner;
-                if (!evalDimExpr(*expr.lhs, inner, allowSymbolic, false,
-                                 context, report)) {
-                    out = Dim::unknown();
-                    return false;
-                }
-                if (inner.kind == Dim::Kind::Literal) {
-                    std::int64_t v = -inner.value;
-                    if (!checkLiteral(v, expr.span)) {
-                        out = Dim::unknown();
-                        return false;
-                    }
-                    out = Dim::literal(v);
-                    return true;
-                }
-                if (inner.kind == Dim::Kind::Symbol && allowSymbolic) {
-                    out = Dim::symbol("-" + inner.symbol);
-                    return true;
-                }
-                return fail("SEMA010",
-                            context + ": dimension expression is not constant");
-            }
-            return fail("SEMA010",
-                        context + ": '!' is not valid in a dimension expression");
-        }
-        case Expr::Kind::Binary: {
-            if (!expr.lhs || !expr.rhs) {
-                return fail("SEMA010", context + ": malformed binary dimension");
-            }
-            Dim a;
-            Dim b;
-            if (!evalDimExpr(*expr.lhs, a, allowSymbolic, false, context,
-                             report)) {
-                out = Dim::unknown();
-                return false;
-            }
-            if (!evalDimExpr(*expr.rhs, b, allowSymbolic, false, context,
-                             report)) {
-                out = Dim::unknown();
-                return false;
-            }
-            if (a.kind == Dim::Kind::Literal && b.kind == Dim::Kind::Literal) {
-                std::int64_t va = a.value;
-                std::int64_t vb = b.value;
-                std::int64_t result = 0;
-                bool ok = true;
-                switch (expr.binaryOp) {
-                    case BinaryOp::Add: result = va + vb; break;
-                    case BinaryOp::Sub: result = va - vb; break;
-                    case BinaryOp::Mul: result = va * vb; break;
-                    case BinaryOp::Div:
-                        if (vb == 0) ok = false;
-                        else result = va / vb;
-                        break;
-                    case BinaryOp::Mod:
-                        if (vb == 0) ok = false;
-                        else result = va % vb;
-                        break;
-                    default:
-                        return fail("SEMA010",
-                                    context +
-                                        ": operator is not valid in a dimension expression");
-                }
-                if (!ok) {
-                    return fail("SEMA005",
-                                context + ": division by zero in dimension expression");
-                }
-                if (!checkLiteral(result, expr.span)) {
-                    out = Dim::unknown();
-                    return false;
-                }
-                out = Dim::literal(result);
-                return true;
-            }
-            if (allowSymbolic) {
-                out = Dim::symbol(describeExpr(expr));
-                return true;
-            }
-            return fail("SEMA010",
-                        context + ": dimension expression is not constant");
-        }
-        default:
-            if (allowSymbolic) {
-                out = Dim::symbol(describeExpr(expr));
-                return true;
-            }
-            return fail("SEMA010",
-                        context + ": dimension expression is not constant");
     }
+    return {};
 }
 
-bool SemanticAnalyzer::evalShapeExpr(const Expr& expr, ShapeInfo& out,
-                                     bool allowSymbolic,
-                                     bool allowNegativeOne,
-                                     const std::string& context, bool report) {
-    if (expr.kind == Expr::Kind::Shape || expr.kind == Expr::Kind::List) {
-        return evalShapeDims(expr.elements, out, allowSymbolic,
-                             allowNegativeOne, context, report);
+const TensorDecl* Analyzer::findTensorByIdent(const std::string& name,
+                                              Scope& scope) {
+    auto lt = scope.localTensors.find(name);
+    if (lt != scope.localTensors.end()) return lt->second;
+    if (scope.env) {
+        auto it = scope.env->importedTensors.find(name);
+        if (it != scope.env->importedTensors.end()) return it->second;
     }
+    return nullptr;
+}
+
+const TensorDecl* Analyzer::resolveTensorName(const Expr& expr, Scope& scope,
+                                              bool report) {
     if (expr.kind == Expr::Kind::Ident) {
-        const Symbol* sym = result_.symbols.lookup(expr.name);
-        if (sym && sym->hasConstValue &&
-            sym->constValue.kind == Value::Kind::Shape) {
-            out = sym->constValue.shape;
-            return true;
+        const TensorDecl* t = findTensorByIdent(expr.name, scope);
+        if (!t && report) {
+            error(diag::unresolved(),
+                  "unresolved tensor name '" + expr.name + "'", expr.span);
         }
+        return t;
+    }
+    if (expr.kind == Expr::Kind::Member) {
+        if (!expr.base || expr.base->kind != Expr::Kind::Ident) {
+            if (report) {
+                error(diag::unresolved(),
+                      "invalid qualified tensor name; only alias.Name is allowed",
+                      expr.span);
+            }
+            return nullptr;
+        }
+        const std::string& alias = expr.base->name;
+        if (scope.env) {
+            auto ait = scope.env->aliases.find(alias);
+            if (ait != scope.env->aliases.end()) {
+                auto tit = ait->second->exportTensors.find(expr.name);
+                if (tit != ait->second->exportTensors.end()) return tit->second;
+            }
+        }
+        if (report) {
+            error(diag::unresolved(),
+                  "unresolved qualified tensor name '" + alias + "." +
+                      expr.name + "'",
+                  expr.span);
+        }
+        return nullptr;
     }
     if (report) {
-        error("SEMA009",
-              context + ": expected a shape or list of dimensions", expr.span);
+        error(diag::unresolved(),
+              "expected a tensor name, found a non-identifier expression",
+              expr.span);
     }
-    out = ShapeInfo::unknown();
-    return false;
+    return nullptr;
 }
 
-bool SemanticAnalyzer::shapeFromAttrExpr(const Expr& expr, ShapeInfo& out,
-                                         bool allowNegativeOne,
-                                         const std::string& context) {
-    if (expr.kind == Expr::Kind::Shape || expr.kind == Expr::Kind::List ||
-        expr.kind == Expr::Kind::Ident) {
-        return evalShapeExpr(expr, out, true, allowNegativeOne, context, true);
+const OpDecl* Analyzer::findCompositeOp(const Expr& callee, Scope& scope,
+                                        bool report) {
+    bool qualified = false;
+    std::string alias;
+    std::string name = calleeName(callee, qualified, alias);
+    if (name.empty()) {
+        if (report) {
+            error(diag::unknownOp(),
+                  "invalid op callee expression", callee.span);
+        }
+        return nullptr;
     }
-    error("SEMA009", context + ": expected a shape or list of dimensions",
-          expr.span);
-    out = ShapeInfo::unknown();
-    return false;
+    if (qualified) {
+        if (scope.env) {
+            auto ait = scope.env->aliases.find(alias);
+            if (ait != scope.env->aliases.end()) {
+                auto oit = ait->second->exportOps.find(name);
+                if (oit != ait->second->exportOps.end()) return oit->second;
+            }
+        }
+        if (report) {
+            error(diag::unresolved(),
+                  "unresolved qualified op '" + alias + "." + name + "'",
+                  callee.span);
+        }
+        return nullptr;
+    }
+    auto local = scope.localOps.find(name);
+    if (local != scope.localOps.end()) return local->second;
+    if (scope.env) {
+        if (scope.env->program) {
+            for (const OpDecl& op : scope.env->program->ops) {
+                if (op.name == name) return &op;
+            }
+        }
+        auto imp = scope.env->importedOps.find(name);
+        if (imp != scope.env->importedOps.end()) return imp->second;
+    }
+    if (report) {
+        error(diag::unknownOp(), "unknown op '" + name + "'", callee.span,
+              "define a composite op or use a built-in op name");
+    }
+    return nullptr;
 }
 
-// ---- constant evaluation --------------------------------------------------
-
-Value SemanticAnalyzer::applyUnaryConst(UnaryOp op, const Value& v, bool& ok,
-                                        std::string& err) {
-    ok = true;
-    switch (op) {
-        case UnaryOp::Neg:
+bool Analyzer::validateAttrValue(const OpAttributeInfo& attr, const Value& v,
+                                 const std::string& opName, const Span& span,
+                                 bool report) {
+    auto fail = [&](const std::string& why) {
+        if (report) {
+            error(diag::invalidValue(),
+                  "invalid value for attribute '" + attr.name + "' of op '" +
+                      opName + "': " + why,
+                  span);
+        }
+        return false;
+    };
+    Value converted = v;
+    switch (attr.type.kind) {
+        case TypeInfo::Kind::Bool:
+            if (v.kind != Value::Kind::Bool) {
+                return fail("expected bool, found " + v.toString());
+            }
+            break;
+        case TypeInfo::Kind::Int:
+            if (v.kind != Value::Kind::Int) {
+                return fail("expected integer, found " + v.toString());
+            }
+            break;
+        case TypeInfo::Kind::Float:
             if (v.kind == Value::Kind::Int) {
-                if (v.intValue == std::numeric_limits<std::int64_t>::min()) {
-                    ok = false;
-                    err = "integer overflow in unary '-'";
-                    return Value::invalid();
+                double d = static_cast<double>(v.intValue);
+                if (std::fabs(d) > 9007199254740992.0 ||
+                    static_cast<std::int64_t>(d) != v.intValue) {
+                    return fail("integer value is not exactly representable as a float");
                 }
-                return Value::makeInt(-v.intValue);
-            }
-            if (v.kind == Value::Kind::Float) {
-                return Value::makeFloat(-v.floatValue);
+                converted = Value::makeFloat(d);
+            } else if (v.kind != Value::Kind::Float) {
+                return fail("expected number, found " + v.toString());
+            } else if (!std::isfinite(v.floatValue)) {
+                return fail("expected a finite number");
             }
             break;
-        case UnaryOp::Pos:
-            if (v.kind == Value::Kind::Int || v.kind == Value::Kind::Float) {
-                return v;
+        case TypeInfo::Kind::String:
+            if (v.kind != Value::Kind::String) {
+                return fail("expected string, found " + v.toString());
             }
             break;
-        case UnaryOp::Not:
-            if (v.kind == Value::Kind::Bool) {
-                return Value::makeBool(!v.boolValue);
+        case TypeInfo::Kind::List:
+        case TypeInfo::Kind::Shape: {
+            if (v.kind != Value::Kind::List) {
+                return fail("expected an array, found " + v.toString());
+            }
+            for (const Value& item : v.list) {
+                if (item.kind != Value::Kind::Int) {
+                    return fail("array elements must be integers");
+                }
+                if (!attr.type.elements.empty() &&
+                    attr.type.elements[0].kind != TypeInfo::Kind::Any &&
+                    attr.type.elements[0].kind != TypeInfo::Kind::Int) {
+                    // Only integer arrays exist in the v2 builtin schema.
+                }
             }
             break;
-    }
-    ok = false;
-    err = "invalid operand type for unary operator '" +
-          std::string(unaryOpName(op)) + "'";
-    return Value::invalid();
-}
-
-Value SemanticAnalyzer::applyBinaryConst(BinaryOp op, const Value& a,
-                                         const Value& b, bool& ok,
-                                         std::string& err) {
-    ok = true;
-    auto isNum = [](const Value& v) {
-        return v.kind == Value::Kind::Int || v.kind == Value::Kind::Float;
-    };
-    if (!a.valid() || !b.valid()) {
-        ok = false;
-        err = "invalid operand in constant expression";
-        return Value::invalid();
-    }
-    switch (op) {
-        case BinaryOp::Add:
-            if (a.kind == Value::Kind::Int && b.kind == Value::Kind::Int) {
-                std::int64_t maxv = std::numeric_limits<std::int64_t>::max();
-                std::int64_t minv = std::numeric_limits<std::int64_t>::min();
-                if ((b.intValue > 0 && a.intValue > maxv - b.intValue) ||
-                    (b.intValue < 0 && a.intValue < minv - b.intValue)) {
-                    ok = false;
-                    err = "integer overflow in constant addition";
-                    return Value::invalid();
-                }
-                return Value::makeInt(a.intValue + b.intValue);
-            }
-            if (isNum(a) && isNum(b)) {
-                return Value::makeFloat(a.asFloat() + b.asFloat());
-            }
-            if (a.kind == Value::Kind::String && b.kind == Value::Kind::String) {
-                return Value::makeString(a.stringValue + b.stringValue);
-            }
-            break;
-        case BinaryOp::Sub:
-            if (a.kind == Value::Kind::Int && b.kind == Value::Kind::Int) {
-                return Value::makeInt(a.intValue - b.intValue);
-            }
-            if (isNum(a) && isNum(b)) {
-                return Value::makeFloat(a.asFloat() - b.asFloat());
-            }
-            break;
-        case BinaryOp::Mul:
-            if (a.kind == Value::Kind::Int && b.kind == Value::Kind::Int) {
-                return Value::makeInt(a.intValue * b.intValue);
-            }
-            if (isNum(a) && isNum(b)) {
-                return Value::makeFloat(a.asFloat() * b.asFloat());
-            }
-            break;
-        case BinaryOp::Div:
-            if (a.kind == Value::Kind::Int && b.kind == Value::Kind::Int) {
-                if (b.intValue == 0) {
-                    ok = false;
-                    err = "division by zero in constant expression";
-                    return Value::invalid();
-                }
-                return Value::makeInt(a.intValue / b.intValue);
-            }
-            if (isNum(a) && isNum(b)) {
-                if (b.asFloat() == 0.0) {
-                    ok = false;
-                    err = "division by zero in constant expression";
-                    return Value::invalid();
-                }
-                return Value::makeFloat(a.asFloat() / b.asFloat());
-            }
-            break;
-        case BinaryOp::Mod:
-            if (a.kind == Value::Kind::Int && b.kind == Value::Kind::Int) {
-                if (b.intValue == 0) {
-                    ok = false;
-                    err = "modulo by zero in constant expression";
-                    return Value::invalid();
-                }
-                return Value::makeInt(a.intValue % b.intValue);
-            }
-            if (isNum(a) && isNum(b)) {
-                double bv = b.asFloat();
-                if (bv == 0.0) {
-                    ok = false;
-                    err = "modulo by zero in constant expression";
-                    return Value::invalid();
-                }
-                return Value::makeFloat(std::fmod(a.asFloat(), bv));
-            }
-            break;
-        case BinaryOp::Eq:
-        case BinaryOp::NotEq: {
-            bool equal = false;
-            if (isNum(a) && isNum(b)) {
-                equal = a.asFloat() == b.asFloat();
-            } else if (a.kind == Value::Kind::Bool &&
-                       b.kind == Value::Kind::Bool) {
-                equal = a.boolValue == b.boolValue;
-            } else if (a.kind == Value::Kind::String &&
-                       b.kind == Value::Kind::String) {
-                equal = a.stringValue == b.stringValue;
-            } else if (a.kind == Value::Kind::Null &&
-                       b.kind == Value::Kind::Null) {
-                equal = true;
-            } else if (a.kind == Value::Kind::Shape &&
-                       b.kind == Value::Kind::Shape) {
-                equal = a.shape.sameAs(b.shape);
-            } else if (a.kind == b.kind && a.kind != Value::Kind::Invalid) {
-                equal = a.toString() == b.toString();
-            } else {
-                ok = false;
-                err = "incompatible operand types for equality comparison";
-                return Value::invalid();
-            }
-            return Value::makeBool(op == BinaryOp::Eq ? equal : !equal);
         }
-        case BinaryOp::Less:
-        case BinaryOp::LessEq:
-        case BinaryOp::Greater:
-        case BinaryOp::GreaterEq: {
-            double av = 0.0;
-            double bv = 0.0;
-            if (isNum(a) && isNum(b)) {
-                av = a.asFloat();
-                bv = b.asFloat();
-            } else if (a.kind == Value::Kind::String &&
-                       b.kind == Value::Kind::String) {
-                int cmp = a.stringValue.compare(b.stringValue);
-                av = static_cast<double>(cmp);
-                bv = 0.0;
-            } else {
-                ok = false;
-                err = "incompatible operand types for comparison";
-                return Value::invalid();
-            }
-            bool r = false;
-            switch (op) {
-                case BinaryOp::Less: r = av < bv; break;
-                case BinaryOp::LessEq: r = av <= bv; break;
-                case BinaryOp::Greater: r = av > bv; break;
-                case BinaryOp::GreaterEq: r = av >= bv; break;
-                default: break;
-            }
-            return Value::makeBool(r);
-        }
-        case BinaryOp::And:
-        case BinaryOp::Or:
-            if (a.kind == Value::Kind::Bool && b.kind == Value::Kind::Bool) {
-                return Value::makeBool(op == BinaryOp::And
-                                           ? (a.boolValue && b.boolValue)
-                                           : (a.boolValue || b.boolValue));
-            }
+        default:
             break;
     }
-    ok = false;
-    err = "invalid operand types for binary operator '" +
-          std::string(binaryOpName(op)) + "'";
-    return Value::invalid();
-}
-
-bool SemanticAnalyzer::tryEvalConst(const Expr& expr, Value& out,
-                                    bool report) {
-    auto fail = [&](const std::string& code, const std::string& msg) {
-        if (report) error(code, msg, expr.span);
-        out = Value::invalid();
-        return false;
-    };
-    switch (expr.kind) {
-        case Expr::Kind::Error:
-            out = Value::invalid();
-            return false;
-        case Expr::Kind::IntLit: {
-            std::int64_t v = 0;
-            std::string err;
-            if (!scaleIntegerLiteral(expr.intValue, expr.suffix, v, err)) {
-                return fail("SEMA005", err);
-            }
-            out = Value::makeInt(v);
-            return true;
-        }
-        case Expr::Kind::FloatLit: {
-            double v = 0.0;
-            std::string err;
-            if (!scaleFloatLiteral(expr.floatValue, expr.suffix, v, err)) {
-                return fail("SEMA005", err);
-            }
-            out = Value::makeFloat(v);
-            return true;
-        }
-        case Expr::Kind::BoolLit:
-            out = Value::makeBool(expr.boolValue);
-            return true;
-        case Expr::Kind::StringLit:
-            out = Value::makeString(expr.stringValue);
-            return true;
-        case Expr::Kind::NullLit:
-            out = Value::makeNull();
-            return true;
-        case Expr::Kind::Ident: {
-            const Symbol* sym = result_.symbols.lookup(expr.name);
-            if (!sym) {
-                // Allow unresolved identifiers when probing silently.
-                if (!report) {
-                    out = Value::invalid();
-                    return false;
-                }
-                return fail("SEMA003",
-                            "unresolved identifier '" + expr.name + "'");
-            }
-            if (sym->hasConstValue && sym->constValue.valid()) {
-                out = sym->constValue;
-                return true;
-            }
-            return fail("SEMA004",
-                        "identifier '" + expr.name +
-                            "' does not have a constant value");
-        }
-        case Expr::Kind::Unary: {
-            if (!expr.lhs) return fail("SEMA004", "malformed unary expression");
-            Value v;
-            if (!tryEvalConst(*expr.lhs, v, report)) {
-                out = Value::invalid();
-                return false;
-            }
-            bool ok = true;
-            std::string err;
-            Value r = applyUnaryConst(expr.unaryOp, v, ok, err);
-            if (!ok) return fail("SEMA004", err);
-            out = r;
-            return true;
-        }
-        case Expr::Kind::Binary: {
-            if (!expr.lhs || !expr.rhs) {
-                return fail("SEMA004", "malformed binary expression");
-            }
-            Value a;
-            Value b;
-            if (!tryEvalConst(*expr.lhs, a, report) ||
-                !tryEvalConst(*expr.rhs, b, report)) {
-                out = Value::invalid();
-                return false;
-            }
-            bool ok = true;
-            std::string err;
-            Value r = applyBinaryConst(expr.binaryOp, a, b, ok, err);
-            if (!ok) return fail("SEMA004", err);
-            out = r;
-            return true;
-        }
-        case Expr::Kind::Conditional: {
-            if (!expr.lhs || !expr.rhs || !expr.third) {
-                return fail("SEMA004", "malformed conditional expression");
-            }
-            Value cond;
-            if (!tryEvalConst(*expr.lhs, cond, report)) {
-                out = Value::invalid();
-                return false;
-            }
-            if (cond.kind != Value::Kind::Bool) {
-                return fail("SEMA004",
-                            "conditional expression condition must be bool");
-            }
-            return tryEvalConst(cond.boolValue ? *expr.rhs : *expr.third, out,
-                                report);
-        }
-        case Expr::Kind::Shape: {
-            ShapeInfo sh;
-            if (!evalShapeExpr(expr, sh, false, false,
-                               "constant shape expression", report)) {
-                out = Value::invalid();
-                return false;
-            }
-            out = Value::makeShape(sh);
-            return true;
-        }
-        case Expr::Kind::List:
-        case Expr::Kind::Tuple: {
-            Value list;
-            list.kind = Value::Kind::List;
-            for (const ExprPtr& e : expr.elements) {
-                if (!e) {
-                    return fail("SEMA004", "malformed list element");
-                }
-                Value elem;
-                if (!tryEvalConst(*e, elem, report)) {
-                    out = Value::invalid();
-                    return false;
-                }
-                list.list.push_back(std::move(elem));
-            }
-            out = std::move(list);
-            return true;
-        }
-        case Expr::Kind::Index: {
-            if (!expr.base || !expr.index) {
-                return fail("SEMA004", "malformed index expression");
-            }
-            Value base;
-            Value idx;
-            if (!tryEvalConst(*expr.base, base, report) ||
-                !tryEvalConst(*expr.index, idx, report)) {
-                out = Value::invalid();
-                return false;
-            }
-            if (base.kind == Value::Kind::List && idx.kind == Value::Kind::Int) {
-                std::int64_t i = idx.intValue;
-                if (i < 0) i += static_cast<std::int64_t>(base.list.size());
-                if (i < 0 || i >= static_cast<std::int64_t>(base.list.size())) {
-                    return fail("SEMA004", "index out of range in constant expression");
-                }
-                out = base.list[static_cast<std::size_t>(i)];
-                return true;
-            }
-            return fail("SEMA004",
-                        "only constant list indexing is supported in constant expressions");
-        }
-        case Expr::Kind::Member: {
-            if (expr.base && expr.base->kind == Expr::Kind::Ident) {
-                auto ns = namespaceSymbols_.find(expr.base->name);
-                if (ns != namespaceSymbols_.end()) {
-                    auto it = ns->second.find(expr.name);
-                    if (it != ns->second.end() && it->second.hasConstValue) {
-                        out = it->second.constValue;
-                        return true;
-                    }
-                }
-            }
-            return fail("SEMA004", "member access is not a constant expression");
-        }
-        case Expr::Kind::Call: {
-            if (!expr.base || expr.base->kind != Expr::Kind::Ident) {
-                return fail("SEMA004", "call is not a constant expression");
-            }
-            std::string name = expr.base->name;
-            std::vector<Value> args;
-            for (const CallArg& a : expr.args) {
-                if (!a.name.empty()) {
-                    return fail("SEMA004",
-                                "named arguments are not allowed in constant calls");
-                }
-                Value v;
-                if (!a.value || !tryEvalConst(*a.value, v, report)) {
-                    out = Value::invalid();
-                    return false;
-                }
-                args.push_back(v);
-            }
-            auto need = [&](std::size_t n) {
-                if (args.size() != n) {
-                    return fail("SEMA005",
-                                "function '" + name + "' expects " +
-                                    std::to_string(n) + " argument(s), got " +
-                                    std::to_string(args.size()));
-                }
-                return true;
-            };
-            auto num = [](const Value& v) {
-                return v.kind == Value::Kind::Int ||
-                       v.kind == Value::Kind::Float;
-            };
-            if (name == "abs" && need(1)) {
-                if (!num(args[0])) return fail("SEMA004", "abs expects a number");
-                if (args[0].kind == Value::Kind::Int) {
-                    out = Value::makeInt(args[0].intValue < 0
-                                             ? -args[0].intValue
-                                             : args[0].intValue);
-                } else {
-                    out = Value::makeFloat(std::fabs(args[0].floatValue));
-                }
-                return true;
-            }
-            if ((name == "min" || name == "max") && args.size() >= 1) {
-                for (const Value& v : args) {
-                    if (!num(v)) return fail("SEMA004", name + " expects numbers");
-                }
-                bool useFloat = false;
-                bool useMax = name == "max";
-                for (const Value& v : args) {
-                    if (v.kind == Value::Kind::Float) useFloat = true;
-                }
-                if (useFloat) {
-                    double best = args[0].asFloat();
-                    for (std::size_t i = 1; i < args.size(); ++i) {
-                        double x = args[i].asFloat();
-                        best = useMax ? std::max(best, x) : std::min(best, x);
-                    }
-                    out = Value::makeFloat(best);
-                } else {
-                    std::int64_t best = args[0].intValue;
-                    for (std::size_t i = 1; i < args.size(); ++i) {
-                        best = useMax ? std::max(best, args[i].intValue)
-                                      : std::min(best, args[i].intValue);
-                    }
-                    out = Value::makeInt(best);
-                }
-                return true;
-            }
-            if ((name == "sqrt" || name == "exp" || name == "log") && need(1)) {
-                if (!num(args[0])) return fail("SEMA004", name + " expects a number");
-                double x = args[0].asFloat();
-                if (name == "sqrt") out = Value::makeFloat(std::sqrt(x));
-                else if (name == "exp") out = Value::makeFloat(std::exp(x));
-                else out = Value::makeFloat(std::log(x));
-                return true;
-            }
-            if (name == "pow" && need(2)) {
-                if (!num(args[0]) || !num(args[1])) {
-                    return fail("SEMA004", "pow expects numbers");
-                }
-                out = Value::makeFloat(std::pow(args[0].asFloat(), args[1].asFloat()));
-                return true;
-            }
-            if (name == "clamp" && need(3)) {
-                if (!num(args[0]) || !num(args[1]) || !num(args[2])) {
-                    return fail("SEMA004", "clamp expects numbers");
-                }
-                double x = args[0].asFloat();
-                double lo = args[1].asFloat();
-                double hi = args[2].asFloat();
-                double r = std::max(lo, std::min(hi, x));
-                if (args[0].kind == Value::Kind::Int &&
-                    args[1].kind == Value::Kind::Int &&
-                    args[2].kind == Value::Kind::Int) {
-                    out = Value::makeInt(static_cast<std::int64_t>(r));
-                } else {
-                    out = Value::makeFloat(r);
-                }
-                return true;
-            }
-            if ((name == "floor" || name == "ceil" || name == "round") &&
-                need(1)) {
-                if (!num(args[0])) return fail("SEMA004", name + " expects a number");
-                double x = args[0].asFloat();
-                if (name == "floor") x = std::floor(x);
-                else if (name == "ceil") x = std::ceil(x);
-                else x = std::round(x);
-                out = Value::makeInt(static_cast<std::int64_t>(x));
-                return true;
-            }
-            if (name == "int" && need(1)) {
-                out = Value::makeInt(args[0].asInt());
-                return true;
-            }
-            if (name == "float" && need(1)) {
-                out = Value::makeFloat(args[0].asFloat());
-                return true;
-            }
-            if (name == "bool" && need(1)) {
-                out = Value::makeBool(args[0].asBool());
-                return true;
-            }
-            if (name == "str" && need(1)) {
-                out = Value::makeString(args[0].toString());
-                return true;
-            }
-            return fail("SEMA004",
-                        "call to '" + name +
-                            "' is not a constant expression (or has invalid arity)");
+    if (!attr.allowed.empty() && v.kind == Value::Kind::String) {
+        if (std::find(attr.allowed.begin(), attr.allowed.end(),
+                      v.stringValue) == attr.allowed.end()) {
+            return fail("must be one of " +
+                        joinStrings(attr.allowed, ", ") + "; found '" +
+                        v.stringValue + "'");
         }
     }
-    return fail("SEMA004", "expression is not constant");
-}
-
-// ---- expression type checking --------------------------------------------
-
-bool SemanticAnalyzer::assignable(const TypeInfo& target,
-                                  const TypeInfo& value) const {
-    if (target.kind == TypeInfo::Kind::Error ||
-        value.kind == TypeInfo::Kind::Error ||
-        target.kind == TypeInfo::Kind::Unknown ||
-        target.kind == TypeInfo::Kind::Any ||
-        value.kind == TypeInfo::Kind::Unknown ||
-        value.kind == TypeInfo::Kind::Any) {
-        return true;
-    }
-    if (target.kind == value.kind) {
-        if (target.kind == TypeInfo::Kind::Tensor) {
-            if (!target.shape.known || !value.shape.known) return true;
-            if (target.shape.isScalar || value.shape.isScalar) {
-                return target.shape.isScalar == value.shape.isScalar;
-            }
-            if (target.shape.dims.size() != value.shape.dims.size())
-                return false;
-            for (std::size_t i = 0; i < target.shape.dims.size(); ++i) {
-                const Dim& a = target.shape.dims[i];
-                const Dim& b = value.shape.dims[i];
-                if (a.kind == Dim::Kind::Literal &&
-                    b.kind == Dim::Kind::Literal && a.value != b.value) {
-                    return false;
-                }
-            }
-            return true;
+    if (converted.kind == Value::Kind::Int) {
+        double d = static_cast<double>(converted.intValue);
+        if (attr.hasMin && d < attr.minValue) {
+            return fail("value is below minimum");
         }
-        if (target.kind == TypeInfo::Kind::List ||
-            target.kind == TypeInfo::Kind::Tuple) {
-            if (target.elements.empty() || value.elements.empty()) return true;
-            if (target.elements.size() != value.elements.size()) return false;
-            for (std::size_t i = 0; i < target.elements.size(); ++i) {
-                if (!assignable(target.elements[i], value.elements[i]))
-                    return false;
-            }
+        if (attr.hasMax && d > attr.maxValue) {
+            return fail("value is above maximum");
         }
-        return true;
-    }
-    if (target.kind == TypeInfo::Kind::Float &&
-        value.kind == TypeInfo::Kind::Int) {
-        return true;
-    }
-    return false;
-}
-
-TypeInfo SemanticAnalyzer::checkIdentExpr(const Expr& expr) {
-    const Symbol* sym = result_.symbols.lookup(expr.name);
-    if (!sym) {
-        error("SEMA003", "unresolved identifier '" + expr.name + "'",
-              expr.span);
-        return TypeInfo::error();
-    }
-    if (sym->kind == SymbolKind::Tensor) {
-        auto it = result_.tensors.find(expr.name);
-        if (it != result_.tensors.end()) it->second.used = true;
-    }
-    if (sym->kind == SymbolKind::Namespace) {
-        return TypeInfo::named(TypeInfo::Kind::Namespace, sym->name);
-    }
-    if (sym->kind == SymbolKind::Model) {
-        return TypeInfo::named(TypeInfo::Kind::Any, sym->name);
-    }
-    return sym->type;
-}
-
-TypeInfo SemanticAnalyzer::checkMemberExpr(const Expr& expr) {
-    if (!expr.base) {
-        error("SEMA020", "malformed member access expression", expr.span);
-        return TypeInfo::error();
-    }
-    if (expr.base->kind == Expr::Kind::Ident) {
-        auto ns = namespaceSymbols_.find(expr.base->name);
-        if (ns != namespaceSymbols_.end()) {
-            auto it = ns->second.find(expr.name);
-            if (it == ns->second.end()) {
-                error("SEMA020",
-                      "namespace '" + expr.base->name + "' has no member '" +
-                          expr.name + "'",
-                      expr.span);
-                return TypeInfo::error();
-            }
-            const Symbol* sym = result_.symbols.lookup(expr.base->name);
-            if (!sym || sym->kind != SymbolKind::Namespace) {
-                // namespaceSymbols_ entry without matching namespace symbol
-            }
-            return it->second.type;
+        if (attr.positive && converted.intValue <= 0) {
+            return fail("value must be > 0");
         }
-    }
-    TypeInfo baseType = checkExpr(*expr.base);
-    if (baseType.kind == TypeInfo::Kind::Error) return baseType;
-    if (baseType.kind == TypeInfo::Kind::Tensor) {
-        if (expr.name == "shape") {
-            return TypeInfo::shapeType(baseType.shape);
+        if (attr.nonNegative && converted.intValue < 0) {
+            return fail("value must be >= 0");
         }
-        if (expr.name == "dtype") return stringType();
-        if (expr.name == "rank" || expr.name == "ndim") return intType();
-        if (expr.name == "numel" || expr.name == "size") return intType();
-        error("SEMA020",
-              "tensor has no member '" + expr.name +
-                  "' (available: shape, dtype, rank, numel)",
-              expr.span);
-        return TypeInfo::error();
-    }
-    if (baseType.kind == TypeInfo::Kind::Shape) {
-        if (expr.name == "rank" || expr.name == "ndim") return intType();
-        if (expr.name == "dims") return TypeInfo::list(intType());
-        error("SEMA020", "shape has no member '" + expr.name + "'", expr.span);
-        return TypeInfo::error();
-    }
-    if (baseType.kind == TypeInfo::Kind::Unknown ||
-        baseType.kind == TypeInfo::Kind::Any) {
-        return TypeInfo::unknown();
-    }
-    if (baseType.kind == TypeInfo::Kind::Namespace) {
-        error("SEMA020", "unknown namespace member '" + expr.name + "'",
-              expr.span);
-        return TypeInfo::error();
-    }
-    error("SEMA020",
-          "cannot access member '" + expr.name + "' on value of type " +
-              baseType.toString(),
-          expr.span);
-    return TypeInfo::error();
-}
-
-TypeInfo SemanticAnalyzer::checkExpr(const Expr& expr) {
-    switch (expr.kind) {
-        case Expr::Kind::Error:
-            return TypeInfo::error();
-        case Expr::Kind::IntLit: {
-            std::int64_t v = 0;
-            std::string err;
-            if (!scaleIntegerLiteral(expr.intValue, expr.suffix, v, err)) {
-                error("SEMA005", err, expr.span);
-            }
-            return intType();
+    } else if (converted.kind == Value::Kind::Float) {
+        if (!std::isfinite(converted.floatValue)) {
+            return fail("value must be finite");
         }
-        case Expr::Kind::FloatLit: {
-            double v = 0.0;
-            std::string err;
-            if (!scaleFloatLiteral(expr.floatValue, expr.suffix, v, err)) {
-                error("SEMA005", err, expr.span);
-            }
-            return floatType();
+        if (attr.hasMin && converted.floatValue < attr.minValue) {
+            return fail("value is below minimum");
         }
-        case Expr::Kind::BoolLit:
-            return boolType();
-        case Expr::Kind::StringLit:
-            return stringType();
-        case Expr::Kind::NullLit:
-            return TypeInfo::primitive(TypeInfo::Kind::Null);
-        case Expr::Kind::Ident:
-            return checkIdentExpr(expr);
-        case Expr::Kind::Member:
-            return checkMemberExpr(expr);
-        case Expr::Kind::Unary: {
-            if (!expr.lhs) return TypeInfo::error();
-            TypeInfo t = checkExpr(*expr.lhs);
-            if (t.kind == TypeInfo::Kind::Error) return t;
-            if (expr.unaryOp == UnaryOp::Not) {
-                if (t.kind != TypeInfo::Kind::Bool &&
-                    t.kind != TypeInfo::Kind::Unknown &&
-                    t.kind != TypeInfo::Kind::Any) {
-                    error("SEMA004",
-                          "operator '!' requires bool operand, found " +
-                              t.toString(),
-                          expr.span);
-                    return TypeInfo::error();
-                }
-                return boolType();
-            }
-            if (!isNumericKind(t.kind) && t.kind != TypeInfo::Kind::Unknown &&
-                t.kind != TypeInfo::Kind::Any) {
-                error("SEMA004",
-                      "unary operator '" +
-                          std::string(unaryOpName(expr.unaryOp)) +
-                          "' requires a numeric operand, found " + t.toString(),
-                      expr.span);
-                return TypeInfo::error();
-            }
-            return (t.kind == TypeInfo::Kind::Unknown ||
-                    t.kind == TypeInfo::Kind::Any)
-                       ? TypeInfo::unknown()
-                       : t;
+        if (attr.hasMax && converted.floatValue > attr.maxValue) {
+            return fail("value is above maximum");
         }
-        case Expr::Kind::Binary: {
-            if (!expr.lhs || !expr.rhs) return TypeInfo::error();
-            TypeInfo a = checkExpr(*expr.lhs);
-            TypeInfo b = checkExpr(*expr.rhs);
-            if (a.kind == TypeInfo::Kind::Error ||
-                b.kind == TypeInfo::Kind::Error) {
-                return TypeInfo::error();
-            }
-            bool aAny = a.kind == TypeInfo::Kind::Unknown ||
-                        a.kind == TypeInfo::Kind::Any;
-            bool bAny = b.kind == TypeInfo::Kind::Unknown ||
-                        b.kind == TypeInfo::Kind::Any;
-            if (aAny || bAny) {
-                if (expr.binaryOp == BinaryOp::And ||
-                    expr.binaryOp == BinaryOp::Or) {
-                    return boolType();
-                }
-                if (expr.binaryOp == BinaryOp::Eq ||
-                    expr.binaryOp == BinaryOp::NotEq ||
-                    expr.binaryOp == BinaryOp::Less ||
-                    expr.binaryOp == BinaryOp::LessEq ||
-                    expr.binaryOp == BinaryOp::Greater ||
-                    expr.binaryOp == BinaryOp::GreaterEq) {
-                    return boolType();
-                }
-                return TypeInfo::unknown();
-            }
-            switch (expr.binaryOp) {
-                case BinaryOp::And:
-                case BinaryOp::Or:
-                    if (a.kind != TypeInfo::Kind::Bool ||
-                        b.kind != TypeInfo::Kind::Bool) {
-                        error("SEMA004",
-                              std::string("operator '") +
-                                  binaryOpName(expr.binaryOp) +
-                                  "' requires bool operands, found " +
-                                  a.toString() + " and " + b.toString(),
-                              expr.span);
-                        return TypeInfo::error();
-                    }
-                    return boolType();
-                case BinaryOp::Eq:
-                case BinaryOp::NotEq:
-                    if (a.kind != b.kind && !(isNumericKind(a.kind) &&
-                                              isNumericKind(b.kind))) {
-                        error("SEMA004",
-                              "incompatible operand types for '" +
-                                  std::string(binaryOpName(expr.binaryOp)) +
-                                  "': " + a.toString() + " and " +
-                                  b.toString(),
-                              expr.span);
-                        return TypeInfo::error();
-                    }
-                    return boolType();
-                case BinaryOp::Less:
-                case BinaryOp::LessEq:
-                case BinaryOp::Greater:
-                case BinaryOp::GreaterEq:
-                    if (!((isNumericKind(a.kind) &&
-                           isNumericKind(b.kind)) ||
-                          (a.kind == TypeInfo::Kind::String &&
-                           b.kind == TypeInfo::Kind::String))) {
-                        error("SEMA004",
-                              "operator '" +
-                                  std::string(binaryOpName(expr.binaryOp)) +
-                                  "' requires numeric or string operands, found " +
-                                  a.toString() + " and " + b.toString(),
-                              expr.span);
-                        return TypeInfo::error();
-                    }
-                    return boolType();
-                case BinaryOp::Add:
-                    if (a.kind == TypeInfo::Kind::String &&
-                        b.kind == TypeInfo::Kind::String) {
-                        return stringType();
-                    }
-                    if (isNumericKind(a.kind) && isNumericKind(b.kind)) {
-                        return promoteNumeric(a, b);
-                    }
-                    error("SEMA004",
-                          "operator '+' requires numeric or string operands, found " +
-                              a.toString() + " and " + b.toString(),
-                          expr.span);
-                    return TypeInfo::error();
-                case BinaryOp::Sub:
-                case BinaryOp::Mul:
-                case BinaryOp::Div:
-                case BinaryOp::Mod:
-                    if (isNumericKind(a.kind) && isNumericKind(b.kind)) {
-                        return promoteNumeric(a, b);
-                    }
-                    error("SEMA004",
-                          std::string("operator '") +
-                              binaryOpName(expr.binaryOp) +
-                              "' requires numeric operands, found " +
-                              a.toString() + " and " + b.toString(),
-                          expr.span);
-                    return TypeInfo::error();
-            }
-            return TypeInfo::error();
+        if (attr.positive && !(converted.floatValue > 0.0)) {
+            return fail("value must be > 0");
         }
-        case Expr::Kind::Conditional: {
-            if (!expr.lhs || !expr.rhs || !expr.third) {
-                return TypeInfo::error();
-            }
-            TypeInfo cond = checkExpr(*expr.lhs);
-            if (cond.kind != TypeInfo::Kind::Bool &&
-                cond.kind != TypeInfo::Kind::Unknown &&
-                cond.kind != TypeInfo::Kind::Any &&
-                cond.kind != TypeInfo::Kind::Error) {
-                error("SEMA004",
-                      "conditional condition must be bool, found " +
-                          cond.toString(),
-                      expr.lhs->span);
-            }
-            TypeInfo a = checkExpr(*expr.rhs);
-            TypeInfo b = checkExpr(*expr.third);
-            if (a.kind == TypeInfo::Kind::Error ||
-                b.kind == TypeInfo::Kind::Error) {
-                return TypeInfo::error();
-            }
-            bool aAny = a.kind == TypeInfo::Kind::Unknown ||
-                        a.kind == TypeInfo::Kind::Any;
-            bool bAny = b.kind == TypeInfo::Kind::Unknown ||
-                        b.kind == TypeInfo::Kind::Any;
-            if (aAny) return b;
-            if (bAny) return a;
-            if (a.kind == b.kind && isNumericKind(a.kind)) {
-                return promoteNumeric(a, b);
-            }
-            if (a.kind == b.kind) {
-                if (a.kind == TypeInfo::Kind::Tensor &&
-                    !assignable(a, b) && !assignable(b, a)) {
-                    error("SEMA004",
-                          "conditional branches have incompatible tensor shapes " +
-                              a.toString() + " and " + b.toString(),
-                          expr.span);
-                    return TypeInfo::error();
-                }
-                return a;
-            }
-            if (isNumericKind(a.kind) && isNumericKind(b.kind)) {
-                return promoteNumeric(a, b);
-            }
-            error("SEMA004",
-                  "conditional branches have incompatible types " +
-                      a.toString() + " and " + b.toString(),
-                  expr.span);
-            return TypeInfo::error();
+        if (attr.nonNegative && converted.floatValue < 0.0) {
+            return fail("value must be >= 0");
         }
-        case Expr::Kind::Call:
-            return checkCallExpr(expr);
-        case Expr::Kind::Index: {
-            if (!expr.base || !expr.index) return TypeInfo::error();
-            TypeInfo baseType = checkExpr(*expr.base);
-            TypeInfo idxType = checkExpr(*expr.index);
-            if (baseType.kind == TypeInfo::Kind::Error ||
-                idxType.kind == TypeInfo::Kind::Error) {
-                return TypeInfo::error();
-            }
-            if (idxType.kind != TypeInfo::Kind::Int &&
-                idxType.kind != TypeInfo::Kind::Unknown &&
-                idxType.kind != TypeInfo::Kind::Any) {
-                error("SEMA004",
-                      "index expression must be int, found " +
-                          idxType.toString(),
-                      expr.index->span);
-                return TypeInfo::error();
-            }
-            if (baseType.kind == TypeInfo::Kind::List) {
-                return baseType.elements.empty() ? TypeInfo::unknown()
-                                                 : baseType.elements[0];
-            }
-            if (baseType.kind == TypeInfo::Kind::Tuple) {
-                bool ok = false;
-                Value iv = tryEvalConst(*expr.index, ok, false);
-                if (ok && iv.kind == Value::Kind::Int) {
-                    std::int64_t i = iv.intValue;
-                    if (i < 0) i += static_cast<std::int64_t>(baseType.elements.size());
-                    if (i >= 0 &&
-                        i < static_cast<std::int64_t>(baseType.elements.size())) {
-                        return baseType.elements[static_cast<std::size_t>(i)];
-                    }
-                    error("SEMA004", "tuple index out of range", expr.index->span);
-                    return TypeInfo::error();
-                }
-                return TypeInfo::unknown();
-            }
-            if (baseType.kind == TypeInfo::Kind::Tensor) {
-                return TypeInfo::tensor(ShapeInfo::unknown(), baseType.name);
-            }
-            if (baseType.kind == TypeInfo::Kind::Shape) {
-                return intType();
-            }
-            if (baseType.kind == TypeInfo::Kind::String) {
-                return stringType();
-            }
-            if (baseType.kind == TypeInfo::Kind::Unknown ||
-                baseType.kind == TypeInfo::Kind::Any) {
-                return TypeInfo::unknown();
-            }
-            error("SEMA004",
-                  "cannot index value of type " + baseType.toString(),
-                  expr.span);
-            return TypeInfo::error();
-        }
-        case Expr::Kind::Tuple: {
-            std::vector<TypeInfo> elems;
-            elems.reserve(expr.elements.size());
-            for (const ExprPtr& e : expr.elements) {
-                if (!e) {
-                    elems.push_back(TypeInfo::error());
-                } else {
-                    elems.push_back(checkExpr(*e));
-                }
-            }
-            return TypeInfo::tuple(std::move(elems));
-        }
-        case Expr::Kind::List: {
-            TypeInfo unified = TypeInfo::unknown();
-            bool first = true;
-            for (const ExprPtr& e : expr.elements) {
-                if (!e) continue;
-                TypeInfo t = checkExpr(*e);
-                if (t.kind == TypeInfo::Kind::Error) continue;
-                if (first) {
-                    unified = t;
-                    first = false;
-                    continue;
-                }
-                if (unified.kind == t.kind && isNumericKind(t.kind)) {
-                    unified = promoteNumeric(unified, t);
-                } else if (unified.kind != t.kind &&
-                           !(isNumericKind(unified.kind) &&
-                             isNumericKind(t.kind)) &&
-                           unified.kind != TypeInfo::Kind::Unknown &&
-                           unified.kind != TypeInfo::Kind::Any &&
-                           t.kind != TypeInfo::Kind::Unknown &&
-                           t.kind != TypeInfo::Kind::Any) {
-                    error("SEMA004",
-                          "list elements have incompatible types " +
-                              unified.toString() + " and " + t.toString(),
-                          e->span);
-                }
-            }
-            return TypeInfo::list(unified);
-        }
-        case Expr::Kind::Shape: {
-            ShapeInfo sh;
-            evalShapeExpr(expr, sh, true, false, "shape expression", true);
-            return TypeInfo::shapeType(sh);
-        }
-    }
-    return TypeInfo::unknown();
-}
-
-bool SemanticAnalyzer::expectBoolExpr(const Expr& expr,
-                                      const std::string& context) {
-    TypeInfo t = checkExpr(expr);
-    if (t.kind == TypeInfo::Kind::Bool ||
-        t.kind == TypeInfo::Kind::Unknown ||
-        t.kind == TypeInfo::Kind::Any ||
-        t.kind == TypeInfo::Kind::Error) {
-        return true;
-    }
-    error("SEMA004",
-          context + " must be bool, found " + t.toString(), expr.span);
-    return false;
-}
-
-// ---- call checking --------------------------------------------------------
-
-TypeInfo SemanticAnalyzer::checkCallExpr(const Expr& expr) {
-    if (!expr.base) return TypeInfo::error();
-    if (expr.base->kind == Expr::Kind::Ident) {
-        const std::string& name = expr.base->name;
-        auto opIt = ops_.find(name);
-        if (opIt != ops_.end()) {
-            return checkOpCall(name, opIt->second, expr);
-        }
-        if (builtinFunctionRegistry().find(name) !=
-            builtinFunctionRegistry().end()) {
-            return checkBuiltinFunctionCall(name, expr);
-        }
-        for (const CallArg& a : expr.args) {
-            if (a.value) checkExpr(*a.value);
-        }
-        error("SEMA011",
-              "unknown op or function '" + name + "'", expr.span);
-        return TypeInfo::error();
-    }
-    if (expr.base->kind == Expr::Kind::Member && expr.base->base &&
-        expr.base->base->kind == Expr::Kind::Ident) {
-        const std::string& alias = expr.base->base->name;
-        const std::string& opName = expr.base->name;
-        auto ns = namespaceOps_.find(alias);
-        if (ns != namespaceOps_.end()) {
-            auto it = ns->second.find(opName);
-            if (it != ns->second.end()) {
-                return checkOpCall(alias + "." + opName, it->second, expr);
-            }
-        }
-        error("SEMA011",
-              "unknown op '" + alias + "." + opName + "'", expr.span);
-        return TypeInfo::error();
-    }
-    error("SEMA011", "expression is not callable", expr.span);
-    return TypeInfo::error();
-}
-
-TypeInfo SemanticAnalyzer::checkBuiltinFunctionCall(
-    const std::string& name, const Expr& expr) {
-    std::vector<TypeInfo> args;
-    std::vector<Span> argSpans;
-    for (const CallArg& a : expr.args) {
-        if (!a.name.empty()) {
-            error("SEMA007",
-                  "builtin function '" + name +
-                      "' does not accept named argument '" + a.name + "'",
-                  a.span);
-        }
-        args.push_back(a.value ? checkExpr(*a.value) : TypeInfo::error());
-        argSpans.push_back(a.value ? a.value->span : a.span);
-    }
-    auto arity = [&](std::size_t minN, std::size_t maxN) {
-        if (args.size() < minN || args.size() > maxN) {
-            std::string expect = minN == maxN
-                                     ? std::to_string(minN)
-                                     : std::to_string(minN) + " to " +
-                                           std::to_string(maxN);
-            error("SEMA012",
-                  "function '" + name + "' expects " + expect +
-                      " argument(s), got " + std::to_string(args.size()),
-                  expr.span);
-            return false;
-        }
-        return true;
-    };
-    auto requireNumeric = [&](std::size_t idx) {
-        const TypeInfo& t = args[idx];
-        if (isNumericKind(t.kind) || t.kind == TypeInfo::Kind::Unknown ||
-            t.kind == TypeInfo::Kind::Any || t.kind == TypeInfo::Kind::Error) {
-            return true;
-        }
-        error("SEMA004",
-              "argument " + std::to_string(idx + 1) + " to '" + name +
-                  "' must be numeric, found " + t.toString(),
-              argSpans[idx]);
-        return false;
-    };
-    auto requireInt = [&](std::size_t idx) {
-        const TypeInfo& t = args[idx];
-        if (t.kind == TypeInfo::Kind::Int ||
-            t.kind == TypeInfo::Kind::Unknown ||
-            t.kind == TypeInfo::Kind::Any || t.kind == TypeInfo::Kind::Error) {
-            return true;
-        }
-        error("SEMA004",
-              "argument " + std::to_string(idx + 1) + " to '" + name +
-                  "' must be int, found " + t.toString(),
-              argSpans[idx]);
-        return false;
-    };
-    if (name == "len") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        return intType();
-    }
-    if (name == "range") {
-        if (!arity(1, 3)) return TypeInfo::unknown();
-        for (std::size_t i = 0; i < args.size(); ++i) requireInt(i);
-        return TypeInfo::list(intType());
-    }
-    if (name == "min" || name == "max") {
-        if (args.empty()) {
-            arity(1, 1);
-            return TypeInfo::unknown();
-        }
-        TypeInfo result = intType();
-        for (std::size_t i = 0; i < args.size(); ++i) {
-            requireNumeric(i);
-            if (args[i].kind == TypeInfo::Kind::Float) result = floatType();
-        }
-        return result;
-    }
-    if (name == "abs") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        requireNumeric(0);
-        if (args[0].kind == TypeInfo::Kind::Float) return floatType();
-        if (args[0].kind == TypeInfo::Kind::Int) return intType();
-        return TypeInfo::unknown();
-    }
-    if (name == "sqrt" || name == "exp" || name == "log") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        requireNumeric(0);
-        return floatType();
-    }
-    if (name == "pow") {
-        if (!arity(2, 2)) return TypeInfo::unknown();
-        requireNumeric(0);
-        requireNumeric(1);
-        return floatType();
-    }
-    if (name == "clamp") {
-        if (!arity(3, 3)) return TypeInfo::unknown();
-        TypeInfo result = intType();
-        for (std::size_t i = 0; i < 3; ++i) {
-            requireNumeric(i);
-            if (args[i].kind == TypeInfo::Kind::Float) result = floatType();
-        }
-        return result;
-    }
-    if (name == "int") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        return intType();
-    }
-    if (name == "float") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        return floatType();
-    }
-    if (name == "bool") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        return boolType();
-    }
-    if (name == "str") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        return stringType();
-    }
-    if (name == "floor" || name == "ceil" || name == "round") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        requireNumeric(0);
-        return intType();
-    }
-    if (name == "shape") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        if (args[0].kind == TypeInfo::Kind::Tensor ||
-            args[0].kind == TypeInfo::Kind::Shape) {
-            return TypeInfo::shapeType(args[0].shape);
-        }
-        if (args[0].kind == TypeInfo::Kind::Unknown ||
-            args[0].kind == TypeInfo::Kind::Any ||
-            args[0].kind == TypeInfo::Kind::Error) {
-            return TypeInfo::shapeType();
-        }
-        error("SEMA004", "shape() expects a tensor or shape argument",
-              argSpans[0]);
-        return TypeInfo::shapeType();
-    }
-    if (name == "size") {
-        if (!arity(1, 1)) return TypeInfo::unknown();
-        return intType();
-    }
-    error("SEMA011", "unknown builtin function '" + name + "'", expr.span);
-    return TypeInfo::error();
-}
-
-bool SemanticAnalyzer::checkAttrValue(const Expr& expr,
-                                      const OpAttributeInfo& spec,
-                                      Value& out, const std::string& context) {
-    TypeInfo::Kind kind = spec.type.kind;
-    if (kind == TypeInfo::Kind::Unknown || kind == TypeInfo::Kind::Any) {
-        if (expr.kind == Expr::Kind::Ident) {
-            out = Value::makeIdentifier(expr.name);
-            return true;
-        }
-        bool ok = false;
-        Value v = tryEvalConst(expr, ok, false);
-        if (!ok) {
-            checkExpr(expr);
-            return false;
-        }
-        out = v;
-        return true;
-    }
-    if (kind == TypeInfo::Kind::String) {
-        std::string s;
-        if (expr.kind == Expr::Kind::Ident) {
-            s = expr.name;
-        } else if (expr.kind == Expr::Kind::StringLit) {
-            s = expr.stringValue;
-        } else {
-            error("SEMA009", context + " expects a string or identifier",
-                  expr.span);
-            return false;
-        }
-        if (!valueInAllowed(s, spec.allowed, context, result_.diagnostics,
-                            expr.span)) {
-            return false;
-        }
-        out = Value::makeString(s);
-        return true;
-    }
-    if (kind == TypeInfo::Kind::Bool) {
-        bool ok = false;
-        Value v = tryEvalConst(expr, ok, true);
-        if (!ok) return false;
-        if (v.kind != Value::Kind::Bool) {
-            error("SEMA009", context + " expects a bool value", expr.span);
-            return false;
-        }
-        out = v;
-        return true;
-    }
-    if (kind == TypeInfo::Kind::Int) {
-        bool ok = false;
-        Value v = tryEvalConst(expr, ok, true);
-        if (!ok) return false;
-        if (v.kind != Value::Kind::Int) {
-            error("SEMA009", context + " expects an integer value", expr.span);
-            return false;
-        }
-        if (spec.hasMin && static_cast<double>(v.intValue) < spec.minValue) {
-            error("SEMA009",
-                  context + " must be >= " + Value::makeFloat(spec.minValue).toString(),
-                  expr.span);
-            return false;
-        }
-        if (spec.hasMax && static_cast<double>(v.intValue) > spec.maxValue) {
-            error("SEMA009",
-                  context + " must be <= " + Value::makeFloat(spec.maxValue).toString(),
-                  expr.span);
-            return false;
-        }
-        out = v;
-        return true;
-    }
-    if (kind == TypeInfo::Kind::Float) {
-        bool ok = false;
-        Value v = tryEvalConst(expr, ok, true);
-        if (!ok) return false;
-        if (v.kind == Value::Kind::Int) {
-            v = Value::makeFloat(static_cast<double>(v.intValue));
-        }
-        if (v.kind != Value::Kind::Float) {
-            error("SEMA009", context + " expects a numeric value", expr.span);
-            return false;
-        }
-        if (spec.hasMin && v.floatValue < spec.minValue) {
-            error("SEMA009",
-                  context + " must be >= " + Value::makeFloat(spec.minValue).toString(),
-                  expr.span);
-            return false;
-        }
-        if (spec.hasMax && v.floatValue > spec.maxValue) {
-            error("SEMA009",
-                  context + " must be <= " + Value::makeFloat(spec.maxValue).toString(),
-                  expr.span);
-            return false;
-        }
-        out = v;
-        return true;
-    }
-    if (kind == TypeInfo::Kind::Shape) {
-        ShapeInfo sh;
-        if (!shapeFromAttrExpr(expr, sh, true, context)) return false;
-        out = Value::makeShape(sh);
-        return true;
-    }
-    if (kind == TypeInfo::Kind::List) {
-        if (expr.kind != Expr::Kind::List && expr.kind != Expr::Kind::Tuple) {
-            error("SEMA009", context + " expects a list", expr.span);
-            return false;
-        }
-        Value list;
-        list.kind = Value::Kind::List;
-        for (const ExprPtr& e : expr.elements) {
-            Value elem;
-            if (!e || !tryEvalConst(*e, elem, true)) return false;
-            list.list.push_back(std::move(elem));
-        }
-        out = std::move(list);
-        return true;
-    }
-    // Tensor and other expected types: type check and store raw description.
-    TypeInfo t = checkExpr(expr);
-    if (t.kind == TypeInfo::Kind::Error) return false;
-    bool ok = false;
-    Value v = tryEvalConst(expr, ok, false);
-    if (ok) {
-        out = v;
-    } else {
-        out = Value::makeRaw(describeExpr(expr));
     }
     return true;
 }
 
-TypeInfo SemanticAnalyzer::checkOpCall(const std::string& displayName,
-                                       const OpSignature& sig,
-                                       const Expr& callExpr) {
-    const std::vector<OpParamInfo>& params = sig.params;
-    const std::size_t nparams = params.size();
-    std::vector<TypeInfo> paramTypes(nparams, TypeInfo::unknown());
-    std::vector<bool> bound(nparams, false);
-    std::vector<TypeInfo> extraTypes;
-    std::map<std::string, Value> attrs;
-    std::set<std::string> providedAttrs;
-    std::size_t nextSlot = 0;
-    std::size_t suppliedArgs = 0;
-
-    auto paramIndex = [&](const std::string& name) -> int {
-        for (std::size_t i = 0; i < nparams; ++i) {
-            if (params[i].name == name) return static_cast<int>(i);
-        }
-        return -1;
-    };
-    auto attrSpecFor = [&](const std::string& name) -> const OpAttributeInfo* {
+bool Analyzer::validateAttributes(const OpSignature& sig,
+                                  const std::vector<Attribute>& attrs,
+                                  const std::string& opName,
+                                  std::map<std::string, Value>& out,
+                                  bool report) {
+    out.clear();
+    std::set<std::string> seen;
+    auto findByAttr = [&](const std::string& name) -> const OpAttributeInfo* {
         for (const OpAttributeInfo& a : sig.attributes) {
             if (a.name == name) return &a;
         }
         return nullptr;
     };
-    auto checkParamType = [&](std::size_t idx, const TypeInfo& actual,
-                              const Span& span) {
-        const TypeInfo& expected = params[idx].type;
-        if (expected.kind == TypeInfo::Kind::Tensor) {
-            if (actual.kind != TypeInfo::Kind::Tensor &&
-                actual.kind != TypeInfo::Kind::Unknown &&
-                actual.kind != TypeInfo::Kind::Any &&
-                actual.kind != TypeInfo::Kind::Error) {
-                error("SEMA004",
-                      "argument '" + params[idx].name + "' to op '" +
-                          displayName + "' must be a tensor, found " +
-                          actual.toString(),
-                      span);
-            }
-            return;
-        }
-        if (expected.kind == TypeInfo::Kind::Unknown ||
-            expected.kind == TypeInfo::Kind::Any ||
-            actual.kind == TypeInfo::Kind::Error ||
-            actual.kind == TypeInfo::Kind::Unknown ||
-            actual.kind == TypeInfo::Kind::Any) {
-            return;
-        }
-        if (!assignable(expected, actual)) {
-            error("SEMA004",
-                  "argument '" + params[idx].name + "' to op '" + displayName +
-                      "' expects " + expected.toString() + ", found " +
-                      actual.toString(),
-                  span);
-        }
-    };
-
-    for (const CallArg& arg : callExpr.args) {
-        if (!arg.value) continue;
-        if (arg.name.empty()) {
-            ++suppliedArgs;
-            while (nextSlot < nparams && bound[nextSlot]) ++nextSlot;
-            if (nextSlot < nparams) {
-                std::size_t idx = nextSlot++;
-                bound[idx] = true;
-                TypeInfo t = checkExpr(*arg.value);
-                paramTypes[idx] = t;
-                checkParamType(idx, t, arg.value->span);
-            } else {
-                TypeInfo t = checkExpr(*arg.value);
-                if (sig.variadic) {
-                    extraTypes.push_back(t);
-                    if (t.kind != TypeInfo::Kind::Tensor &&
-                        t.kind != TypeInfo::Kind::Unknown &&
-                        t.kind != TypeInfo::Kind::Any &&
-                        t.kind != TypeInfo::Kind::Error) {
-                        error("SEMA004",
-                              "variadic argument to op '" + displayName +
-                                  "' must be a tensor, found " + t.toString(),
-                              arg.value->span);
-                    }
-                }
+    for (const Attribute& attr : attrs) {
+        if (!seen.insert(attr.name).second) {
+            if (report) {
+                error(diag::duplicate(),
+                      "duplicate attribute '" + attr.name + "' on op '" +
+                          opName + "'",
+                      attr.span);
             }
             continue;
         }
-        int pidx = paramIndex(arg.name);
-        const OpAttributeInfo* spec = attrSpecFor(arg.name);
-        if (pidx >= 0 && spec == nullptr) {
-            ++suppliedArgs;
-            if (bound[static_cast<std::size_t>(pidx)]) {
-                error("SEMA006",
-                      "argument '" + arg.name + "' to op '" + displayName +
-                          "' is specified more than once",
-                      arg.span);
-            } else {
-                bound[static_cast<std::size_t>(pidx)] = true;
-                TypeInfo t = checkExpr(*arg.value);
-                paramTypes[static_cast<std::size_t>(pidx)] = t;
-                checkParamType(static_cast<std::size_t>(pidx), t,
-                               arg.value->span);
+        const OpAttributeInfo* info = findByAttr(attr.name);
+        if (!info) {
+            std::vector<std::string> allowed;
+            for (const OpAttributeInfo& a : sig.attributes) {
+                allowed.push_back(a.name);
+            }
+            if (report) {
+                error(diag::unknownAttr(),
+                      "unknown attribute '" + attr.name + "' for op '" +
+                          opName + "'",
+                      attr.span,
+                      allowed.empty() ? std::string()
+                                      : "allowed attributes: " +
+                                            joinStrings(allowed, ", "));
             }
             continue;
         }
-        if (spec == nullptr) {
-            error("SEMA007",
-                  "unknown attribute '" + arg.name + "' for op '" +
-                      displayName + "'",
-                  arg.span);
-            continue;
-        }
-        if (providedAttrs.count(arg.name)) {
-            error("SEMA006",
-                  "attribute '" + arg.name + "' is specified more than once for op '" +
-                      displayName + "'",
-                  arg.span);
-            continue;
-        }
-        providedAttrs.insert(arg.name);
-        Value v;
-        if (checkAttrValue(*arg.value, *spec, v,
-                           "attribute '" + arg.name + "' of op '" +
-                               displayName + "'")) {
-            attrs[arg.name] = v;
-        }
-    }
-
-    if (sig.maxArgs >= 0 &&
-        suppliedArgs > static_cast<std::size_t>(sig.maxArgs)) {
-        error("SEMA012",
-              "op '" + displayName + "' expects at most " +
-                  std::to_string(sig.maxArgs) + " argument(s), got " +
-                  std::to_string(suppliedArgs),
-              callExpr.span);
-    }
-    bool reportedMissingParam = false;
-    for (std::size_t i = 0; i < nparams; ++i) {
-        if (!params[i].optional && !bound[i]) {
-            error("SEMA012",
-                  "missing required argument '" + params[i].name +
-                      "' for op '" + displayName + "'",
-                  callExpr.span);
-            reportedMissingParam = true;
-        }
-    }
-    if (!reportedMissingParam &&
-        suppliedArgs < static_cast<std::size_t>(sig.minArgs)) {
-        error("SEMA012",
-              "op '" + displayName + "' expects at least " +
-                  std::to_string(sig.minArgs) + " argument(s), got " +
-                  std::to_string(suppliedArgs),
-              callExpr.span);
-    }
-    for (const OpAttributeInfo& spec : sig.attributes) {
-        if (spec.required && !providedAttrs.count(spec.name)) {
-            error("SEMA008",
-                  "missing required attribute '" + spec.name + "' for op '" +
-                      displayName + "'",
-                  callExpr.span);
-        } else if (!providedAttrs.count(spec.name) && spec.hasDefault) {
-            attrs[spec.name] = spec.defaultValue;
-        }
-    }
-
-    return inferOpShape(displayName, sig, paramTypes, extraTypes, attrs,
-                        callExpr.span);
-}
-
-TypeInfo SemanticAnalyzer::inferOpShape(
-    const std::string& displayName, const OpSignature& sig,
-    const std::vector<TypeInfo>& paramTypes,
-    const std::vector<TypeInfo>& extraTypes,
-    const std::map<std::string, Value>& attrs, const Span& span) {
-    for (const TypeInfo& t : paramTypes) {
-        if (t.kind == TypeInfo::Kind::Error) return TypeInfo::error();
-    }
-    auto shapeOf = [&](std::size_t idx) -> ShapeInfo {
-        if (idx < paramTypes.size() &&
-            paramTypes[idx].kind == TypeInfo::Kind::Tensor) {
-            return paramTypes[idx].shape;
-        }
-        return ShapeInfo::unknown();
-    };
-    auto dtypeOf = [&](std::size_t idx) -> std::string {
-        if (idx < paramTypes.size() &&
-            paramTypes[idx].kind == TypeInfo::Kind::Tensor) {
-            return paramTypes[idx].name;
-        }
-        return std::string();
-    };
-    auto attrValue = [&](const std::string& name) -> const Value* {
-        auto it = attrs.find(name);
-        if (it == attrs.end()) return nullptr;
-        return &it->second;
-    };
-    auto attrInt = [&](const std::string& name, std::int64_t fallback) {
-        const Value* v = attrValue(name);
-        return (v && v->kind == Value::Kind::Int) ? v->intValue : fallback;
-    };
-    auto attrBool = [&](const std::string& name, bool fallback) {
-        const Value* v = attrValue(name);
-        return (v && v->kind == Value::Kind::Bool) ? v->boolValue : fallback;
-    };
-    auto normalizeAxis = [&](std::int64_t axis, std::size_t rank,
-                             bool& ok) -> std::size_t {
-        ok = true;
-        if (axis < 0) axis += static_cast<std::int64_t>(rank);
-        if (axis < 0 || axis >= static_cast<std::int64_t>(rank)) {
-            ok = false;
-            return 0;
-        }
-        return static_cast<std::size_t>(axis);
-    };
-
-    switch (sig.shapeRule) {
-        case ShapeRule::SameAsFirst: {
-            if (paramTypes.empty()) return TypeInfo::tensor();
-            return TypeInfo::tensor(shapeOf(0), dtypeOf(0));
-        }
-        case ShapeRule::Scalar: {
-            return TypeInfo::tensor(ShapeInfo::scalar(), dtypeOf(0));
-        }
-        case ShapeRule::Broadcast: {
-            if (paramTypes.size() < 2) return TypeInfo::tensor();
-            ShapeInfo a = shapeOf(0);
-            ShapeInfo b = shapeOf(1);
-            ShapeInfo out;
-            if (!broadcastShapes(a, b, out)) {
-                error("SEMA010",
-                      "shape mismatch in op '" + displayName +
-                          "': cannot broadcast " + a.toString() + " with " +
-                          b.toString(),
-                      span);
-                return TypeInfo::tensor();
-            }
-            return TypeInfo::tensor(out, dtypeOf(0));
-        }
-        case ShapeRule::MatMul: {
-            if (paramTypes.size() < 2) return TypeInfo::tensor();
-            ShapeInfo a = shapeOf(0);
-            ShapeInfo b = shapeOf(1);
-            std::string dt = dtypeOf(0);
-            if (!a.known || !b.known) return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            if (a.isScalar || b.isScalar) {
-                error("SEMA010",
-                      "matmul requires tensor operands of rank >= 2, found " +
-                          a.toString() + " and " + b.toString(),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            }
-            std::vector<Dim> ad = a.dims;
-            std::vector<Dim> bd = b.dims;
-            if (attrBool("transpose_a", false) && ad.size() >= 2) {
-                std::swap(ad[ad.size() - 2], ad[ad.size() - 1]);
-            }
-            if (attrBool("transpose_b", false) && bd.size() >= 2) {
-                std::swap(bd[bd.size() - 2], bd[bd.size() - 1]);
-            }
-            if (ad.size() < 2 || bd.size() < 2) {
-                error("SEMA010",
-                      "matmul requires tensor operands of rank >= 2, found " +
-                          a.toString() + " and " + b.toString(),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            }
-            const Dim& innerA = ad[ad.size() - 1];
-            const Dim& innerB = bd[bd.size() - 2];
-            if (innerA.kind == Dim::Kind::Literal &&
-                innerB.kind == Dim::Kind::Literal &&
-                innerA.value != innerB.value) {
-                error("SEMA010",
-                      "matmul inner dimension mismatch in op '" + displayName +
-                          "': " + innerA.toString() + " vs " +
-                          innerB.toString(),
-                      span);
-            }
-            ShapeInfo ap;
-            ap.known = true;
-            ap.isScalar = ad.size() == 2;
-            ap.dims.assign(ad.begin(), ad.end() - 2);
-            ShapeInfo bp;
-            bp.known = true;
-            bp.isScalar = bd.size() == 2;
-            bp.dims.assign(bd.begin(), bd.end() - 2);
-            ShapeInfo prefix;
-            if (!broadcastShapes(ap, bp, prefix)) {
-                error("SEMA010",
-                      "matmul batch dimensions are incompatible in op '" +
-                          displayName + "'",
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            }
-            ShapeInfo out;
-            out.known = true;
-            out.isScalar = false;
-            out.dims = prefix.dims;
-            out.dims.push_back(ad[ad.size() - 2]);
-            out.dims.push_back(bd[bd.size() - 1]);
-            return TypeInfo::tensor(out, dt);
-        }
-        case ShapeRule::Linear: {
-            if (paramTypes.size() < 2) return TypeInfo::tensor();
-            ShapeInfo x = shapeOf(0);
-            ShapeInfo w = shapeOf(1);
-            std::string dt = dtypeOf(0);
-            if (!w.known) return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            if (w.isScalar || w.dims.size() != 2) {
-                error("SEMA010",
-                      "linear weight must have shape [out_features, in_features], found " +
-                          w.toString(),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            }
-            if (paramTypes.size() >= 3 &&
-                paramTypes[2].kind == TypeInfo::Kind::Tensor &&
-                paramTypes[2].shape.known) {
-                const ShapeInfo& bs = paramTypes[2].shape;
-                if (bs.isScalar || bs.dims.size() != 1) {
-                    error("SEMA010",
-                          "linear bias must have rank 1, found " +
-                              bs.toString(),
-                          span);
-                } else if (bs.dims[0].kind == Dim::Kind::Literal &&
-                           w.dims[0].kind == Dim::Kind::Literal &&
-                           bs.dims[0].value != w.dims[0].value) {
-                    error("SEMA010",
-                          "linear bias length " + bs.dims[0].toString() +
-                              " does not match output features " +
-                              w.dims[0].toString(),
-                          span);
-                }
-            }
-            if (!x.known) return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            if (x.isScalar || x.dims.empty()) {
-                error("SEMA010",
-                      "linear input must have rank >= 1, found " +
-                          x.toString(),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            }
-            const Dim& inDim = x.dims.back();
-            if (inDim.kind == Dim::Kind::Literal &&
-                w.dims[1].kind == Dim::Kind::Literal &&
-                inDim.value != w.dims[1].value) {
-                error("SEMA010",
-                      "linear input feature mismatch in op '" + displayName +
-                          "': input has " + inDim.toString() +
-                          ", weight expects " + w.dims[1].toString(),
-                      span);
-            }
-            ShapeInfo out = x;
-            out.dims.back() = w.dims[0];
-            return TypeInfo::tensor(out, dt);
-        }
-        case ShapeRule::Embedding: {
-            if (paramTypes.size() < 2) return TypeInfo::tensor();
-            ShapeInfo ids = shapeOf(0);
-            ShapeInfo w = shapeOf(1);
-            std::string dt = dtypeOf(1);
-            if (w.known) {
-                if (w.isScalar || w.dims.size() != 2) {
-                    error("SEMA010",
-                          "embedding weight must have shape [vocab, dim], found " +
-                              w.toString(),
-                          span);
-                    return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-                }
-                if (ids.known) {
-                    ShapeInfo out;
-                    out.known = true;
-                    out.isScalar = false;
-                    if (!ids.isScalar) out.dims = ids.dims;
-                    out.dims.push_back(w.dims[1]);
-                    return TypeInfo::tensor(out, dt);
-                }
-            }
-            return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-        }
-        case ShapeRule::Attention: {
-            if (paramTypes.empty()) return TypeInfo::tensor();
-            return TypeInfo::tensor(shapeOf(0), dtypeOf(0));
-        }
-        case ShapeRule::ReshapeAttr: {
-            const Value* sv = attrValue("shape");
-            if (!sv || sv->kind != Value::Kind::Shape) {
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            ShapeInfo target = sv->shape;
-            ShapeInfo in = shapeOf(0);
-            if (in.known && target.known) {
-                bool inAllLit = !in.isScalar;
-                std::int64_t inNumel = 1;
-                if (in.isScalar) inNumel = 1;
-                for (const Dim& d : in.dims) {
-                    if (d.kind == Dim::Kind::Literal) {
-                        inNumel *= d.value;
-                    } else {
-                        inAllLit = false;
-                        break;
-                    }
-                }
-                if (in.isScalar) inAllLit = true;
-                int wildcardIdx = -1;
-                int wildcardCount = 0;
-                std::int64_t targetNumel = 1;
-                bool targetAllLit = true;
-                for (std::size_t i = 0; i < target.dims.size(); ++i) {
-                    const Dim& d = target.dims[i];
-                    if (d.kind != Dim::Kind::Literal) {
-                        targetAllLit = false;
-                        break;
-                    }
-                    if (d.value == -1) {
-                        wildcardIdx = static_cast<int>(i);
-                        ++wildcardCount;
-                    } else {
-                        targetNumel *= d.value;
-                    }
-                }
-                if (target.isScalar && !target.dims.empty()) targetAllLit = false;
-                if (inAllLit && targetAllLit) {
-                    if (wildcardCount > 1) {
-                        error("SEMA010",
-                              "reshape shape may contain at most one -1 dimension",
-                              span);
-                    } else if (wildcardIdx >= 0) {
-                        if (targetNumel <= 0 || inNumel % targetNumel != 0) {
-                            error("SEMA010",
-                                  "cannot reshape " + in.toString() +
-                                      " to " + target.toString() +
-                                      ": element counts are incompatible",
-                                  span);
-                        } else {
-                            target.dims[static_cast<std::size_t>(wildcardIdx)] =
-                                Dim::literal(inNumel / targetNumel);
-                        }
-                    } else if (inNumel != targetNumel) {
-                        error("SEMA010",
-                              "cannot reshape " + in.toString() + " to " +
-                                  target.toString() +
-                                  ": element counts differ (" +
-                                  std::to_string(inNumel) + " vs " +
-                                  std::to_string(targetNumel) + ")",
-                              span);
-                    }
-                }
-            }
-            return TypeInfo::tensor(target, dtypeOf(0));
-        }
-        case ShapeRule::Concat: {
-            std::vector<ShapeInfo> shapes;
-            for (std::size_t i = 0; i < paramTypes.size(); ++i) {
-                shapes.push_back(shapeOf(i));
-            }
-            for (const TypeInfo& t : extraTypes) {
-                shapes.push_back(t.kind == TypeInfo::Kind::Tensor
-                                     ? t.shape
-                                     : ShapeInfo::unknown());
-            }
-            if (shapes.size() < 2) return TypeInfo::tensor();
-            bool allKnown = true;
-            std::size_t rank = 0;
-            for (const ShapeInfo& s : shapes) {
-                if (!s.known || s.isScalar) {
-                    allKnown = false;
-                    break;
-                }
-                if (rank == 0) rank = s.dims.size();
-                if (s.dims.size() != rank) {
-                    error("SEMA010",
-                          "concat requires all inputs to have the same rank; found " +
-                              std::to_string(rank) + " and " +
-                              std::to_string(s.dims.size()),
-                          span);
-                    return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-                }
-            }
-            std::int64_t axis = attrInt("axis", 0);
-            if (!allKnown) {
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            bool ok = true;
-            std::size_t ax = normalizeAxis(axis, rank, ok);
-            if (!ok) {
-                error("SEMA010",
-                      "concat axis " + std::to_string(axis) +
-                          " is out of range for rank " + std::to_string(rank),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            ShapeInfo out;
-            out.known = true;
-            out.isScalar = false;
-            out.dims = shapes[0].dims;
-            for (std::size_t i = 0; i < rank; ++i) {
-                if (i == ax) continue;
-                const Dim& ref = shapes[0].dims[i];
-                for (std::size_t s = 1; s < shapes.size(); ++s) {
-                    const Dim& cur = shapes[s].dims[i];
-                    if (ref.kind == Dim::Kind::Literal &&
-                        cur.kind == Dim::Kind::Literal &&
-                        ref.value != cur.value) {
-                        error("SEMA010",
-                              "concat non-axis dimension mismatch at dim " +
-                                  std::to_string(i) + ": " +
-                                  ref.toString() + " vs " + cur.toString(),
-                              span);
-                    }
-                }
-            }
-            std::int64_t sum = 0;
-            bool sumKnown = true;
-            for (const ShapeInfo& s : shapes) {
-                if (s.dims[ax].kind == Dim::Kind::Literal) {
-                    sum += s.dims[ax].value;
-                } else {
-                    sumKnown = false;
-                    break;
-                }
-            }
-            out.dims[ax] = sumKnown ? Dim::literal(sum) : Dim::unknown();
-            return TypeInfo::tensor(out, dtypeOf(0));
-        }
-        case ShapeRule::Transpose: {
-            ShapeInfo x = shapeOf(0);
-            if (!x.known || x.isScalar) {
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            std::int64_t d0 = attrInt("dim0", 0);
-            std::int64_t d1 = attrInt("dim1", 1);
-            bool ok0 = true;
-            bool ok1 = true;
-            std::size_t i0 = normalizeAxis(d0, x.dims.size(), ok0);
-            std::size_t i1 = normalizeAxis(d1, x.dims.size(), ok1);
-            if (!ok0 || !ok1) {
-                error("SEMA010",
-                      "transpose dims (" + std::to_string(d0) + ", " +
-                          std::to_string(d1) + ") out of range for rank " +
-                          std::to_string(x.dims.size()),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            std::swap(x.dims[i0], x.dims[i1]);
-            return TypeInfo::tensor(x, dtypeOf(0));
-        }
-        case ShapeRule::Permute: {
-            ShapeInfo x = shapeOf(0);
-            const Value* dv = attrValue("dims");
-            if (!dv || dv->kind != Value::Kind::List) {
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            if (!x.known || x.isScalar) {
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            if (dv->list.size() != x.dims.size()) {
-                error("SEMA010",
-                      "permute dims count " + std::to_string(dv->list.size()) +
-                          " does not match tensor rank " +
-                          std::to_string(x.dims.size()),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-            }
-            std::vector<bool> seen(x.dims.size(), false);
-            std::vector<Dim> outDims;
-            outDims.reserve(x.dims.size());
-            for (const Value& v : dv->list) {
-                if (v.kind != Value::Kind::Int) {
-                    error("SEMA010", "permute dims must be integers", span);
-                    return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-                }
-                bool ok = true;
-                std::size_t idx = normalizeAxis(v.intValue, x.dims.size(), ok);
-                if (!ok || seen[idx]) {
-                    error("SEMA010",
-                          "permute dims must be a valid permutation of 0.." +
-                              std::to_string(x.dims.size() - 1),
-                          span);
-                    return TypeInfo::tensor(ShapeInfo::unknown(), dtypeOf(0));
-                }
-                seen[idx] = true;
-                outDims.push_back(x.dims[idx]);
-            }
-            ShapeInfo out;
-            out.known = true;
-            out.isScalar = false;
-            out.dims = outDims;
-            return TypeInfo::tensor(out, dtypeOf(0));
-        }
-        case ShapeRule::Reduce: {
-            ShapeInfo x = shapeOf(0);
-            std::string dt = dtypeOf(0);
-            bool keepdims = attrBool("keepdims", false);
-            const Value* av = attrValue("axis");
-            if (!x.known) return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            if (av == nullptr) {
-                if (keepdims && !x.isScalar) {
-                    ShapeInfo out = x;
-                    for (Dim& d : out.dims) d = Dim::literal(1);
-                    return TypeInfo::tensor(out, dt);
-                }
-                return TypeInfo::tensor(ShapeInfo::scalar(), dt);
-            }
-            if (av->kind != Value::Kind::Int) {
-                return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            }
-            if (x.isScalar) return TypeInfo::tensor(x, dt);
-            bool ok = true;
-            std::size_t ax =
-                normalizeAxis(av->intValue, x.dims.size(), ok);
-            if (!ok) {
-                error("SEMA010",
-                      "reduction axis " + std::to_string(av->intValue) +
-                          " out of range for rank " +
-                          std::to_string(x.dims.size()),
-                      span);
-                return TypeInfo::tensor(ShapeInfo::unknown(), dt);
-            }
-            ShapeInfo out = x;
-            if (keepdims) {
-                out.dims[ax] = Dim::literal(1);
-            } else {
-                out.dims.erase(out.dims.begin() +
-                               static_cast<std::ptrdiff_t>(ax));
-                out.isScalar = out.dims.empty();
-            }
-            return TypeInfo::tensor(out, dt);
-        }
-        case ShapeRule::Cast: {
-            const Value* dv = attrValue("dtype");
-            std::string dt = dtypeOf(0);
-            if (dv && dv->kind == Value::Kind::String) dt = dv->stringValue;
-            return TypeInfo::tensor(shapeOf(0), dt);
-        }
-        case ShapeRule::Unknown:
-        default: {
-            if (sig.returnType.kind == TypeInfo::Kind::Tensor) {
-                return sig.returnType;
-            }
-            if (sig.returnType.kind == TypeInfo::Kind::Unknown) {
-                return TypeInfo::tensor();
-            }
-            return sig.returnType;
-        }
-    }
-}
-
-// ---- imports --------------------------------------------------------------
-
-void SemanticAnalyzer::registerImports() {
-    for (const ImportedModule& im : options_.imports) {
-        const Span importSpan = im.span;
-        if (!im.alias.empty()) {
-            if (importAliases_.count(im.alias)) {
-                error("SEMA019",
-                      "duplicate import alias '" + im.alias + "'", importSpan);
-                continue;
-            }
-            importAliases_.insert(im.alias);
-            Symbol aliasSym;
-            aliasSym.name = im.alias;
-            aliasSym.kind = SymbolKind::Namespace;
-            aliasSym.type = TypeInfo::named(TypeInfo::Kind::Namespace, im.alias);
-            aliasSym.detail = im.path;
-            aliasSym.span = importSpan;
-            if (!result_.symbols.define(aliasSym)) {
-                error("SEMA002",
-                      "import alias '" + im.alias +
-                          "' conflicts with an existing declaration",
-                      importSpan);
-            }
-        }
-        if (!im.program) continue; // driver reports missing/unreadable imports
-        SemanticOptions subOptions;
-        subOptions.imports = im.imports;
-        subOptions.requireModel = false;
-        CheckedModule imported = analyze(*im.program, subOptions);
-        if (!imported.ok()) {
-            // Surface errors from imported modules, tagged with their path.
-            for (const Diagnostic& d : imported.diagnostics.all()) {
-                if (d.severity != Severity::Error &&
-                    d.severity != Severity::Fatal) {
-                    continue;
-                }
-                Diagnostic copy = d;
-                if (copy.file.empty()) copy.file = im.path;
-                result_.diagnostics.all().push_back(std::move(copy));
-            }
-        }
-        std::vector<Symbol> globals = imported.symbols.globalSymbols();
-        for (const Symbol& sym : globals) {
-            if (sym.kind != SymbolKind::Attribute &&
-                sym.kind != SymbolKind::Tensor && sym.kind != SymbolKind::Op &&
-                sym.kind != SymbolKind::Graph) {
-                continue;
-            }
-            if (!im.alias.empty()) {
-                namespaceSymbols_[im.alias][sym.name] = sym;
-                continue;
-            }
-            if (sym.kind == SymbolKind::Op) {
-                auto oit = imported.ops.find(sym.name);
-                if (oit != imported.ops.end()) {
-                    if (ops_.count(sym.name)) {
-                        error("SEMA002",
-                              "imported op '" + sym.name +
-                                  "' conflicts with an existing op",
-                              sym.span);
-                    } else {
-                        ops_[sym.name] = oit->second;
-                        result_.ops[sym.name] = oit->second;
-                    }
-                }
-            }
-            if (sym.kind == SymbolKind::Tensor) {
-                auto tit = imported.tensors.find(sym.name);
-                if (tit != imported.tensors.end()) {
-                    result_.tensors[sym.name] = tit->second;
-                }
-            }
-            if (!result_.symbols.define(sym)) {
-                error("SEMA002",
-                      "imported symbol '" + sym.name +
-                          "' conflicts with an existing declaration",
-                      sym.span);
-            }
-        }
-        if (!im.alias.empty()) {
-            for (const auto& kv : imported.ops) {
-                namespaceOps_[im.alias][kv.first] = kv.second;
-            }
-        }
-    }
-}
-
-// ---- model section --------------------------------------------------------
-
-static TypeInfo valueType(const Value& v) {
-    switch (v.kind) {
-        case Value::Kind::Int: return TypeInfo::primitive(TypeInfo::Kind::Int);
-        case Value::Kind::Float: return TypeInfo::primitive(TypeInfo::Kind::Float);
-        case Value::Kind::Bool: return TypeInfo::primitive(TypeInfo::Kind::Bool);
-        case Value::Kind::String:
-        case Value::Kind::Identifier:
-            return TypeInfo::primitive(TypeInfo::Kind::String);
-        case Value::Kind::Shape: return TypeInfo::shapeType(v.shape);
-        case Value::Kind::List: return TypeInfo::list(TypeInfo::unknown());
-        case Value::Kind::Null: return TypeInfo::primitive(TypeInfo::Kind::Null);
-        default: return TypeInfo::unknown();
-    }
-}
-
-void SemanticAnalyzer::validateModelConfigEntry(const std::string& key,
-                                                const Value& value,
-                                                const Span& span) {
-    static const std::set<std::string> positiveIntKeys = {
-        "vocab_size", "vocab", "d_model", "hidden_size", "n_layers",
-        "num_layers", "n_heads", "num_heads", "head_dim", "context_length",
-        "max_seq_len", "intermediate_size", "ffn_size", "kv_heads",
-        "num_kv_heads", "pad_id", "bos_id", "eos_id"};
-    static const std::set<std::string> positiveFloatKeys = {
-        "norm_eps", "rms_eps", "rope_theta", "rope_base", "initializer_range"};
-    static const std::set<std::string> fractionKeys = {
-        "dropout", "attention_dropout", "residual_dropout", "embed_dropout"};
-    static const std::set<std::string> boolKeys = {
-        "tie_embeddings", "tie_word_embeddings", "scale_embeddings",
-        "use_bias"};
-    static const std::set<std::string> enumKeys = {
-        "activation", "precision", "norm_type", "rope_scaling"};
-    static const std::set<std::string> stringKeys = {
-        "name", "description", "version", "tokenizer", "tokenizer_path"};
-    static const std::set<std::string> known = {
-        "vocab_size", "vocab", "d_model", "hidden_size", "n_layers",
-        "num_layers", "n_heads", "num_heads", "head_dim", "context_length",
-        "max_seq_len", "intermediate_size", "ffn_size", "kv_heads",
-        "num_kv_heads", "pad_id", "bos_id", "eos_id", "norm_eps", "rms_eps",
-        "rope_theta", "rope_base", "initializer_range", "dropout",
-        "attention_dropout", "residual_dropout", "embed_dropout",
-        "tie_embeddings", "tie_word_embeddings", "scale_embeddings", "use_bias",
-        "activation", "precision", "norm_type", "rope_scaling", "name",
-        "description", "version", "tokenizer", "tokenizer_path"};
-
-    if (positiveIntKeys.count(key)) {
-        if (value.kind != Value::Kind::Int) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be an integer", span);
-        } else if (value.intValue <= 0) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be positive, found " +
-                      std::to_string(value.intValue),
-                  span);
-        }
-        return;
-    }
-    if (positiveFloatKeys.count(key)) {
-        if (value.kind != Value::Kind::Float && value.kind != Value::Kind::Int) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be numeric", span);
-        } else if (value.asFloat() <= 0.0) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be positive", span);
-        }
-        return;
-    }
-    if (fractionKeys.count(key)) {
-        if (value.kind != Value::Kind::Float && value.kind != Value::Kind::Int) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be numeric", span);
-        } else if (value.asFloat() < 0.0 || value.asFloat() > 1.0) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be between 0 and 1",
-                  span);
-        }
-        return;
-    }
-    if (boolKeys.count(key)) {
-        if (value.kind != Value::Kind::Bool) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be bool", span);
-        }
-        return;
-    }
-    if (key == "activation") {
-        std::string s = value.kind == Value::Kind::String
-                            ? value.stringValue
-                            : value.toString();
-        valueInAllowed(s, {"relu", "gelu", "silu", "swiglu", "tanh"},
-                       "model attribute 'activation'", result_.diagnostics,
-                       span);
-        return;
-    }
-    if (key == "precision") {
-        std::string s = value.kind == Value::Kind::String
-                            ? value.stringValue
-                            : value.toString();
-        valueInAllowed(s, {"f32", "f16", "bf16", "i8", "ternary"},
-                       "model attribute 'precision'", result_.diagnostics,
-                       span);
-        return;
-    }
-    if (enumKeys.count(key) || stringKeys.count(key)) {
-        if (value.kind != Value::Kind::String &&
-            value.kind != Value::Kind::Identifier) {
-            error("SEMA009",
-                  "model attribute '" + key + "' must be a string", span);
-        }
-        return;
-    }
-    if (!known.count(key)) {
-        warning("SEMA102",
-                "unknown model attribute '" + key + "'", span);
-    }
-}
-
-void SemanticAnalyzer::registerModel() {
-    if (!program_.hasModel) {
-        if (options_.requireModel) {
-            error("SEMA021", "missing required 'model' section", program_.span);
-        }
-        return;
-    }
-    result_.modelName = program_.model.name;
-    {
-        Symbol ms;
-        ms.name = program_.model.name;
-        ms.kind = SymbolKind::Model;
-        ms.type = TypeInfo::named(TypeInfo::Kind::Any, program_.model.name);
-        ms.span = program_.model.span;
-        if (!result_.symbols.define(ms)) {
-            error("SEMA002",
-                  "duplicate declaration of '" + program_.model.name + "'",
-                  program_.model.span);
-        }
-    }
-    std::set<std::string> seen;
-    for (const Attribute& attr : program_.model.attributes) {
-        if (seen.count(attr.name)) {
-            error("SEMA006",
-                  "duplicate attribute '" + attr.name + "' in model section",
-                  attr.span);
-            continue;
-        }
-        seen.insert(attr.name);
         if (!attr.value) continue;
-        Value v;
-        if (!tryEvalConst(*attr.value, v, true)) continue;
-        if (v.kind == Value::Kind::Invalid || v.kind == Value::Kind::Raw) {
-            error("SEMA004",
-                  "model attribute '" + attr.name +
-                      "' must be a constant value",
-                  attr.span);
+        EvalResult r = evalConstExpr(attr.value);
+        if (!r.ok) {
+            if (report) {
+                error(r.code.empty() ? diag::constEval() : r.code,
+                      "attribute '" + attr.name + "': " + r.message,
+                      attr.span);
+            }
             continue;
         }
-        validateModelConfigEntry(attr.name, v, attr.span);
-        result_.modelConfig[attr.name] = v;
-        Symbol cs;
-        cs.name = attr.name;
-        cs.kind = SymbolKind::Attribute;
-        cs.type = valueType(v);
-        cs.span = attr.span;
-        cs.isConst = true;
-        cs.hasConstValue = true;
-        cs.constValue = v;
-        if (!result_.symbols.define(cs)) {
-            error("SEMA002",
-                  "model attribute '" + attr.name +
-                      "' conflicts with an existing declaration",
-                  attr.span);
-        }
-    }
-}
-
-// ---- ops ------------------------------------------------------------------
-
-void SemanticAnalyzer::registerUserOps() {
-    for (const OpDecl& op : program_.ops) {
-        if (ops_.count(op.name)) {
-            error("SEMA002",
-                  "duplicate op declaration '" + op.name + "'" +
-                      (builtinOpRegistry().count(op.name)
-                           ? " (conflicts with built-in op)"
-                           : ""),
-                  op.span);
-            continue;
-        }
-        OpSignature sig;
-        sig.name = op.name;
-        sig.builtin = false;
-        sig.span = op.span;
-        std::set<std::string> paramNames;
-        bool seenOptional = false;
-        int requiredParams = 0;
-        for (const OpParam& p : op.params) {
-            if (paramNames.count(p.name)) {
-                error("SEMA002",
-                      "duplicate parameter '" + p.name + "' in op '" +
-                          op.name + "'",
-                      p.span);
-                continue;
-            }
-            paramNames.insert(p.name);
-            OpParamInfo info;
-            info.name = p.name;
-            info.optional = p.optional || p.defaultValue != nullptr;
-            if (p.hasType) {
-                info.type = typeFromTypeExpr(
-                    p.type, false,
-                    "parameter '" + p.name + "' of op '" + op.name + "'", true);
-            }
-            if (!info.optional && seenOptional) {
-                error("SEMA009",
-                      "required parameter '" + p.name +
-                          "' cannot follow an optional parameter in op '" +
-                          op.name + "'",
-                      p.span);
-            }
-            if (!info.optional) ++requiredParams;
-            if (info.optional) seenOptional = true;
-            if (p.defaultValue) {
-                OpAttributeInfo spec;
-                spec.name = p.name;
-                spec.type = info.type;
-                Value v;
-                if (!checkAttrValue(*p.defaultValue, spec, v,
-                                    "default value for parameter '" + p.name +
-                                        "' of op '" + op.name + "'")) {
-                    // diagnostic emitted
-                }
-            }
-            sig.params.push_back(std::move(info));
-        }
-        sig.minArgs = requiredParams;
-        sig.maxArgs = static_cast<int>(sig.params.size());
-        sig.variadic = false;
-        std::set<std::string> attrNames;
-        for (const OpAttributeDecl& a : op.attributes) {
-            if (attrNames.count(a.name)) {
-                error("SEMA006",
-                      "duplicate attribute '" + a.name + "' in op '" + op.name +
-                          "'",
-                      a.span);
-                continue;
-            }
-            attrNames.insert(a.name);
-            OpAttributeInfo spec;
-            spec.name = a.name;
-            spec.required = a.defaultValue == nullptr;
-            spec.hasDefault = a.defaultValue != nullptr;
-            if (a.hasType) {
-                spec.type = typeFromTypeExpr(
-                    a.type, false,
-                    "attribute '" + a.name + "' of op '" + op.name + "'", true);
+        if (validateAttrValue(*info, r.value, opName, attr.span, report)) {
+            // Normalize numeric int->float conversion for float attrs.
+            if (info->type.kind == TypeInfo::Kind::Float &&
+                r.value.kind == Value::Kind::Int) {
+                out[attr.name] =
+                    Value::makeFloat(static_cast<double>(r.value.intValue));
             } else {
-                spec.type = TypeInfo::unknown();
+                out[attr.name] = r.value;
             }
-            if (a.defaultValue) {
-                Value v;
-                if (checkAttrValue(*a.defaultValue, spec, v,
-                                   "default value for attribute '" + a.name +
-                                       "' of op '" + op.name + "'")) {
-                    spec.defaultValue = v;
-                }
-            }
-            sig.attributes.push_back(std::move(spec));
         }
-        if (op.hasReturnType) {
-            sig.returnType = typeFromTypeExpr(
-                op.returnType, false, "return type of op '" + op.name + "'",
-                true);
+    }
+    for (const OpAttributeInfo& info : sig.attributes) {
+        if (seen.find(info.name) != seen.end()) continue;
+        if (info.required) {
+            if (report) {
+                error(diag::missingAttr(),
+                      "missing required attribute '" + info.name + "' for op '" +
+                          opName + "'",
+                      Span{});
+            }
+        } else if (info.hasDefault) {
+            out[info.name] = info.defaultValue;
+        }
+    }
+    return true;
+}
+
+bool Analyzer::requireTensorArg(const std::string& op, std::size_t idx,
+                                const std::string& pname, const TypeInfo& t,
+                                const Span& span, bool report) {
+    if (t.kind == TypeInfo::Kind::Error || t.kind == TypeInfo::Kind::Unknown) {
+        return true; // suppress cascading errors
+    }
+    if (t.kind != TypeInfo::Kind::Tensor) {
+        if (report) {
+            error(diag::typeMismatch(),
+                  "argument " + std::to_string(idx) + " ('" + pname +
+                      "') of op '" + op + "' must be a tensor",
+                  span);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Analyzer::requireFloatOrQuant(const std::string& op,
+                                   const std::string& pname,
+                                   const TypeInfo& t, const Span& span,
+                                   bool report) {
+    if (t.kind == TypeInfo::Kind::Error || t.kind == TypeInfo::Kind::Unknown) {
+        return true;
+    }
+    if (t.kind != TypeInfo::Kind::Tensor) return true;
+    if (!isFloatOrQuantDtype(t.name)) {
+        if (report) {
+            error(diag::shapeMismatch(),
+                  "op '" + op + "' input '" + pname +
+                      "' expects a float dtype (f32/f16) or a quantized i8/i4 tensor",
+                  span);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool Analyzer::normalizeAxis(std::int64_t axis, int rank, int& out,
+                             const std::string& op, const Span& span,
+                             bool report) {
+    std::int64_t a = axis;
+    if (a < 0) a += rank;
+    if (a < 0 || a >= rank) {
+        if (report) {
+            error(diag::invalidValue(),
+                  "axis " + std::to_string(axis) + " is out of range for rank " +
+                      std::to_string(rank) + " in op '" + op + "'",
+                  span);
+        }
+        return false;
+    }
+    out = static_cast<int>(a);
+    return true;
+}
+
+// ---- meta and tokenizer ---------------------------------------------------
+
+void Analyzer::validateMeta(const ModelDecl& model, bool record) {
+    if (!model.hasMeta) return;
+    std::set<std::string> seen;
+    std::map<std::string, Value> values;
+    auto reserved = [](const std::string& key) {
+        if (key.compare(0, 4, "qms.") == 0) return true;
+        if (key.compare(0, 5, "qwan.") == 0) return true;
+        if (key.compare(0, 9, "compiler.") == 0) return true;
+        if (key.compare(0, 10, "migration.") == 0) return true;
+        if (key.compare(0, 10, "tokenizer.") == 0) return true;
+        return key == "format.version" || key == "model.name" ||
+               key == "graph.name";
+    };
+    for (const MetaEntry& entry : model.meta) {
+        if (!seen.insert(entry.key).second) {
+            error(diag::duplicate(),
+                  "duplicate meta key '" + entry.key + "'", entry.span);
+            continue;
+        }
+        if (reserved(entry.key)) {
+            error(diag::invalidValue(),
+                  "meta key '" + entry.key +
+                      "' is reserved for compiler use in v2.0",
+                  entry.span);
+            continue;
+        }
+        if (!entry.value) continue;
+        EvalResult r = evalConstExpr(entry.value);
+        if (!r.ok) {
+            error(diag::invalidValue(),
+                  "meta value for '" + entry.key + "' must be a literal: " +
+                      r.message,
+                  entry.span);
+            continue;
+        }
+        const Value& v = r.value;
+        if (v.kind == Value::Kind::Null) {
+            error(diag::invalidValue(),
+                  "meta value for '" + entry.key + "' cannot be null",
+                  entry.span);
+            continue;
+        }
+        if (v.kind == Value::Kind::Float && !std::isfinite(v.floatValue)) {
+            error(diag::invalidValue(),
+                  "meta value for '" + entry.key + "' must be finite",
+                  entry.span);
+            continue;
+        }
+        if (v.kind == Value::Kind::String && !isValidUtf8(v.stringValue)) {
+            error(diag::invalidValue(),
+                  "meta string value for '" + entry.key +
+                      "' is not valid UTF-8",
+                  entry.span);
+            continue;
+        }
+        values[entry.key] = v;
+    }
+    if (record) {
+        result_.hasMeta = true;
+        result_.meta = std::move(values);
+        result_.modelConfig = result_.meta;
+    }
+}
+
+void Analyzer::validateTokenizer(const ModelDecl& model, bool record) {
+    if (!model.hasTokenizer) return;
+    std::set<std::string> seen;
+    std::map<std::string, Value> raw;
+    static const std::set<std::string> keys = {
+        "vocab_size",    "mode",          "normalization", "merge_count",
+        "max_token_len", "byte_fallback", "parse_special", "add_bos",
+        "add_eos"};
+    for (const MetaEntry& entry : model.tokenizer) {
+        if (!seen.insert(entry.key).second) {
+            error(diag::duplicate(),
+                  "duplicate tokenizer key '" + entry.key + "'", entry.span);
+            continue;
+        }
+        if (keys.find(entry.key) == keys.end()) {
+            error(diag::unknownAttr(),
+                  "unknown tokenizer key '" + entry.key + "'", entry.span,
+                  "valid keys: vocab_size, mode, normalization, merge_count, "
+                  "max_token_len, byte_fallback, parse_special, add_bos, add_eos");
+            continue;
+        }
+        if (!entry.value) continue;
+        EvalResult r = evalConstExpr(entry.value);
+        if (!r.ok) {
+            error(r.code.empty() ? diag::invalidValue() : r.code,
+                  "tokenizer key '" + entry.key + "': " + r.message,
+                  entry.span);
+            continue;
+        }
+        raw[entry.key] = r.value;
+    }
+
+    auto getInt = [&](const std::string& key, std::int64_t def, bool& present)
+        -> std::int64_t {
+        present = raw.find(key) != raw.end();
+        if (!present) return def;
+        const Value& v = raw[key];
+        if (v.kind != Value::Kind::Int) {
+            error(diag::invalidValue(),
+                  "tokenizer key '" + key + "' must be an integer",
+                  model.span);
+            return def;
+        }
+        return v.intValue;
+    };
+    auto getBool = [&](const std::string& key, bool def) -> bool {
+        auto it = raw.find(key);
+        if (it == raw.end()) return def;
+        if (it->second.kind != Value::Kind::Bool) {
+            error(diag::invalidValue(),
+                  "tokenizer key '" + key + "' must be a boolean",
+                  model.span);
+            return def;
+        }
+        return it->second.boolValue;
+    };
+    auto getString = [&](const std::string& key,
+                         const std::string& def) -> std::string {
+        auto it = raw.find(key);
+        if (it == raw.end()) return def;
+        if (it->second.kind != Value::Kind::String) {
+            error(diag::invalidValue(),
+                  "tokenizer key '" + key + "' must be a string",
+                  model.span);
+            return def;
+        }
+        return it->second.stringValue;
+    };
+
+    bool hasVocab = false;
+    std::int64_t vocab = getInt("vocab_size", 0, hasVocab);
+    if (!hasVocab) {
+        error(diag::trainError(),
+              "tokenizer is missing required key 'vocab_size'", model.span);
+    } else if (vocab < 268 || vocab > 1048576) {
+        if (vocab > 1048576) {
+            error(diag::limitExceeded(),
+                  "tokenizer vocab_size exceeds limit 1048576", model.span);
         } else {
-            sig.returnType = TypeInfo::tensor();
+            error(diag::invalidValue(),
+                  "tokenizer vocab_size must be in [268, 1048576]",
+                  model.span);
         }
-        sig.shapeRule = ShapeRule::Unknown;
-        ops_[op.name] = sig;
-        result_.ops[op.name] = sig;
-        Symbol opSym;
-        opSym.name = op.name;
-        opSym.kind = SymbolKind::Op;
-        opSym.type = TypeInfo::named(TypeInfo::Kind::Function, op.name);
-        opSym.span = op.span;
-        if (!result_.symbols.define(opSym)) {
-            error("SEMA002",
-                  "op '" + op.name + "' conflicts with an existing declaration",
-                  op.span);
-        }
+    }
+    std::string mode = getString("mode", "unigram");
+    if (mode != "unigram" && mode != "bpe") {
+        error(diag::invalidValue(),
+              "tokenizer mode must be 'unigram' or 'bpe', found '" + mode + "'",
+              model.span);
+    }
+    std::string norm = getString("normalization", "nfkc_v1");
+    if (norm != "nfkc_v1" && norm != "none") {
+        error(diag::invalidValue(),
+              "tokenizer normalization must be 'nfkc_v1' or 'none', found '" +
+                  norm + "'",
+              model.span);
+    }
+    bool hasMerge = false;
+    std::int64_t merge =
+        getInt("merge_count", hasVocab ? vocab - 268 : 0, hasMerge);
+    if (merge < 0 || (hasVocab && merge > vocab - 268)) {
+        error(diag::invalidValue(),
+              "tokenizer merge_count must be in [0, vocab_size - 268]",
+              model.span);
+    }
+    if (hasVocab && vocab != 268 + merge) {
+        error(diag::invalidValue(),
+              "tokenizer vocab_size must equal 268 + merge_count (" +
+                  std::to_string(268 + merge) + "), found " +
+                  std::to_string(vocab),
+              model.span);
+    }
+    bool hasMax = false;
+    std::int64_t maxTok = getInt("max_token_len", 100, hasMax);
+    if (maxTok < 1 || maxTok > 4096) {
+        error(diag::invalidValue(),
+              "tokenizer max_token_len must be in [1, 4096]", model.span);
+    }
+    bool byteFallback = getBool("byte_fallback", true);
+    if (!byteFallback) {
+        error(diag::invalidValue(),
+              "tokenizer byte_fallback must be true in v2.0", model.span);
+    }
+    bool parseSpecial = getBool("parse_special", false);
+    bool addBos = getBool("add_bos", false);
+    bool addEos = getBool("add_eos", false);
+    (void)hasMerge;
+    (void)hasMax;
+
+    if (record) {
+        result_.hasTokenizer = true;
+        result_.tokenizerConfig["vocab_size"] = Value::makeInt(vocab);
+        result_.tokenizerConfig["mode"] = Value::makeString(mode);
+        result_.tokenizerConfig["normalization"] = Value::makeString(norm);
+        result_.tokenizerConfig["merge_count"] = Value::makeInt(merge);
+        result_.tokenizerConfig["max_token_len"] = Value::makeInt(maxTok);
+        result_.tokenizerConfig["byte_fallback"] = Value::makeBool(byteFallback);
+        result_.tokenizerConfig["parse_special"] = Value::makeBool(parseSpecial);
+        result_.tokenizerConfig["add_bos"] = Value::makeBool(addBos);
+        result_.tokenizerConfig["add_eos"] = Value::makeBool(addEos);
     }
 }
 
-// ---- tensors --------------------------------------------------------------
+// ---- tensor data / quant validation --------------------------------------
 
-void SemanticAnalyzer::declareTensorNames() {
-    for (const TensorDecl& decl : program_.tensors) {
-        if (ops_.count(decl.name)) {
-            error("SEMA002",
-                  "tensor '" + decl.name + "' conflicts with an op of the same name",
-                  decl.span);
-        }
-        Symbol sym;
-        sym.name = decl.name;
-        sym.kind = SymbolKind::Tensor;
-        sym.type = TypeInfo::tensor();
-        sym.span = decl.span;
-        sym.detail = "tensor";
-        if (!result_.symbols.define(sym)) {
-            error("SEMA002",
-                  "duplicate declaration of '" + decl.name + "'", decl.span);
-        }
+bool Analyzer::resolveDataPath(const std::string& spec, const Span& span,
+                               std::string& resolved, bool report) {
+    if (spec.empty()) {
+        if (report) error(diag::invalidImport(), "data path must not be empty", span);
+        return false;
     }
+    if (containsNul(spec)) {
+        if (report) {
+            error(diag::invalidImport(),
+                  "data path must not contain NUL bytes", span);
+        }
+        return false;
+    }
+    if (looksLikeUrl(spec)) {
+        if (report) {
+            error(diag::invalidImport(),
+                  "data path '" + spec + "' must be a local file, not a URL",
+                  span);
+        }
+        return false;
+    }
+    if (isAbsPath(spec) && !options_.allowAbsolutePaths) {
+        if (report) {
+            error(diag::invalidImport(),
+                  "absolute data path '" + spec + "' is not allowed", span);
+        }
+        return false;
+    }
+    if (isAbsPath(spec)) resolved = normalizePathSimple(spec);
+    else resolved = joinPath(dirOf(file_), spec);
+    return true;
 }
 
-bool SemanticAnalyzer::validateInitExpr(const Expr& expr,
-                                        std::string& description) {
-    static const std::set<std::string> initializers = {
-        "zeros", "ones", "empty", "eye", "identity", "normal",
-        "uniform", "xavier", "xavier_uniform", "xavier_normal",
-        "kaiming", "kaiming_uniform", "kaiming_normal", "he",
-        "orthogonal", "default", "random", "rand"};
-    if (expr.kind == Expr::Kind::Ident) {
-        if (!initializers.count(expr.name)) {
-            error("SEMA009", "unknown tensor initializer '" + expr.name + "'",
-                  expr.span);
-            return false;
+bool Analyzer::validateFileInit(const std::vector<CallArg>& args,
+                                const std::string& context,
+                                std::uint64_t requiredBytes,
+                                const std::string& expectedFormat,
+                                const std::string& dtypeForFormat,
+                                std::string* outBytes, bool report) {
+    bool havePath = false;
+    std::string pathSpec;
+    Span pathSpan;
+    std::map<std::string, Value> named;
+    std::map<std::string, Span> namedSpans;
+    for (const CallArg& arg : args) {
+        if (arg.name.empty()) {
+            if (havePath) {
+                if (report) {
+                    error(diag::tensorError(),
+                          context + ": file() accepts exactly one positional path",
+                          arg.span);
+                }
+                continue;
+            }
+            if (!arg.value) continue;
+            EvalResult r = evalConstExpr(arg.value);
+            if (!r.ok || r.value.kind != Value::Kind::String) {
+                if (report) {
+                    error(diag::tensorError(),
+                          context + ": file path must be a string literal",
+                          arg.span);
+                }
+                continue;
+            }
+            havePath = true;
+            pathSpec = r.value.stringValue;
+            pathSpan = arg.span;
+            // Substitute the source span for path errors where possible.
+            if (arg.value->span.begin.line > 0) pathSpan = arg.value->span;
+            continue;
         }
-        description = expr.name;
-        return true;
-    }
-    if (expr.kind == Expr::Kind::StringLit) {
-        description = expr.stringValue;
-        return true;
-    }
-    if (expr.kind == Expr::Kind::Call) {
-        if (!expr.base || expr.base->kind != Expr::Kind::Ident) {
-            error("SEMA009", "initializer call must name an initializer",
-                  expr.span);
-            return false;
-        }
-        const std::string& name = expr.base->name;
-        if (!initializers.count(name)) {
-            error("SEMA009", "unknown tensor initializer '" + name + "'",
-                  expr.span);
-            return false;
-        }
-        std::size_t minArgs = 0;
-        std::size_t maxArgs = 0;
-        if (name == "normal" || name == "uniform") {
-            maxArgs = 2;
-        } else if (name == "eye" || name == "identity") {
-            maxArgs = 2;
-        } else if (name == "xavier" || name == "xavier_uniform" ||
-                   name == "xavier_normal" || name == "kaiming" ||
-                   name == "kaiming_uniform" || name == "kaiming_normal" ||
-                   name == "he" || name == "orthogonal") {
-            maxArgs = 1;
-        }
-        std::size_t count = 0;
-        for (const CallArg& arg : expr.args) {
-            if (!arg.name.empty()) {
-                error("SEMA009",
-                      "initializer '" + name + "' does not accept named arguments",
+        if (named.find(arg.name) != named.end()) {
+            if (report) {
+                error(diag::duplicate(),
+                      context + ": duplicate file argument '" + arg.name + "'",
                       arg.span);
             }
-            ++count;
-            if (!arg.value) continue;
-            bool ok = false;
-            Value v = tryEvalConst(*arg.value, ok, true);
-            if (!ok) continue;
-            if (v.kind != Value::Kind::Int && v.kind != Value::Kind::Float) {
-                error("SEMA009",
-                      "initializer arguments for '" + name +
-                          "' must be numeric constants",
-                      arg.value->span);
+            continue;
+        }
+        if (!arg.value) continue;
+        EvalResult r = evalConstExpr(arg.value);
+        if (!r.ok) {
+            if (report) error(r.code.empty() ? diag::invalidValue() : r.code,
+                              context + ": file argument '" + arg.name +
+                                  "': " + r.message,
+                              arg.span);
+            continue;
+        }
+        named[arg.name] = r.value;
+        namedSpans[arg.name] = arg.span;
+    }
+    static const std::set<std::string> allowedKeys = {
+        "offset", "format", "layout", "crc32c", "length"};
+    for (const auto& kv : named) {
+        if (allowedKeys.find(kv.first) == allowedKeys.end()) {
+            if (report) {
+                error(diag::unknownAttr(),
+                      context + ": unknown file argument '" + kv.first + "'",
+                      namedSpans[kv.first],
+                      "valid arguments: offset, format, layout, crc32c, length");
             }
         }
-        if (count < minArgs || count > maxArgs) {
-            error("SEMA009",
-                  "initializer '" + name + "' expects " +
-                      std::to_string(minArgs) + " to " +
-                      std::to_string(maxArgs) + " argument(s), got " +
-                      std::to_string(count),
-                  expr.span);
+    }
+    if (!havePath) {
+        if (report) {
+            error(diag::missingAttr(),
+                  context + ": file() requires a file path string", Span{});
+        }
+        return false;
+    }
+    std::string resolved;
+    if (!resolveDataPath(pathSpec, pathSpan, resolved, report)) return false;
+
+    std::int64_t offset = 0;
+    if (named.count("offset")) {
+        const Value& v = named["offset"];
+        if (v.kind != Value::Kind::Int || v.intValue < 0) {
+            if (report) {
+                error(diag::invalidValue(),
+                      context + ": offset must be an integer >= 0",
+                      namedSpans["offset"]);
+            }
             return false;
         }
-        description = describeExpr(expr);
-        return true;
+        offset = v.intValue;
     }
-    error("SEMA009", "initializer must be an identifier or call", expr.span);
-    return false;
+    std::string format = "raw";
+    bool formatGiven = false;
+    if (named.count("format")) {
+        const Value& v = named["format"];
+        if (v.kind != Value::Kind::String) {
+            if (report) {
+                error(diag::invalidValue(),
+                      context + ": format must be a string",
+                      namedSpans["format"]);
+            }
+            return false;
+        }
+        format = v.stringValue;
+        formatGiven = true;
+    }
+    if (named.count("layout")) {
+        const Value& v = named["layout"];
+        if (v.kind != Value::Kind::String ||
+            (v.stringValue != "row_major")) {
+            if (report) {
+                error(diag::quantError(),
+                      context + ": layout must be 'row_major' in v2.0",
+                      namedSpans["layout"]);
+            }
+            return false;
+        }
+    }
+    if (named.count("length")) {
+        const Value& v = named["length"];
+        if (v.kind != Value::Kind::Int || v.intValue < 0) {
+            if (report) {
+                error(diag::invalidValue(),
+                      context + ": length must be an integer >= 0",
+                      namedSpans["length"]);
+            }
+            return false;
+        }
+        if (static_cast<std::uint64_t>(v.intValue) != requiredBytes) {
+            if (report) {
+                error(diag::quantError(),
+                      context + ": length " + std::to_string(v.intValue) +
+                          " does not equal required byte size " +
+                          std::to_string(requiredBytes),
+                      namedSpans["length"]);
+            }
+            return false;
+        }
+    }
+    if (formatGiven) {
+        bool okFormat = false;
+        if (!expectedFormat.empty()) {
+            okFormat = (format == expectedFormat);
+        } else {
+            okFormat = (format == "raw" || format == "f32" ||
+                        format == "f16" || format == "i8" ||
+                        format == "i4" || format == "i32" ||
+                        format == "u8");
+            if (okFormat && format != "raw" && !dtypeForFormat.empty() &&
+                format != dtypeForFormat) {
+                okFormat = false;
+            }
+            if (format == "u8" && dtypeForFormat != "u8") okFormat = false;
+        }
+        if (!okFormat) {
+            if (report) {
+                error(diag::quantError(),
+                      context + ": format '" + format +
+                          "' does not match expected format '" +
+                          (expectedFormat.empty() ? dtypeForFormat
+                                                  : expectedFormat) +
+                          "'",
+                      namedSpans["format"]);
+            }
+            return false;
+        }
+    }
+    std::int64_t crcExpected = 0;
+    bool hasCrc = false;
+    if (named.count("crc32c")) {
+        const Value& v = named["crc32c"];
+        if (v.kind != Value::Kind::Int || v.intValue < 0 ||
+            v.intValue > 0xFFFFFFFFLL) {
+            if (report) {
+                error(diag::invalidValue(),
+                      context + ": crc32c must be an integer in [0, 2^32-1]",
+                      namedSpans["crc32c"]);
+            }
+            return false;
+        }
+        hasCrc = true;
+        crcExpected = v.intValue;
+    }
+
+    std::string contents;
+    if (!readWholeFile(resolved, options_.fileReader, contents)) {
+        if (report) {
+            error(diag::ioError(),
+                  context + ": cannot read data file '" + pathSpec + "'",
+                  pathSpan);
+        }
+        return false;
+    }
+    std::uint64_t start = static_cast<std::uint64_t>(offset);
+    if (start > contents.size() ||
+        requiredBytes > contents.size() - start) {
+        if (report) {
+            error(diag::ioError(),
+                  context + ": data file '" + pathSpec +
+                      "' is too small for offset " + std::to_string(offset) +
+                      " and " + std::to_string(requiredBytes) + " bytes",
+                  pathSpan);
+        }
+        return false;
+    }
+    std::string slice = contents.substr(static_cast<std::size_t>(start),
+                                        static_cast<std::size_t>(requiredBytes));
+    if (hasCrc) {
+        std::uint32_t actual = crc32cBytes(slice);
+        if (static_cast<std::uint64_t>(actual) !=
+            static_cast<std::uint64_t>(crcExpected)) {
+            if (report) {
+                error(diag::ioError(),
+                      context + ": CRC32C mismatch for '" + pathSpec + "'",
+                      pathSpan);
+            }
+            return false;
+        }
+    }
+    if (outBytes) *outBytes = std::move(slice);
+    return true;
 }
 
-void SemanticAnalyzer::checkTensor(const TensorDecl& decl) {
-    if (result_.tensors.count(decl.name)) return; // duplicate already reported
-    TensorInfo info;
-    info.name = decl.name;
-    info.span = decl.span;
+bool Analyzer::validateConstLiteral(const Value& v, const std::string& dtype,
+                                    const std::string& context,
+                                    const Span& span, bool report) {
+    if (v.kind != Value::Kind::Int && v.kind != Value::Kind::Float) {
+        if (report) {
+            error(diag::tensorError(),
+                  context + ": expected a numeric literal", span);
+        }
+        return false;
+    }
+    if (isFloatDtype(dtype)) {
+        double d = v.kind == Value::Kind::Int
+                       ? static_cast<double>(v.intValue)
+                       : v.floatValue;
+        if (!std::isfinite(d)) {
+            if (report) {
+                error(diag::tensorError(),
+                      context + ": value must be finite", span);
+            }
+            return false;
+        }
+        if (dtype == "f16" && std::fabs(d) > 65504.0) {
+            if (report) {
+                error(diag::tensorError(),
+                      context + ": value overflows f16 range", span);
+            }
+            return false;
+        }
+        if (dtype == "f32" &&
+            std::fabs(d) >
+                static_cast<double>(std::numeric_limits<float>::max())) {
+            if (report) {
+                error(diag::tensorError(),
+                      context + ": value overflows f32 range", span);
+            }
+            return false;
+        }
+        return true;
+    }
+    std::int64_t iv = 0;
+    if (v.kind == Value::Kind::Int) {
+        iv = v.intValue;
+    } else {
+        double d = v.floatValue;
+        if (!std::isfinite(d) || std::floor(d) != d) {
+            if (report) {
+                error(diag::tensorError(),
+                      context + ": integer dtype requires an integral value",
+                      span);
+            }
+            return false;
+        }
+        if (d < static_cast<double>(std::numeric_limits<std::int64_t>::min()) ||
+            d > static_cast<double>(std::numeric_limits<std::int64_t>::max())) {
+            if (report) {
+                error(diag::tensorError(),
+                      context + ": value is out of integer range", span);
+            }
+            return false;
+        }
+        iv = static_cast<std::int64_t>(d);
+    }
+    std::int64_t lo = std::numeric_limits<std::int64_t>::min();
+    std::int64_t hi = std::numeric_limits<std::int64_t>::max();
+    if (dtype == "i4") { lo = -8; hi = 7; }
+    else if (dtype == "i8") { lo = -128; hi = 127; }
+    else if (dtype == "i32") { lo = -2147483648LL; hi = 2147483647LL; }
+    if (iv < lo || iv > hi) {
+        if (report) {
+            error(diag::tensorError(),
+                  context + ": value " + std::to_string(iv) +
+                      " is outside dtype range [" + std::to_string(lo) + ", " +
+                      std::to_string(hi) + "]",
+                  span);
+        }
+        return false;
+    }
+    return true;
+}
 
-    static const std::set<std::string> knownAttrs = {
-        "dtype", "shape", "init", "trainable", "requires_grad", "frozen",
-        "tied_to", "quant", "group_size", "layout", "scale", "axis", "data",
-        "description", "min_value", "max_value", "device"};
+bool Analyzer::validateInlineElement(const Value& v, const std::string& dtype,
+                                     const std::string& context,
+                                     const Span& span, bool report) {
+    return validateConstLiteral(v, dtype, context, span, report);
+}
 
-    std::set<std::string> seen;
-    bool hasShapeAttr = false;
-    ShapeInfo attrShape;
-    bool hasDTypeAttr = false;
-    std::string dtypeAttr;
-    std::string tiedTo;
-    bool trainableSet = false;
-    bool requiresGradSet = false;
-    bool trainableVal = true;
-    bool requiresGradVal = false;
-    bool frozenSet = false;
-    bool frozenVal = false;
+bool Analyzer::validateQuantData(const QuantData& data, const TensorDecl& decl,
+                                 bool isScales, std::int64_t count,
+                                 const std::string& dtype) {
+    const std::string what = isScales ? "scales" : "zero_points";
+    const std::string context = "tensor '" + decl.name + "' quant " + what;
+    if (data.kind == QuantData::Kind::None) return false;
+    auto checkValue = [&](const Value& v, const Span& span) -> bool {
+        if (isScales) {
+            if (v.kind != Value::Kind::Int && v.kind != Value::Kind::Float) {
+                error(diag::quantError(),
+                      context + ": scale must be a numeric literal", span);
+                return false;
+            }
+            double d = v.kind == Value::Kind::Float
+                           ? v.floatValue
+                           : static_cast<double>(v.intValue);
+            if (!std::isfinite(d) || !(d > 0.0)) {
+                error(diag::quantError(),
+                      context + ": every scale must be finite and > 0", span);
+                return false;
+            }
+            return true;
+        }
+        if (v.kind != Value::Kind::Int) {
+            error(diag::quantError(),
+                  context + ": zero point must be an integer", span);
+            return false;
+        }
+        std::int64_t lo = dtype == "i4" ? -8 : -128;
+        std::int64_t hi = dtype == "i4" ? 7 : 127;
+        if (v.intValue < lo || v.intValue > hi) {
+            error(diag::quantError(),
+                  context + ": zero point " + std::to_string(v.intValue) +
+                      " is outside [" + std::to_string(lo) + ", " +
+                      std::to_string(hi) + "]",
+                  span);
+            return false;
+        }
+        return true;
+    };
+    if (data.kind == QuantData::Kind::Const) {
+        if (!data.literal) {
+            error(diag::quantError(), context + ": missing constant literal",
+                  data.span);
+            return false;
+        }
+        EvalResult r = evalConstExpr(data.literal);
+        if (!r.ok) {
+            error(r.code.empty() ? diag::constEval() : r.code,
+                  context + ": " + r.message, data.span);
+            return false;
+        }
+        return checkValue(r.value, data.span);
+    }
+    if (data.kind == QuantData::Kind::Inline) {
+        if (static_cast<std::int64_t>(data.elements.size()) != count) {
+            error(diag::quantError(),
+                  context + ": expected " + std::to_string(count) +
+                      " values, found " +
+                      std::to_string(data.elements.size()),
+                  data.span);
+            return false;
+        }
+        bool ok = true;
+        for (const ExprPtr& e : data.elements) {
+            EvalResult r = evalConstExpr(e);
+            if (!r.ok) {
+                error(r.code.empty() ? diag::constEval() : r.code,
+                      context + ": " + r.message,
+                      e ? e->span : data.span);
+                ok = false;
+                continue;
+            }
+            if (!checkValue(r.value, e ? e->span : data.span)) ok = false;
+        }
+        return ok;
+    }
+    // File-backed quant data.
+    std::uint64_t bytes = static_cast<std::uint64_t>(count) * 4ULL;
+    std::string raw;
+    if (!validateFileInit(data.args, context, bytes,
+                          isScales ? "f32" : "i32", "", &raw, true)) {
+        return false;
+    }
+    bool ok = true;
+    for (std::int64_t i = 0; i < count; ++i) {
+        std::size_t off = static_cast<std::size_t>(i) * 4u;
+        if (isScales) {
+            float f = 0.0f;
+            std::uint32_t bits = 0;
+            std::memcpy(&bits, raw.data() + off, 4);
+            std::memcpy(&f, &bits, 4);
+            if (!std::isfinite(f) || !(f > 0.0f)) {
+                error(diag::quantError(),
+                      context + ": file contains a non-positive or non-finite scale",
+                      data.span);
+                ok = false;
+                break;
+            }
+        } else {
+            std::int32_t iv = 0;
+            std::memcpy(&iv, raw.data() + off, 4);
+            std::int64_t lo = dtype == "i4" ? -8 : -128;
+            std::int64_t hi = dtype == "i4" ? 7 : 127;
+            if (iv < lo || iv > hi) {
+                error(diag::quantError(),
+                      context + ": file contains a zero point outside dtype range",
+                      data.span);
+                ok = false;
+                break;
+            }
+        }
+    }
+    return ok;
+}
 
+void Analyzer::validateQuantClause(const TensorDecl& decl,
+                                   const ShapeInfo& shape,
+                                   const std::string& dtype,
+                                   TensorCheckState& st) {
+    const QuantClause& clause = decl.quant;
+    st.quantized = true;
+    st.quantValid = true;
+    if (clause.spec.scheme == QuantSpec::Scheme::None) {
+        error(diag::quantError(),
+              "tensor '" + decl.name + "' has an invalid quant scheme",
+              clause.span);
+        st.quantValid = false;
+        return;
+    }
+    std::int64_t count = 1;
+    const int rank = static_cast<int>(shape.dims.size());
+    auto getNamedArg = [&](const std::string& key, const Span& span,
+                           bool& present) -> std::int64_t {
+        present = false;
+        for (const CallArg& arg : clause.spec.args) {
+            if (arg.name == key) {
+                present = true;
+                if (!arg.value) return 0;
+                EvalResult r = evalConstExpr(arg.value);
+                if (!r.ok || r.value.kind != Value::Kind::Int) {
+                    error(diag::quantError(),
+                          "quantization argument '" + key +
+                              "' must be a constant integer",
+                          arg.span);
+                    st.quantValid = false;
+                    return 0;
+                }
+                return r.value.intValue;
+            }
+        }
+        (void)span;
+        return 0;
+    };
+    for (const CallArg& arg : clause.spec.args) {
+        if (arg.name != "axis" && arg.name != "group_size") {
+            error(diag::unknownAttr(),
+                  "unknown quantization argument '" + arg.name + "'",
+                  arg.span,
+                  "valid arguments: axis, group_size");
+        }
+    }
+    if (clause.spec.scheme == QuantSpec::Scheme::PerTensor) {
+        if (!clause.spec.args.empty()) {
+            error(diag::unknownAttr(),
+                  "per_tensor quantization does not accept arguments",
+                  clause.spec.span);
+        }
+        count = 1;
+        st.scheme = "per_tensor";
+    } else if (clause.spec.scheme == QuantSpec::Scheme::PerChannel) {
+        bool hasAxis = false;
+        std::int64_t axis = getNamedArg("axis", clause.spec.span, hasAxis);
+        if (!hasAxis) {
+            error(diag::missingAttr(),
+                  "per_channel quantization requires 'axis'", clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        if (rank == 0 || axis < 0 || axis >= rank) {
+            error(diag::quantError(),
+                  "quantization axis " + std::to_string(axis) +
+                      " is out of range for tensor rank " +
+                      std::to_string(rank),
+                  clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        if (!shape.dims[static_cast<std::size_t>(axis)].isKnown()) {
+            error(diag::quantError(),
+                  "quantization axis dimension must be statically known",
+                  clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        count = shape.dims[static_cast<std::size_t>(axis)].value;
+        st.scheme = "per_channel";
+    } else if (clause.spec.scheme == QuantSpec::Scheme::PerGroup) {
+        bool hasAxis = false;
+        bool hasGroup = false;
+        std::int64_t axis = getNamedArg("axis", clause.spec.span, hasAxis);
+        std::int64_t group =
+            getNamedArg("group_size", clause.spec.span, hasGroup);
+        if (!hasAxis) {
+            error(diag::missingAttr(),
+                  "per_group quantization requires 'axis'", clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        if (!hasGroup) {
+            error(diag::missingAttr(),
+                  "per_group quantization requires 'group_size'",
+                  clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        if (rank == 0 || axis != rank - 1) {
+            error(diag::quantError(),
+                  "per_group quantization axis must equal rank - 1 (" +
+                      std::to_string(rank - 1) + ")",
+                  clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        if (group < 16 || group > 1024 || (group & (group - 1)) != 0) {
+            error(diag::quantError(),
+                  "group_size must be a power of two in [16, 1024]",
+                  clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        const Dim& last = shape.dims.back();
+        if (!last.isKnown()) {
+            error(diag::quantError(),
+                  "per_group last dimension must be statically known",
+                  clause.spec.span);
+            st.quantValid = false;
+            return;
+        }
+        count = (last.value + group - 1) / group;
+        st.scheme = "per_group";
+    }
+    st.quantCount = count;
+    bool okScales =
+        validateQuantData(clause.scales, decl, true, count, dtype);
+    bool okZeros =
+        validateQuantData(clause.zeroPoints, decl, false, count, dtype);
+    if (!okScales || !okZeros) st.quantValid = false;
+    if (!st.quantValid) quantBad_.insert(&decl);
+}
+
+void Analyzer::validateTensor(const TensorDecl& decl, bool record) {
+    if (decl.name.empty()) return;
+    TypeInfo type;
+    bool typeOk = evalTypeExpr(decl.type, "tensor", type, true);
+    if (typeOk) {
+        tensorSigCache_[&decl] = type;
+    }
+    const std::string dtype = decl.type.dtype;
+    ShapeInfo shape = type.shape;
+    if (shape.known && shape.dims.size() > 8) {
+        error(diag::limitExceeded(), "tensor rank exceeds limit of 8",
+              decl.type.span);
+    }
+    std::uint64_t elements = 1;
+    bool elementsKnown = shape.known && !shape.dims.empty();
+    for (const Dim& d : shape.dims) {
+        if (!d.isKnown()) {
+            elementsKnown = false;
+            break;
+        }
+        if (d.value < 1) {
+            elementsKnown = false;
+            continue;
+        }
+        if (elements > (1ULL << 48) / static_cast<std::uint64_t>(d.value)) {
+            error(diag::limitExceeded(),
+                  "tensor '" + decl.name +
+                      "' exceeds maximum element count 2^48",
+                  decl.span);
+            elementsKnown = false;
+            break;
+        }
+        elements *= static_cast<std::uint64_t>(d.value);
+    }
+    if (elementsKnown && elements > (1ULL << 48)) {
+        error(diag::limitExceeded(),
+              "tensor '" + decl.name + "' exceeds maximum element count 2^48",
+              decl.span);
+        elementsKnown = false;
+    }
+    if (!isTensorDeclDtype(dtype)) {
+        if (dtype == "u32" || dtype == "bool") {
+            error(diag::typeMismatch(),
+                  "dtype '" + dtype + "' is not supported in .qms v2.0",
+                  decl.type.span);
+        }
+    }
+
+    TensorCheckState st;
+    bool needsQuant = isQuantDtype(dtype);
+    if (needsQuant && !decl.hasQuant) {
+        error(diag::quantError(),
+              "tensor '" + decl.name + "' of dtype " + dtype +
+                  " requires a quant clause",
+              decl.span);
+        st.quantized = true;
+        st.quantValid = false;
+        quantBad_.insert(&decl);
+    } else if (!needsQuant && decl.hasQuant) {
+        error(diag::quantError(),
+              "quant clause is forbidden for dtype " + dtype + " tensor '" +
+                  decl.name + "'",
+              decl.span);
+        st.quantized = true;
+        st.quantValid = false;
+        quantBad_.insert(&decl);
+    } else if (decl.hasQuant && needsQuant) {
+        validateQuantClause(decl, shape, dtype, st);
+    }
+
+    const TensorInit& init = decl.init;
+    if (init.kind != TensorInit::Kind::Error) {
+        if (init.kind == TensorInit::Kind::Const) {
+            if (!init.literal) {
+                error(diag::tensorError(),
+                      "const initializer for tensor '" + decl.name +
+                          "' requires a literal",
+                      init.span);
+            } else {
+                EvalResult r = evalConstExpr(init.literal);
+                if (!r.ok) {
+                    error(diag::tensorError(),
+                          "const initializer for tensor '" + decl.name +
+                              "': " + r.message,
+                          init.span);
+                } else if (isTensorDeclDtype(dtype)) {
+                    validateConstLiteral(r.value, dtype,
+                                         "tensor '" + decl.name + "' const",
+                                         init.span, true);
+                }
+            }
+        } else if (init.kind == TensorInit::Kind::Inline) {
+            if (init.elements.size() > 65536) {
+                error(diag::limitExceeded(),
+                      "tensor '" + decl.name +
+                          "' inline initializer exceeds 65536 elements",
+                      init.span);
+            }
+            if (elementsKnown &&
+                init.elements.size() != static_cast<std::size_t>(elements)) {
+                error(diag::quantError(),
+                      "tensor '" + decl.name + "' inline initializer has " +
+                          std::to_string(init.elements.size()) +
+                          " elements, expected " +
+                          std::to_string(elements),
+                      init.span);
+            }
+            if (isTensorDeclDtype(dtype)) {
+                for (const ExprPtr& e : init.elements) {
+                    EvalResult r = evalConstExpr(e);
+                    if (!r.ok) {
+                        error(diag::tensorError(),
+                              "tensor '" + decl.name + "' inline element: " +
+                                  r.message,
+                              e ? e->span : init.span);
+                        continue;
+                    }
+                    validateInlineElement(r.value, dtype,
+                                          "tensor '" + decl.name + "' inline",
+                                          e ? e->span : init.span, true);
+                }
+            }
+        } else if (init.kind == TensorInit::Kind::File) {
+            std::uint64_t bytes = 0;
+            if (elementsKnown && isTensorDeclDtype(dtype)) {
+                bytes = dataSizeFor(dtype, elements);
+            }
+            if (!isTensorDeclDtype(dtype)) bytes = 0;
+            validateFileInit(init.args, "tensor '" + decl.name + "'",
+                             bytes, "", dtype, nullptr, true);
+        } else {
+            // zeros/ones are valid for every supported dtype.
+        }
+    }
+
+    // Optional tensor attribute block (extension-safe, validated if present).
+    std::map<std::string, Value> attrs;
+    bool trainable = true;
+    bool frozen = false;
     for (const Attribute& attr : decl.attributes) {
-        if (seen.count(attr.name)) {
-            error("SEMA006",
+        if (attrs.count(attr.name)) {
+            error(diag::duplicate(),
                   "duplicate attribute '" + attr.name + "' on tensor '" +
                       decl.name + "'",
                   attr.span);
             continue;
         }
-        seen.insert(attr.name);
         if (!attr.value) continue;
-        const Expr& ev = *attr.value;
-        if (!knownAttrs.count(attr.name)) {
-            warning("SEMA103",
-                    "unknown attribute '" + attr.name + "' on tensor '" +
-                        decl.name + "'",
-                    attr.span);
+        EvalResult r = evalConstExpr(attr.value);
+        if (!r.ok) {
+            error(r.code.empty() ? diag::constEval() : r.code,
+                  "tensor attribute '" + attr.name + "': " + r.message,
+                  attr.span);
             continue;
         }
-        if (attr.name == "dtype") {
-            std::string raw;
-            if (ev.kind == Expr::Kind::Ident) {
-                raw = ev.name;
-            } else if (ev.kind == Expr::Kind::StringLit) {
-                raw = ev.stringValue;
+        if (attr.name == "trainable") {
+            if (r.value.kind != Value::Kind::Bool) {
+                error(diag::invalidValue(),
+                      "tensor attribute 'trainable' must be a boolean",
+                      attr.span);
             } else {
-                error("SEMA009",
-                      "tensor 'dtype' attribute must be a dtype name or string",
+                trainable = r.value.boolValue;
+            }
+        } else if (attr.name == "frozen") {
+            if (r.value.kind != Value::Kind::Bool) {
+                error(diag::invalidValue(),
+                      "tensor attribute 'frozen' must be a boolean",
                       attr.span);
-                continue;
-            }
-            std::string norm;
-            if (!isKnownDType(raw, &norm)) {
-                error("SEMA013",
-                      "unknown dtype '" + raw + "' on tensor '" + decl.name +
-                          "'",
-                      attr.span);
-                continue;
-            }
-            hasDTypeAttr = true;
-            dtypeAttr = norm;
-            info.attributes["dtype"] = Value::makeString(norm);
-        } else if (attr.name == "shape") {
-            ShapeInfo sh;
-            if (shapeFromAttrExpr(ev, sh, false,
-                                  "tensor '" + decl.name + "' shape")) {
-                hasShapeAttr = true;
-                attrShape = sh;
-                info.attributes["shape"] = Value::makeShape(sh);
-            }
-        } else if (attr.name == "init") {
-            std::string desc;
-            if (validateInitExpr(ev, desc)) {
-                info.init = desc;
-                info.attributes["init"] = Value::makeString(desc);
-            }
-        } else if (attr.name == "trainable" || attr.name == "requires_grad" ||
-                   attr.name == "frozen") {
-            bool ok = false;
-            Value v = tryEvalConst(ev, ok, true);
-            if (!ok) continue;
-            if (v.kind != Value::Kind::Bool) {
-                error("SEMA009",
-                      "tensor attribute '" + attr.name + "' must be bool",
-                      attr.span);
-                continue;
-            }
-            if (attr.name == "trainable") {
-                trainableSet = true;
-                trainableVal = v.boolValue;
-            } else if (attr.name == "requires_grad") {
-                requiresGradSet = true;
-                requiresGradVal = v.boolValue;
             } else {
-                frozenSet = true;
-                frozenVal = v.boolValue;
-            }
-            info.attributes[attr.name] = v;
-        } else if (attr.name == "tied_to") {
-            std::string target;
-            if (ev.kind == Expr::Kind::Ident) {
-                target = ev.name;
-            } else if (ev.kind == Expr::Kind::StringLit) {
-                target = ev.stringValue;
-            } else {
-                error("SEMA009",
-                      "tensor 'tied_to' attribute must be a tensor name or string",
-                      attr.span);
-                continue;
-            }
-            if (target == decl.name) {
-                error("SEMA009",
-                      "tensor '" + decl.name + "' cannot be tied to itself",
-                      attr.span);
-                continue;
-            }
-            const Symbol* targetSym = result_.symbols.lookup(target);
-            if (!targetSym || targetSym->kind != SymbolKind::Tensor) {
-                error("SEMA003",
-                      "tensor '" + decl.name + "' is tied to unknown tensor '" +
-                          target + "'",
-                      attr.span);
-                continue;
-            }
-            tiedTo = target;
-            info.attributes["tied_to"] = Value::makeString(target);
-        } else if (attr.name == "data" || attr.name == "description" ||
-                   attr.name == "layout" || attr.name == "quant" ||
-                   attr.name == "device") {
-            if (ev.kind == Expr::Kind::Ident) {
-                info.attributes[attr.name] = Value::makeString(ev.name);
-            } else if (ev.kind == Expr::Kind::StringLit) {
-                info.attributes[attr.name] = Value::makeString(ev.stringValue);
-            } else {
-                bool ok = false;
-                Value v = tryEvalConst(ev, ok, false);
-                if (!ok) {
-                    error("SEMA009",
-                          "tensor attribute '" + attr.name +
-                              "' must be a string or identifier",
-                          attr.span);
-                    continue;
-                }
-                info.attributes[attr.name] = v;
+                frozen = r.value.boolValue;
             }
         } else {
-            bool ok = false;
-            Value v = tryEvalConst(ev, ok, true);
-            if (!ok) continue;
-            if (v.kind != Value::Kind::Int && v.kind != Value::Kind::Float &&
-                v.kind != Value::Kind::Bool) {
-                error("SEMA009",
-                      "tensor attribute '" + attr.name + "' must be a scalar",
-                      attr.span);
-                continue;
-            }
-            info.attributes[attr.name] = v;
+            error(diag::unknownAttr(),
+                  "unknown attribute '" + attr.name + "' on tensor '" +
+                      decl.name + "'",
+                  attr.span);
+            continue;
         }
+        attrs[attr.name] = r.value;
     }
+    st.quantized = decl.hasQuant;
+    st.quantValid = st.quantValid && (!needsQuant || (decl.hasQuant && !quantBad_.count(&decl)));
+    if (needsQuant && quantBad_.count(&decl)) st.quantValid = false;
+    tensorStates_[&decl] = st;
 
-    // Resolve declared type.
-    ShapeInfo shape = ShapeInfo::unknown();
-    bool haveShape = false;
-    std::string dtype;
-    if (decl.hasType) {
-        if (decl.type.kind == TypeExpr::Kind::Shape) {
-            if (evalShapeDims(decl.type.dims, shape, false, false,
-                              "tensor '" + decl.name + "' shape", true)) {
-                haveShape = true;
-            } else {
-                haveShape = true;
-            }
-            if (!decl.type.name.empty()) {
-                std::string norm;
-                if (isKnownDType(decl.type.name, &norm)) {
-                    dtype = norm;
-                } else if (isScalarTypeName(decl.type.name)) {
-                    dtype = lowerString(decl.type.name);
-                } else {
-                    error("SEMA013",
-                          "unknown dtype '" + decl.type.name + "' on tensor '" +
-                              decl.name + "'",
-                          decl.type.span);
-                }
-            }
-        } else {
-            std::string low = lowerString(decl.type.name);
-            std::string norm;
-            if (isScalarTypeName(low)) {
-                shape = ShapeInfo::scalar();
-                haveShape = true;
-                if (low == "int") dtype = "i32";
-                else if (low == "float") dtype = "f32";
-                else if (low == "scalar") dtype = "";
-                else dtype = low;
-            } else if (low == "tensor") {
-                haveShape = false;
-            } else if (isKnownDType(decl.type.name, &norm)) {
-                dtype = norm;
-            } else {
-                error("SEMA013",
-                      "unknown type or dtype '" + decl.type.name +
-                          "' on tensor '" + decl.name + "'",
-                      decl.type.span);
-            }
-        }
-    }
-    if (hasShapeAttr) {
-        if (haveShape) {
-            if (shape.known && attrShape.known && !shape.sameAs(attrShape)) {
-                error("SEMA010",
-                      "tensor '" + decl.name +
-                          "' shape attribute " + attrShape.toString() +
-                          " conflicts with declared shape " +
-                          shape.toString(),
-                      decl.span);
-            }
-        } else {
-            shape = attrShape;
-            haveShape = true;
-        }
-    }
-    if (!haveShape) {
-        error("SEMA014",
-              "tensor '" + decl.name +
-                  "' requires a shape (e.g. [128, 64] or shape[...])",
-              decl.span);
-        shape = ShapeInfo::unknown();
-    }
-    if (hasDTypeAttr) {
-        if (!dtype.empty() && dtype != dtypeAttr) {
-            error("SEMA009",
-                  "tensor '" + decl.name + "' dtype attribute '" + dtypeAttr +
-                      "' conflicts with declared dtype '" + dtype + "'",
-                  decl.span);
-        }
-        dtype = dtypeAttr;
-    }
-    if (dtype.empty()) dtype = "f32";
-
-    if (tiedTo.empty() && !decl.attributes.empty()) {
-        // nothing
-    }
-    if (!tiedTo.empty()) {
-        auto tit = result_.tensors.find(tiedTo);
-        if (tit != result_.tensors.end()) {
-            tit->second.used = true;
-            if (shape.known && tit->second.type.shape.known &&
-                !shape.sameAs(tit->second.type.shape)) {
-                error("SEMA010",
-                      "tensor '" + decl.name + "' shape " +
-                          shape.toString() + " does not match tied tensor '" +
-                          tiedTo + "' shape " +
-                          tit->second.type.shape.toString(),
-                      decl.span);
-            }
-        }
-    }
-
-    info.type = TypeInfo::tensor(shape, dtype);
+    TensorInfo info;
+    info.name = decl.name;
+    info.type = type;
     info.dtype = dtype;
-    bool trainable = trainableSet ? trainableVal
-                                  : (requiresGradSet ? requiresGradVal : true);
-    if (trainableSet && requiresGradSet && trainableVal != requiresGradVal) {
-        error("SEMA009",
-              "tensor '" + decl.name +
-                  "' attributes 'trainable' and 'requires_grad' disagree",
-              decl.span);
-    }
-    if (frozenSet && frozenVal) {
-        if (trainableSet && trainableVal) {
-            error("SEMA009",
-                  "tensor '" + decl.name +
-                      "' cannot be both frozen and trainable",
-                  decl.span);
-        }
-        trainable = false;
-        info.frozen = true;
-    }
-    info.trainable = trainable;
-    info.attributes["shape"] = Value::makeShape(shape);
-    info.attributes["dtype"] = Value::makeString(dtype);
-    info.attributes["trainable"] = Value::makeBool(trainable);
-    info.attributes["frozen"] = Value::makeBool(info.frozen);
-
-    result_.tensors[decl.name] = info;
-    Symbol sym;
-    sym.name = decl.name;
-    sym.kind = SymbolKind::Tensor;
-    sym.type = info.type;
-    sym.span = decl.span;
-    sym.detail = "tensor";
-    if (!result_.symbols.updateLocal(sym)) {
+    info.trainable = trainable && !frozen;
+    info.frozen = frozen;
+    info.init = init.kind == TensorInit::Kind::Zeros ? "zeros"
+                : init.kind == TensorInit::Kind::Ones ? "ones"
+                : init.kind == TensorInit::Kind::Const ? "const"
+                : init.kind == TensorInit::Kind::File ? "file"
+                : init.kind == TensorInit::Kind::Inline ? "inline"
+                : "error";
+    info.quantized = st.quantized;
+    info.quantScheme = st.scheme;
+    info.quantCount = st.quantCount;
+    info.attributes = std::move(attrs);
+    info.span = decl.span;
+    tensorTypes_[&decl] = info.type;
+    if (record) {
+        result_.tensors[decl.name] = info;
+        Symbol sym;
+        sym.name = decl.name;
+        sym.kind = SymbolKind::Tensor;
+        sym.type = info.type;
+        sym.span = decl.span;
+        sym.detail = dtype;
         result_.symbols.define(sym);
     }
 }
 
-void SemanticAnalyzer::checkTensors() {
-    declareTensorNames();
-    for (const TensorDecl& decl : program_.tensors) {
-        checkTensor(decl);
+
+// ---- shared shape / expression helpers ------------------------------------
+
+bool shapesUnify(const ShapeInfo& a, const ShapeInfo& b) {
+    if (!a.known || !b.known) return true;
+    DimBindings bind;
+    ShapeInfo out;
+    return bind.unifyShape(a, b, out);
+}
+
+bool shapeRankAtLeast(const ShapeInfo& s, int rank) {
+    return !s.known || s.isScalar || static_cast<int>(s.dims.size()) >= rank;
+}
+
+bool valueAsIntAttr(const std::map<std::string, Value>& attrs,
+                    const std::string& name, std::int64_t& out) {
+    auto it = attrs.find(name);
+    if (it == attrs.end()) return false;
+    if (it->second.kind == Value::Kind::Int) {
+        out = it->second.intValue;
+        return true;
+    }
+    if (it->second.kind == Value::Kind::Float &&
+        std::isfinite(it->second.floatValue) &&
+        std::floor(it->second.floatValue) == it->second.floatValue &&
+        it->second.floatValue >= -9.2e18 && it->second.floatValue <= 9.2e18) {
+        out = static_cast<std::int64_t>(it->second.floatValue);
+        return true;
+    }
+    return false;
+}
+
+bool valueAsFloatAttr(const std::map<std::string, Value>& attrs,
+                      const std::string& name, double& out) {
+    auto it = attrs.find(name);
+    if (it == attrs.end()) return false;
+    if (it->second.kind == Value::Kind::Float) {
+        out = it->second.floatValue;
+        return std::isfinite(out);
+    }
+    if (it->second.kind == Value::Kind::Int) {
+        out = static_cast<double>(it->second.intValue);
+        return std::isfinite(out);
+    }
+    return false;
+}
+
+bool valueAsBoolAttr(const std::map<std::string, Value>& attrs,
+                     const std::string& name, bool& out) {
+    auto it = attrs.find(name);
+    if (it == attrs.end()) return false;
+    if (it->second.kind == Value::Kind::Bool) {
+        out = it->second.boolValue;
+        return true;
+    }
+    return false;
+}
+
+bool valueAsStringAttr(const std::map<std::string, Value>& attrs,
+                       const std::string& name, std::string& out) {
+    auto it = attrs.find(name);
+    if (it == attrs.end()) return false;
+    if (it->second.kind == Value::Kind::String) {
+        out = it->second.stringValue;
+        return true;
+    }
+    return false;
+}
+
+bool valueAsIntListAttr(const std::map<std::string, Value>& attrs,
+                        const std::string& name, std::vector<std::int64_t>& out) {
+    auto it = attrs.find(name);
+    if (it == attrs.end()) return false;
+    if (it->second.kind != Value::Kind::List) return false;
+    std::vector<std::int64_t> values;
+    for (const Value& item : it->second.list) {
+        if (item.kind != Value::Kind::Int) return false;
+        values.push_back(item.intValue);
+    }
+    out = std::move(values);
+    return true;
+}
+
+bool hasExplicitAttribute(const std::vector<Attribute>& attrs,
+                          const std::string& name) {
+    for (const Attribute& a : attrs) {
+        if (a.name == name) return true;
+    }
+    return false;
+}
+
+void collectExprCallNames(const ExprPtr& expr, std::set<std::string>& out) {
+    if (!expr) return;
+    if (expr->kind == Expr::Kind::Call) {
+        std::string name = expr->name;
+        if (name.empty() && expr->base) {
+            if (expr->base->kind == Expr::Kind::Ident) name = expr->base->name;
+            else if (expr->base->kind == Expr::Kind::Member) name = expr->base->name;
+        }
+        if (!name.empty()) out.insert(name);
+    }
+    collectExprCallNames(expr->base, out);
+    collectExprCallNames(expr->index, out);
+    collectExprCallNames(expr->lhs, out);
+    collectExprCallNames(expr->rhs, out);
+    collectExprCallNames(expr->third, out);
+    for (const ExprPtr& e : expr->elements) collectExprCallNames(e, out);
+    for (const CallArg& a : expr->args) collectExprCallNames(a.value, out);
+    for (const Attribute& a : expr->attributes) collectExprCallNames(a.value, out);
+}
+
+void collectExprTensorRefs(const ExprPtr& expr,
+                           std::vector<const Expr*>& out) {
+    if (!expr) return;
+    if (expr->kind == Expr::Kind::Ident || expr->kind == Expr::Kind::Member) {
+        out.push_back(expr.get());
+    }
+    collectExprTensorRefs(expr->base, out);
+    collectExprTensorRefs(expr->index, out);
+    collectExprTensorRefs(expr->lhs, out);
+    collectExprTensorRefs(expr->rhs, out);
+    collectExprTensorRefs(expr->third, out);
+    for (const ExprPtr& e : expr->elements) collectExprTensorRefs(e, out);
+    for (const CallArg& a : expr->args) collectExprTensorRefs(a.value, out);
+    for (const Attribute& a : expr->attributes) collectExprTensorRefs(a.value, out);
+}
+
+// ---- model tensors / composite op declaration validation ------------------
+
+void Analyzer::validateTensors(const ModelDecl& model, ModuleEnv* env,
+                               bool record) {
+    (void)env;
+    std::set<std::string> seen;
+    if (model.tensors.size() > 1000000) {
+        error(diag::limitExceeded(),
+              "model '" + model.name + "' declares too many tensors",
+              model.span);
+    }
+    for (const TensorDecl& decl : model.tensors) {
+        if (decl.name.empty()) continue;
+        std::string previousFile = file_;
+        if (!seen.insert(decl.name).second) {
+            error(diag::duplicate(),
+                  "duplicate tensor declaration '" + decl.name + "' in model '" +
+                      model.name + "'",
+                  decl.span);
+        }
+        // Duplicate declarations are still checked for declaration errors,
+        // but only the first contributes to the symbol table.
+        bool dup = seen.count(decl.name) > 1;
+        validateTensor(decl, record && !dup);
+        file_ = previousFile;
     }
 }
 
-// ---- statements -----------------------------------------------------------
+bool Analyzer::bodyCallsName(const OpDecl& op, const std::string& name) const {
+    for (const StmtPtr& stmt : op.body) {
+        if (!stmt) continue;
+        std::set<std::string> names;
+        collectExprCallNames(stmt->expr, names);
+        if (names.count(name)) return true;
+        collectExprCallNames(stmt->value, names);
+        if (names.count(name)) return true;
+    }
+    return false;
+}
 
-void SemanticAnalyzer::checkStmt(const Stmt& stmt, bool inLoop) {
-    switch (stmt.kind) {
-        case Stmt::Kind::Let: {
-            TypeInfo t = TypeInfo::unknown();
-            bool hasValue = stmt.value != nullptr;
-            if (hasValue) t = checkExpr(*stmt.value);
-            Symbol s;
-            s.name = stmt.name;
-            s.kind = SymbolKind::Local;
-            s.type = t;
-            s.span = stmt.span;
-            s.isConst = stmt.isConst;
-            if (hasValue) {
-                bool ok = false;
-                Value v = tryEvalConst(*stmt.value, ok, false);
-                if (ok) {
-                    s.hasConstValue = true;
-                    s.constValue = v;
+void Analyzer::validateTopLevelOps(ModuleEnv* env) {
+    if (!env || !env->program) return;
+    std::map<std::string, const OpDecl*> all;
+    for (const OpDecl& op : env->program->ops) all[op.name] = &op;
+    for (const OpDecl& op : env->program->ops) {
+        opEnv_ = env;
+        opModel_ = nullptr;
+        bool record = (env == rootEnv_ || env == selectedEnv_);
+        validateOp(op, record);
+    }
+    checkOpRecursionList(env->program->ops, all, env, true);
+}
+
+void Analyzer::validateModelOps(const ModelDecl& model, ModuleEnv* env,
+                                bool record) {
+    std::set<std::string> seen;
+    std::set<std::string> tensorNames;
+    for (const TensorDecl& t : model.tensors) tensorNames.insert(t.name);
+    std::map<std::string, const OpDecl*> all;
+    for (const OpDecl& op : model.ops) all[op.name] = &op;
+    if (env) {
+        if (env->program) {
+            for (const OpDecl& op : env->program->ops) {
+                if (all.find(op.name) == all.end()) all[op.name] = &op;
+            }
+        }
+        for (const auto& kv : env->importedOps) {
+            if (all.find(kv.first) == all.end()) all[kv.first] = kv.second;
+        }
+    }
+    for (const OpDecl& op : model.ops) {
+        if (op.name.empty()) continue;
+        if (!seen.insert(op.name).second) {
+            error(diag::duplicate(),
+                  "duplicate composite op '" + op.name + "' in model '" +
+                      model.name + "'",
+                  op.span);
+            continue;
+        }
+        if (tensorNames.count(op.name)) {
+            error(diag::duplicate(),
+                  "composite op '" + op.name +
+                      "' collides with a tensor of the same name",
+                  op.span);
+        }
+        if (builtinOpRegistry().find(op.name) != builtinOpRegistry().end()) {
+            error(diag::duplicate(),
+                  "composite op '" + op.name +
+                      "' cannot redefine a built-in op name",
+                  op.span);
+        }
+        if (env) {
+            if (env->importedOps.find(op.name) != env->importedOps.end()) {
+                error(diag::duplicate(),
+                      "composite op '" + op.name +
+                          "' collides with an imported op",
+                      op.span);
+            }
+            if (env->program) {
+                for (const OpDecl& top : env->program->ops) {
+                    if (top.name == op.name) {
+                        error(diag::duplicate(),
+                              "composite op '" + op.name +
+                                  "' collides with a top-level op",
+                              op.span);
+                        break;
+                    }
                 }
             }
-            if (!result_.symbols.define(s)) {
-                error("SEMA002",
-                      "duplicate declaration of '" + stmt.name + "'", stmt.span);
-            }
-            break;
         }
-        case Stmt::Kind::Assign: {
-            TypeInfo valueTypeInfo =
-                stmt.value ? checkExpr(*stmt.value) : TypeInfo::unknown();
-            if (!stmt.target || stmt.target->kind != Expr::Kind::Ident) {
-                error("SEMA017", "assignment target must be a variable name",
-                      stmt.span);
+        opEnv_ = env;
+        opModel_ = &model;
+        validateOp(op, record);
+    }
+    checkOpRecursionList(model.ops, all, env, false);
+}
+
+void Analyzer::validateOp(const OpDecl& op, bool record) {
+    std::set<std::string> paramNames;
+    std::vector<OpParamInfo> params;
+    std::map<std::string, TypeInfo> paramTypes;
+    for (const OpParam& p : op.params) {
+        if (p.name.empty()) continue;
+        if (!paramNames.insert(p.name).second) {
+            error(diag::duplicate(),
+                  "duplicate parameter '" + p.name + "' in op '" + op.name +
+                      "'",
+                  p.span);
+        }
+        TypeInfo pt;
+        evalTypeExpr(p.type, "op", pt, true);
+        OpParamInfo info;
+        info.name = p.name;
+        info.type = pt;
+        params.push_back(info);
+        if (paramTypes.find(p.name) == paramTypes.end()) {
+            paramTypes[p.name] = pt;
+        }
+    }
+    TypeInfo ret;
+    bool retOk = evalTypeExpr(op.returnType, "op", ret, true);
+    (void)retOk;
+
+    Scope scope;
+    scope.model = opModel_;
+    scope.env = opEnv_;
+    scope.opBody = true;
+    scope.values = paramTypes;
+    if (opModel_) {
+        for (const OpDecl& other : opModel_->ops) {
+            scope.localOps[other.name] = &other;
+        }
+    }
+
+    std::size_t returnIndex = static_cast<std::size_t>(-1);
+    std::size_t returnCount = 0;
+    std::size_t lastIndex = op.body.empty() ? 0 : op.body.size() - 1;
+    std::set<std::string> locals;
+    for (std::size_t i = 0; i < op.body.size(); ++i) {
+        const StmtPtr& stmt = op.body[i];
+        if (!stmt) continue;
+        if (stmt->kind == Stmt::Kind::Return) {
+            ++returnCount;
+            if (returnIndex == static_cast<std::size_t>(-1)) returnIndex = i;
+        }
+    }
+    if (returnCount == 0) {
+        error(diag::arity(),
+              "composite op '" + op.name + "' must end with a return statement",
+              op.span);
+    } else if (returnCount > 1 || returnIndex != lastIndex) {
+        error(diag::arity(),
+              "composite op '" + op.name +
+                  "' must have exactly one return statement as its final statement",
+              op.span);
+    }
+
+    for (std::size_t i = 0; i < op.body.size(); ++i) {
+        const StmtPtr& stmt = op.body[i];
+        if (!stmt) continue;
+        switch (stmt->kind) {
+            case Stmt::Kind::Let: {
+                if (stmt->name.empty()) break;
+                if (paramNames.count(stmt->name) || locals.count(stmt->name)) {
+                    error(diag::duplicate(),
+                          "local '" + stmt->name + "' in op '" + op.name +
+                              "' duplicates a parameter or earlier local",
+                          stmt->span);
+                } else {
+                    locals.insert(stmt->name);
+                }
+                TypeInfo t = inferExprType(stmt->expr, scope, true);
+                if (t.kind == TypeInfo::Kind::Error ||
+                    t.kind == TypeInfo::Kind::Unknown) {
+                    t = TypeInfo::error();
+                } else if (t.kind != TypeInfo::Kind::Tensor) {
+                    error(diag::typeMismatch(),
+                          "local '" + stmt->name + "' in op '" + op.name +
+                              "' must be bound to a tensor expression",
+                          stmt->span);
+                }
+                if (paramNames.count(stmt->name) == 0 &&
+                    scope.values.find(stmt->name) == scope.values.end()) {
+                    scope.values[stmt->name] = t;
+                }
                 break;
             }
-            const Symbol* sym = result_.symbols.lookup(stmt.target->name);
-            if (!sym) {
-                error("SEMA003",
-                      "assignment to undeclared variable '" +
-                          stmt.target->name + "'",
-                      stmt.target->span);
+            case Stmt::Kind::Return: {
+                TypeInfo t = inferExprType(stmt->expr, scope, true);
+                if (t.kind == TypeInfo::Kind::Tensor &&
+                    ret.kind == TypeInfo::Kind::Tensor) {
+                    if (!t.name.empty() && !ret.name.empty() &&
+                        t.name != ret.name) {
+                        error(diag::typeMismatch(),
+                              "return type of op '" + op.name + "' is " +
+                                  ret.toString() + ", found " + t.toString(),
+                              stmt->span);
+                    } else if (t.shape.known && ret.shape.known &&
+                               !shapesUnify(ret.shape, t.shape)) {
+                        error(diag::shapeMismatch(),
+                              "return shape of op '" + op.name +
+                                  "' is " + ret.shape.toString() + ", found " +
+                                  t.shape.toString(),
+                              stmt->span);
+                    }
+                } else if (t.kind != TypeInfo::Kind::Error &&
+                           t.kind != TypeInfo::Kind::Unknown) {
+                    error(diag::typeMismatch(),
+                          "return expression of op '" + op.name +
+                              "' must be tensor-valued",
+                          stmt->span);
+                }
                 break;
             }
-            if (sym->isConst) {
-                error("SEMA017",
-                      "cannot assign to constant '" + stmt.target->name + "'",
-                      stmt.span);
+            case Stmt::Kind::ExprStmt:
+                error(diag::unknownOp(),
+                      "expressions are not valid statements in op '" + op.name +
+                          "'; use 'let' or 'return'",
+                      stmt->span);
                 break;
-            }
-            if (!assignable(sym->type, valueTypeInfo)) {
-                error("SEMA004",
-                      "cannot assign value of type " +
-                          valueTypeInfo.toString() + " to '" +
-                          stmt.target->name + "' of type " +
-                          sym->type.toString(),
-                      stmt.span);
-            }
-            break;
+            case Stmt::Kind::Error:
+                break;
         }
-        case Stmt::Kind::Expr:
-            if (stmt.expr) checkExpr(*stmt.expr);
-            break;
-        case Stmt::Kind::Return:
-            if (stmt.expr) checkExpr(*stmt.expr);
-            break;
-        case Stmt::Kind::If: {
-            if (stmt.condition) {
-                expectBoolExpr(*stmt.condition, "if condition");
-            }
-            if (stmt.thenStmt) {
-                result_.symbols.pushScope("if");
-                checkStmt(*stmt.thenStmt, inLoop);
-                result_.symbols.popScope();
-            }
-            if (stmt.elseStmt) {
-                result_.symbols.pushScope("else");
-                checkStmt(*stmt.elseStmt, inLoop);
-                result_.symbols.popScope();
-            }
-            break;
+        (void)ret;
+    }
+
+    if (record && !op.name.empty() &&
+        builtinOpRegistry().find(op.name) == builtinOpRegistry().end()) {
+        OpSignature sig;
+        sig.name = op.name;
+        sig.params = std::move(params);
+        sig.minArgs = static_cast<int>(op.params.size());
+        sig.maxArgs = static_cast<int>(op.params.size());
+        sig.variadic = false;
+        sig.returnType = ret;
+        sig.builtin = false;
+        sig.opCode = 0;
+        sig.outputCount = 1;
+        sig.shapeRule = ShapeRule::Unknown;
+        sig.span = op.span;
+        result_.ops[op.name] = std::move(sig);
+    }
+}
+
+void Analyzer::checkOpRecursion(const ModelDecl& model, ModuleEnv* env) {
+    std::map<std::string, const OpDecl*> all;
+    for (const OpDecl& op : model.ops) all[op.name] = &op;
+    if (env && env->program) {
+        for (const OpDecl& op : env->program->ops) {
+            if (all.find(op.name) == all.end()) all[op.name] = &op;
         }
-        case Stmt::Kind::While: {
-            if (stmt.condition) {
-                expectBoolExpr(*stmt.condition, "while condition");
-            }
-            if (stmt.body) {
-                result_.symbols.pushScope("while");
-                checkStmt(*stmt.body, true);
-                result_.symbols.popScope();
-            }
-            break;
+    }
+    if (env) {
+        for (const auto& kv : env->importedOps) {
+            if (all.find(kv.first) == all.end()) all[kv.first] = kv.second;
         }
-        case Stmt::Kind::For: {
-            TypeInfo iter = stmt.iterable
-                                ? checkExpr(*stmt.iterable)
-                                : TypeInfo::unknown();
+    }
+    checkOpRecursionList(model.ops, all, env, false);
+}
+
+void Analyzer::checkOpRecursionList(const std::vector<OpDecl>& ops,
+                                    std::map<std::string, const OpDecl*>& all,
+                                    ModuleEnv* env, bool topLevel) {
+    (void)env;
+    (void)topLevel;
+    std::set<std::string> localNames;
+    for (const OpDecl& op : ops) localNames.insert(op.name);
+    std::map<std::string, std::set<std::string>> calls;
+    for (const OpDecl& op : ops) {
+        std::set<std::string> names;
+        for (const StmtPtr& stmt : op.body) {
+            if (!stmt) continue;
+            collectExprCallNames(stmt->expr, names);
+            collectExprCallNames(stmt->value, names);
+        }
+        calls[op.name] = std::move(names);
+    }
+    std::map<std::string, int> color;
+    std::vector<std::string> stack;
+    bool reported = false;
+    std::string reportedOwner;
+    std::function<void(const std::string&)> dfs =
+        [&](const std::string& name) {
+            color[name] = 1;
+            stack.push_back(name);
+            for (const std::string& callee : calls[name]) {
+                if (localNames.find(callee) == localNames.end()) continue;
+                if (color[callee] == 1) {
+                    if (!reported) {
+                        reported = true;
+                        reportedOwner = name;
+                        const OpDecl* owner =
+                            all.count(name) ? all[name] : nullptr;
+                        Span span = owner ? owner->span : Span{};
+                        error(diag::cycle(),
+                              "composite op '" + name +
+                                  "' is recursive (directly or indirectly calls '" +
+                                  callee + "')",
+                              span);
+                    }
+                } else if (color[callee] == 0) {
+                    dfs(callee);
+                }
+            }
+            stack.pop_back();
+            color[name] = 2;
+        };
+    for (const OpDecl& op : ops) {
+        if (color[op.name] == 0) dfs(op.name);
+    }
+    (void)reportedOwner;
+}
+
+
+
+// ---- expression / call type inference -------------------------------------
+
+TypeInfo Analyzer::inferExprType(const ExprPtr& expr, Scope& scope, bool report) {
+    if (!expr) return TypeInfo::error();
+    if (expr->kind == Expr::Kind::Error) return TypeInfo::error();
+    const Span& span = expr->span;
+    switch (expr->kind) {
+        case Expr::Kind::Error:
+            return TypeInfo::error();
+        case Expr::Kind::IntLit:
+            return TypeInfo::primitive(TypeInfo::Kind::Int);
+        case Expr::Kind::FloatLit:
+            return TypeInfo::primitive(TypeInfo::Kind::Float);
+        case Expr::Kind::BoolLit:
+            return TypeInfo::primitive(TypeInfo::Kind::Bool);
+        case Expr::Kind::StringLit:
+            return TypeInfo::primitive(TypeInfo::Kind::String);
+        case Expr::Kind::NullLit:
+            return TypeInfo::primitive(TypeInfo::Kind::Null);
+        case Expr::Kind::Wildcard:
+            if (report) {
+                error(diag::typeMismatch(),
+                      "'?' is only valid in type expressions, not as a value",
+                      span);
+            }
+            return TypeInfo::error();
+        case Expr::Kind::Ident: {
+            auto vit = scope.values.find(expr->name);
+            if (vit != scope.values.end()) return vit->second;
+            if (scope.graphContext) {
+                if (scope.futureNodes &&
+                    scope.futureNodes->count(expr->name)) {
+                    if (report) {
+                        error(diag::unresolved(),
+                              "value '" + expr->name +
+                                  "' is used before it is defined",
+                              span,
+                              "a node may only reference graph inputs, earlier node outputs, or tensors");
+                    }
+                    if (scope.deps && scope.producers &&
+                        !scope.nodeName.empty()) {
+                        auto pit = scope.producers->find(expr->name);
+                        if (pit != scope.producers->end()) {
+                            scope.deps->operator[](scope.nodeName).insert(
+                                pit->second);
+                        } else {
+                            scope.deps->operator[](scope.nodeName).insert(
+                                expr->name);
+                        }
+                    }
+                    return TypeInfo::error();
+                }
+                const TensorDecl* td = findTensorByIdent(expr->name, scope);
+                if (td) {
+                    scope.tensorUses.insert(td->name);
+                    auto tit = tensorTypes_.find(td);
+                    if (tit != tensorTypes_.end()) return tit->second;
+                    return tensorSignature(*td, scope.env);
+                }
+                if (report) {
+                    error(diag::unresolved(),
+                          "unresolved value or tensor name '" + expr->name +
+                              "'",
+                          span);
+                }
+                return TypeInfo::error();
+            }
+            if (report) {
+                error(diag::unresolved(),
+                      "unresolved name '" + expr->name + "'", span);
+            }
+            return TypeInfo::error();
+        }
+        case Expr::Kind::Member: {
+            const TensorDecl* td = resolveTensorName(*expr, scope, report);
+            if (!td) return TypeInfo::error();
+            scope.tensorUses.insert(td->name);
+            auto tit = tensorTypes_.find(td);
+            if (tit != tensorTypes_.end()) return tit->second;
+            return tensorSignature(*td, scope.env);
+        }
+        case Expr::Kind::Call: {
+            CallInfo info = checkCallExpr(*expr, scope, report);
+            if (!info.outputs.empty()) return info.outputs.front();
+            return TypeInfo::error();
+        }
+        case Expr::Kind::Unary: {
+            TypeInfo t = inferExprType(expr->lhs, scope, report);
+            if (t.kind == TypeInfo::Kind::Error ||
+                t.kind == TypeInfo::Kind::Unknown) {
+                return TypeInfo::error();
+            }
+            if (expr->unaryOp == UnaryOp::Not) {
+                if (t.kind != TypeInfo::Kind::Bool) {
+                    if (report) {
+                        error(diag::typeMismatch(),
+                              "'!' requires a boolean operand", span);
+                    }
+                    return TypeInfo::error();
+                }
+                return TypeInfo::primitive(TypeInfo::Kind::Bool);
+            }
+            if (t.kind != TypeInfo::Kind::Int &&
+                t.kind != TypeInfo::Kind::Float) {
+                if (report) {
+                    error(diag::typeMismatch(),
+                          "unary sign requires a numeric operand", span);
+                }
+                return TypeInfo::error();
+            }
+            return t;
+        }
+        case Expr::Kind::Binary: {
+            TypeInfo l = inferExprType(expr->lhs, scope, report);
+            TypeInfo r = inferExprType(expr->rhs, scope, report);
+            if (l.kind == TypeInfo::Kind::Error ||
+                r.kind == TypeInfo::Kind::Error) {
+                return TypeInfo::error();
+            }
+            auto scalarNumeric = [](const TypeInfo& t) {
+                return t.kind == TypeInfo::Kind::Int ||
+                       t.kind == TypeInfo::Kind::Float;
+            };
+            switch (expr->binaryOp) {
+                case BinaryOp::Add:
+                case BinaryOp::Sub:
+                case BinaryOp::Mul:
+                case BinaryOp::Div:
+                case BinaryOp::Mod: {
+                    if (!scalarNumeric(l) || !scalarNumeric(r)) {
+                        if (report) {
+                            error(diag::typeMismatch(),
+                                  "operator '" +
+                                      std::string(binaryOpName(expr->binaryOp)) +
+                                      "' requires scalar numeric operands",
+                                  span);
+                        }
+                        return TypeInfo::error();
+                    }
+                    if (l.kind != r.kind) {
+                        if (report) {
+                            error(diag::typeMismatch(),
+                                  "operator '" +
+                                      std::string(binaryOpName(expr->binaryOp)) +
+                                      "' requires matching operand types",
+                                  span);
+                        }
+                        return TypeInfo::error();
+                    }
+                    if (expr->binaryOp == BinaryOp::Mod &&
+                        l.kind != TypeInfo::Kind::Int) {
+                        if (report) {
+                            error(diag::typeMismatch(),
+                                  "'%' requires integer operands", span);
+                        }
+                        return TypeInfo::error();
+                    }
+                    return l;
+                }
+                case BinaryOp::Eq:
+                case BinaryOp::NotEq: {
+                    bool ok = (l.kind == r.kind &&
+                               (scalarNumeric(l) ||
+                                l.kind == TypeInfo::Kind::Bool ||
+                                l.kind == TypeInfo::Kind::String ||
+                                l.kind == TypeInfo::Kind::Null));
+                    if (!ok) {
+                        if (report) {
+                            error(diag::typeMismatch(),
+                                  "equality requires matching scalar operands",
+                                  span);
+                        }
+                        return TypeInfo::error();
+                    }
+                    return TypeInfo::primitive(TypeInfo::Kind::Bool);
+                }
+                case BinaryOp::Less:
+                case BinaryOp::LessEq:
+                case BinaryOp::Greater:
+                case BinaryOp::GreaterEq: {
+                    if (!scalarNumeric(l) || l.kind != r.kind) {
+                        if (report) {
+                            error(diag::typeMismatch(),
+                                  "relational operator requires matching numeric operands",
+                                  span);
+                        }
+                        return TypeInfo::error();
+                    }
+                    return TypeInfo::primitive(TypeInfo::Kind::Bool);
+                }
+                case BinaryOp::And:
+                case BinaryOp::Or: {
+                    if (l.kind != TypeInfo::Kind::Bool ||
+                        r.kind != TypeInfo::Kind::Bool) {
+                        if (report) {
+                            error(diag::typeMismatch(),
+                                  "logical operator requires boolean operands",
+                                  span);
+                        }
+                        return TypeInfo::error();
+                    }
+                    return TypeInfo::primitive(TypeInfo::Kind::Bool);
+                }
+            }
+            return TypeInfo::error();
+        }
+        case Expr::Kind::Conditional: {
+            TypeInfo c = inferExprType(expr->lhs, scope, report);
+            TypeInfo t = inferExprType(expr->rhs, scope, report);
+            TypeInfo f = inferExprType(expr->third, scope, report);
+            if (c.kind == TypeInfo::Kind::Error ||
+                t.kind == TypeInfo::Kind::Error ||
+                f.kind == TypeInfo::Kind::Error) {
+                return TypeInfo::error();
+            }
+            if (c.kind != TypeInfo::Kind::Bool) {
+                if (report) {
+                    error(diag::typeMismatch(),
+                          "conditional condition must be boolean", span);
+                }
+                return TypeInfo::error();
+            }
+            if (t.kind != f.kind) {
+                if (report) {
+                    error(diag::typeMismatch(),
+                          "conditional branches must have the same type", span);
+                }
+                return TypeInfo::error();
+            }
+            return t;
+        }
+        case Expr::Kind::List: {
             TypeInfo elem = TypeInfo::unknown();
-            if (iter.kind == TypeInfo::Kind::List ||
-                iter.kind == TypeInfo::Kind::Tuple) {
-                if (!iter.elements.empty()) {
-                    elem = iter.elements[0];
-                } else if (iter.kind == TypeInfo::Kind::List) {
+            bool first = true;
+            for (const ExprPtr& item : expr->elements) {
+                TypeInfo it = inferExprType(item, scope, report);
+                if (first) {
+                    elem = it;
+                    first = false;
+                } else if (it.kind != TypeInfo::Kind::Error &&
+                           elem.kind != TypeInfo::Kind::Error &&
+                           it.kind != elem.kind) {
+                    if (report) {
+                        error(diag::typeMismatch(),
+                              "array elements must have the same type", span);
+                    }
                     elem = TypeInfo::unknown();
                 }
-            } else if (iter.kind == TypeInfo::Kind::String) {
-                elem = stringType();
-            } else if (iter.kind != TypeInfo::Kind::Unknown &&
-                       iter.kind != TypeInfo::Kind::Any &&
-                       iter.kind != TypeInfo::Kind::Error) {
-                error("SEMA004",
-                      "for loop iterable must be a list, tuple, or string, found " +
-                          iter.toString(),
-                      stmt.iterable ? stmt.iterable->span : stmt.span);
             }
-            result_.symbols.pushScope("for");
-            Symbol var;
-            var.name = stmt.loopVar;
-            var.kind = SymbolKind::Local;
-            var.type = elem;
-            var.span = stmt.span;
-            if (!result_.symbols.define(var)) {
-                error("SEMA002",
-                      "duplicate loop variable '" + stmt.loopVar + "'",
-                      stmt.span);
-            }
-            if (stmt.body) checkStmt(*stmt.body, true);
-            result_.symbols.popScope();
-            break;
+            return TypeInfo::list(elem);
         }
-        case Stmt::Kind::Block: {
-            result_.symbols.pushScope("block");
-            for (const StmtPtr& s : stmt.statements) {
-                if (s) checkStmt(*s, inLoop);
+        case Expr::Kind::Tuple: {
+            std::vector<TypeInfo> elems;
+            for (const ExprPtr& item : expr->elements) {
+                elems.push_back(inferExprType(item, scope, report));
             }
-            result_.symbols.popScope();
-            break;
+            return TypeInfo::tuple(std::move(elems));
         }
+        case Expr::Kind::Shape:
+            return TypeInfo::shapeType();
+        case Expr::Kind::Index:
+            if (report) {
+                error(diag::typeMismatch(),
+                      "indexing is not supported in v2.0 expressions", span);
+            }
+            return TypeInfo::error();
     }
+    return TypeInfo::error();
 }
 
-void SemanticAnalyzer::checkStmtList(const std::vector<StmtPtr>& stmts,
-                                     bool inLoop) {
-    for (const StmtPtr& s : stmts) {
-        if (s) checkStmt(*s, inLoop);
-    }
-}
-
-// ---- graphs ---------------------------------------------------------------
-
-void SemanticAnalyzer::checkGraphs() {
-    for (const GraphDecl& decl : program_.graphs) {
-        Symbol gs;
-        gs.name = decl.name;
-        gs.kind = SymbolKind::Graph;
-        gs.type = TypeInfo::named(TypeInfo::Kind::Function, decl.name);
-        gs.span = decl.span;
-        if (!result_.symbols.define(gs)) {
-            error("SEMA002",
-                  "duplicate declaration of '" + decl.name + "'", decl.span);
-            continue;
+Analyzer::CallInfo Analyzer::checkCallExpr(const Expr& expr, Scope& scope,
+                                           bool report) {
+    CallInfo info;
+    if (expr.kind != Expr::Kind::Call) {
+        if (report) {
+            error(diag::unknownOp(), "expression is not an op call", expr.span);
         }
-        if (result_.graphs.count(decl.name)) continue;
-        checkGraph(decl);
+        return info;
     }
-}
+    if (!expr.base) {
+        if (report) error(diag::unknownOp(), "missing op callee", expr.span);
+        return info;
+    }
+    bool qualified = false;
+    std::string alias;
+    std::string name = calleeName(*expr.base, qualified, alias);
+    if (name.empty()) {
+        if (report) {
+            error(diag::unknownOp(), "invalid op callee expression", expr.span);
+        }
+        return info;
+    }
+    info.name = name;
 
-void SemanticAnalyzer::checkGraph(const GraphDecl& decl) {
-    GraphInfo info;
-    info.name = decl.name;
-    info.span = decl.span;
-    result_.symbols.pushScope("graph " + decl.name);
-
-    auto applyIOAttrs = [&](const GraphIO& io, TypeInfo& type) {
-        std::set<std::string> seen;
-        for (const Attribute& attr : io.attributes) {
-            if (seen.count(attr.name)) {
-                error("SEMA006",
-                      "duplicate attribute '" + attr.name + "' on graph ' " +
-                          (io.direction == GraphIO::Direction::Input
-                               ? "input"
-                               : "output") +
-                          " " + io.name + "'",
-                      attr.span);
-                continue;
+    const OpSignature* sig = nullptr;
+    auto bit = builtinOpRegistry().find(name);
+    if (bit != builtinOpRegistry().end()) {
+        if (!isCallableBuiltin(bit->second)) {
+            if (report) {
+                error(diag::unknownOp(),
+                      "built-in op '" + name +
+                          "' is generated by declarations and is not callable",
+                      expr.span);
             }
-            seen.insert(attr.name);
-            if (!attr.value) continue;
-            if (attr.name == "dtype") {
-                std::string raw;
-                if (attr.value->kind == Expr::Kind::Ident) {
-                    raw = attr.value->name;
-                } else if (attr.value->kind == Expr::Kind::StringLit) {
-                    raw = attr.value->stringValue;
-                } else {
-                    error("SEMA009",
-                          "graph I/O dtype attribute must be a dtype name or string",
-                          attr.span);
-                    continue;
+            return info;
+        }
+        if (qualified) {
+            if (report) {
+                error(diag::unresolved(),
+                      "built-in op '" + name + "' cannot be qualified with '" +
+                          alias + "'",
+                      expr.span);
+            }
+            return info;
+        }
+        sig = &bit->second;
+    }
+
+    std::vector<TypeInfo> argTypes;
+    std::vector<Span> argSpans;
+    for (const CallArg& arg : expr.args) {
+        Span sp = arg.value ? arg.value->span : arg.span;
+        argSpans.push_back(sp);
+        argTypes.push_back(inferExprType(arg.value, scope, report));
+    }
+
+    if (sig) {
+        auto& attrs = info.attrs;
+        validateAttributes(*sig, expr.attributes, name, attrs, report);
+        int count = static_cast<int>(argTypes.size());
+        bool arityOk = true;
+        bool hasBiasExplicit = hasExplicitAttribute(expr.attributes, "has_bias");
+        if (name == "linear") {
+            if (count == 2) {
+                bool hb = true;
+                if (hasBiasExplicit && valueAsBoolAttr(attrs, "has_bias", hb) &&
+                    hb) {
+                    if (report) {
+                        error(diag::arity(),
+                              "linear with 2 arguments requires has_bias = false",
+                              expr.span);
+                    }
+                    arityOk = false;
                 }
-                std::string norm;
-                if (!isKnownDType(raw, &norm)) {
-                    error("SEMA013",
-                          "unknown dtype '" + raw + "' on graph I/O '" +
-                              io.name + "'",
-                          attr.span);
-                    continue;
+                attrs["has_bias"] = Value::makeBool(false);
+            } else if (count == 3) {
+                bool hb = true;
+                if (hasBiasExplicit && valueAsBoolAttr(attrs, "has_bias", hb) &&
+                    !hb) {
+                    if (report) {
+                        error(diag::arity(),
+                              "linear with 3 arguments conflicts with has_bias = false",
+                              expr.span);
+                    }
+                    arityOk = false;
                 }
-                if (type.kind == TypeInfo::Kind::Tensor) {
-                    type.name = norm;
-                } else if (type.kind == TypeInfo::Kind::Unknown) {
-                    type = TypeInfo::tensor(ShapeInfo::unknown(), norm);
-                } else {
-                    error("SEMA009",
-                          "dtype attribute is only valid on tensor graph I/O",
-                          attr.span);
-                }
-            } else if (attr.name == "shape") {
-                ShapeInfo sh;
-                if (shapeFromAttrExpr(*attr.value, sh, false,
-                                      "graph I/O '" + io.name + "' shape")) {
-                    std::string dt = type.name;
-                    type = TypeInfo::tensor(sh, dt);
-                }
+                attrs["has_bias"] = Value::makeBool(true);
             } else {
-                warning("SEMA103",
-                        "unknown attribute '" + attr.name +
-                            "' on graph I/O '" + io.name + "'",
-                        attr.span);
+                if (report) {
+                    error(diag::arity(),
+                          "linear expects 2 or 3 arguments, found " +
+                              std::to_string(count),
+                          expr.span);
+                }
+                arityOk = false;
             }
-        }
-    };
-
-    std::set<std::string> inputNames;
-    std::set<std::string> nodeNames;
-    std::set<std::string> outputNames;
-
-    // Pass 1: inputs.
-    for (const GraphIO& io : decl.ios) {
-        if (io.direction != GraphIO::Direction::Input) continue;
-        if (!inputNames.insert(io.name).second) {
-            error("SEMA002",
-                  "duplicate graph input '" + io.name + "' in graph '" +
-                      decl.name + "'",
-                  io.span);
-            continue;
-        }
-        TypeInfo t = TypeInfo::tensor();
-        if (io.hasType) {
-            t = typeFromTypeExpr(io.type, true,
-                                 "graph input '" + io.name + "'", true);
-        }
-        applyIOAttrs(io, t);
-        Symbol s;
-        s.name = io.name;
-        s.kind = SymbolKind::Input;
-        s.type = t;
-        s.span = io.span;
-        if (!result_.symbols.define(s)) {
-            error("SEMA002",
-                  "duplicate graph input '" + io.name + "'", io.span);
-        }
-        info.inputs.push_back({io.name, t, io.span});
-    }
-
-    // Pass 2: nodes in declaration order (use-before-definition is rejected).
-    for (const GraphNode& node : decl.nodes) {
-        if (!nodeNames.insert(node.name).second) {
-            error("SEMA002",
-                  "duplicate graph node '" + node.name + "' in graph '" +
-                      decl.name + "'",
-                  node.span);
-            continue;
-        }
-        if (inputNames.count(node.name)) {
-            error("SEMA002",
-                  "graph node '" + node.name +
-                      "' conflicts with a graph input of the same name",
-                  node.span);
-            continue;
-        }
-        if (const Symbol* existing = result_.symbols.lookupLocal(node.name)) {
-            if (existing->kind == SymbolKind::Input ||
-                existing->kind == SymbolKind::Node) {
-                error("SEMA002",
-                      "duplicate graph value '" + node.name + "'", node.span);
-                continue;
+        } else if (name == "concat") {
+            if (count < 2) {
+                if (report) {
+                    error(diag::arity(),
+                          "concat expects at least 2 arguments, found " +
+                              std::to_string(count),
+                          expr.span);
+                }
+                arityOk = false;
             }
-        }
-        TypeInfo t = node.value ? checkExpr(*node.value) : TypeInfo::error();
-        if (t.kind != TypeInfo::Kind::Tensor &&
-            t.kind != TypeInfo::Kind::Int && t.kind != TypeInfo::Kind::Float &&
-            t.kind != TypeInfo::Kind::Bool &&
-            t.kind != TypeInfo::Kind::Unknown &&
-            t.kind != TypeInfo::Kind::Any && t.kind != TypeInfo::Kind::Error) {
-            error("SEMA015",
-                  "graph node '" + node.name +
-                      "' must produce a tensor or scalar, found " +
-                      t.toString(),
-                  node.span);
-        }
-        std::string opName;
-        if (node.value && node.value->kind == Expr::Kind::Call &&
-            node.value->base) {
-            if (node.value->base->kind == Expr::Kind::Ident) {
-                opName = node.value->base->name;
-            } else if (node.value->base->kind == Expr::Kind::Member &&
-                       node.value->base->base &&
-                       node.value->base->base->kind == Expr::Kind::Ident) {
-                opName = node.value->base->base->name + "." +
-                         node.value->base->name;
-            }
-        }
-        Symbol s;
-        s.name = node.name;
-        s.kind = SymbolKind::Node;
-        s.type = t;
-        s.span = node.span;
-        result_.symbols.define(s); // duplicate already handled above
-        GraphNodeInfo ni;
-        ni.name = node.name;
-        ni.type = t;
-        ni.opName = opName;
-        ni.span = node.span;
-        info.nodes.push_back(std::move(ni));
-    }
-
-    // Pass 3: outputs (may wire to inputs/nodes declared earlier).
-    for (const GraphIO& io : decl.ios) {
-        if (io.direction != GraphIO::Direction::Output) continue;
-        if (!outputNames.insert(io.name).second) {
-            error("SEMA002",
-                  "duplicate graph output '" + io.name + "' in graph '" +
-                      decl.name + "'",
-                  io.span);
-            continue;
-        }
-        TypeInfo declaredType = TypeInfo::tensor();
-        bool hasDeclaredType = io.hasType;
-        if (hasDeclaredType) {
-            declaredType = typeFromTypeExpr(
-                io.type, true, "graph output '" + io.name + "'", true);
-        }
-        applyIOAttrs(io, declaredType);
-        bool hasActual = false;
-        TypeInfo actualType = TypeInfo::unknown();
-        if (io.source) {
-            actualType = checkExpr(*io.source);
-            hasActual = true;
-        } else {
-            const Symbol* producer = result_.symbols.lookupLocal(io.name);
-            if (producer &&
-                (producer->kind == SymbolKind::Input ||
-                 producer->kind == SymbolKind::Node)) {
-                actualType = producer->type;
-                hasActual = true;
+        } else if (count < sig->minArgs ||
+                   (sig->maxArgs >= 0 && count > sig->maxArgs)) {
+            std::string expected;
+            if (sig->maxArgs >= 0 && sig->minArgs == sig->maxArgs) {
+                expected = std::to_string(sig->minArgs);
+            } else if (sig->maxArgs >= 0) {
+                expected = std::to_string(sig->minArgs) + ".." +
+                           std::to_string(sig->maxArgs);
             } else {
-                error("SEMA015",
-                      "graph output '" + io.name +
-                          "' has no source expression '= expr' and no matching input or node",
-                      io.span);
+                expected = "at least " + std::to_string(sig->minArgs);
             }
-        }
-        TypeInfo finalType = actualType;
-        if (hasDeclaredType) {
-            if (hasActual && !assignable(declaredType, actualType) &&
-                !assignable(actualType, declaredType)) {
-                error("SEMA015",
-                      "graph output '" + io.name + "' type mismatch: declared " +
-                          declaredType.toString() + ", wired value has " +
-                          actualType.toString(),
-                      io.span);
+            if (report) {
+                error(diag::arity(),
+                      "op '" + name + "' expects " + expected +
+                          " argument(s), found " + std::to_string(count),
+                      expr.span);
             }
-            finalType = declaredType;
-        } else if (!hasActual) {
-            finalType = TypeInfo::unknown();
+            arityOk = false;
         }
-        info.outputs.push_back({io.name, finalType, io.span});
+        info.builtin = true;
+        if (arityOk) {
+            bool ok = inferBuiltin(*sig, expr, argTypes, argSpans, attrs,
+                                   scope, info.outputs, report);
+            info.valid = ok;
+        } else {
+            info.outputs.assign(
+                static_cast<std::size_t>(sig->outputCount),
+                TypeInfo::error());
+            info.valid = false;
+        }
+        return info;
     }
 
-    // Pass 4: validate output wiring for outputs declared without explicit
-    // source but matching an output-name node exists only implicitly above.
-    bool hasOutput = false;
-    for (const GraphIO& io : decl.ios) {
-        if (io.direction == GraphIO::Direction::Output) hasOutput = true;
+    const OpDecl* decl = findCompositeOp(*expr.base, scope, report);
+    if (!decl) return info;
+    info.composite = true;
+    info.compositeDecl = decl;
+    info.name = decl->name;
+    if (!expr.attributes.empty()) {
+        if (report) {
+            error(diag::unknownAttr(),
+                  "attribute blocks are not allowed on composite op call '" +
+                      decl->name + "'",
+                  expr.attributes.front().span,
+                  "composite ops are expanded before primitive attributes are applied");
+        }
     }
-    if (!hasOutput) {
-        warning("SEMA105", "graph '" + decl.name + "' has no outputs", decl.span);
+    if (argTypes.size() != decl->params.size()) {
+        if (report) {
+            error(diag::arity(),
+                  "composite op '" + decl->name + "' expects " +
+                      std::to_string(decl->params.size()) +
+                      " argument(s), found " +
+                      std::to_string(argTypes.size()),
+                  expr.span);
+        }
+        info.outputs.push_back(TypeInfo::error());
+        info.valid = false;
+        return info;
     }
-
-    result_.symbols.popScope();
-    result_.graphs[decl.name] = std::move(info);
+    DimBindings bind;
+    bool ok = true;
+    for (std::size_t i = 0; i < decl->params.size(); ++i) {
+        TypeInfo expected;
+        evalTypeExpr(decl->params[i].type, "op", expected, false);
+        const TypeInfo& actual = argTypes[i];
+        Span sp = i < argSpans.size() ? argSpans[i] : expr.span;
+        if (actual.kind == TypeInfo::Kind::Error ||
+            actual.kind == TypeInfo::Kind::Unknown) {
+            continue;
+        }
+        if (expected.kind != TypeInfo::Kind::Tensor) continue;
+        if (actual.kind != TypeInfo::Kind::Tensor) {
+            if (report) {
+                error(diag::typeMismatch(),
+                      "argument " + std::to_string(i + 1) + " ('" +
+                          decl->params[i].name + "') of composite op '" +
+                          decl->name + "' must be a tensor",
+                      sp);
+            }
+            ok = false;
+            continue;
+        }
+        if (!expected.name.empty() && !actual.name.empty() &&
+            expected.name != actual.name) {
+            if (report) {
+                error(diag::typeMismatch(),
+                      "argument " + std::to_string(i + 1) + " ('" +
+                          decl->params[i].name + "') of composite op '" +
+                          decl->name + "' has dtype " + actual.name +
+                          ", expected " + expected.name,
+                      sp);
+            }
+            ok = false;
+        }
+        if (expected.shape.known && actual.shape.known) {
+            ShapeInfo out;
+            if (!bind.unifyShape(expected.shape, actual.shape, out)) {
+                if (report) {
+                    error(diag::shapeMismatch(),
+                          "shape of argument " + std::to_string(i + 1) +
+                              " ('" + decl->params[i].name +
+                              "') does not match composite op '" + decl->name +
+                              "'",
+                          sp);
+                }
+                ok = false;
+            }
+        }
+    }
+    TypeInfo ret;
+    evalTypeExpr(decl->returnType, "op", ret, false);
+    if (ret.kind == TypeInfo::Kind::Tensor && ret.shape.known) {
+        ret.shape = bind.resolveShape(ret.shape);
+    }
+    if (ret.kind != TypeInfo::Kind::Tensor) ret = TypeInfo::error();
+    info.outputs.push_back(ret);
+    info.valid = ok;
+    return info;
 }
 
-// ---- training -------------------------------------------------------------
-
-void SemanticAnalyzer::validateTrainAttribute(const Attribute& attr,
-                                              bool& sawDataset,
-                                              bool& sawEpochs,
-                                              bool& sawBatchSize, bool& sawLr,
-                                              std::set<std::string>& seen) {
-    const std::string& key = attr.name;
-    if (seen.count(key)) {
-        error("SEMA006",
-              "duplicate attribute '" + key + "' in train section", attr.span);
-        return;
+bool Analyzer::inferBuiltin(const OpSignature& sig, const Expr& callExpr,
+                            const std::vector<TypeInfo>& args,
+                            const std::vector<Span>& argSpans,
+                            std::map<std::string, Value>& attrs, Scope& scope,
+                            std::vector<TypeInfo>& outputs, bool report) {
+    const std::string& name = sig.name;
+    (void)callExpr;
+    auto spanAt = [&](std::size_t i) -> Span {
+        if (i < argSpans.size()) return argSpans[i];
+        return callExpr.span;
+    };
+    auto paramNameAt = [&](std::size_t i) -> std::string {
+        if (sig.params.empty()) return "arg";
+        if (i < sig.params.size()) return sig.params[i].name;
+        return sig.params.back().name;
+    };
+    bool ok = true;
+    auto fail = [&](const std::string& code, const std::string& msg,
+                    const Span& sp) {
+        if (report) error(code, msg, sp);
+        ok = false;
+    };
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        std::string pname = paramNameAt(i);
+        if (!requireTensorArg(name, i + 1, pname, args[i], spanAt(i), report)) {
+            ok = false;
+        }
     }
-    seen.insert(key);
-    if (!attr.value) return;
-    const Expr& ev = *attr.value;
-
-    auto getEnum = [&](const std::vector<std::string>& allowed) {
-        std::string s;
-        if (ev.kind == Expr::Kind::Ident) {
-            s = ev.name;
-        } else if (ev.kind == Expr::Kind::StringLit) {
-            s = ev.stringValue;
-        } else {
-            error("SEMA018",
-                  "train attribute '" + key +
-                      "' must be an identifier or string",
-                  attr.span);
-            result_.trainConfig[key] = Value::makeIdentifier(describeExpr(ev));
-            return;
+    // Record trainable parameter candidates referenced by weight slots.
+    if (scope.graphContext) {
+        auto markParam = [&](std::size_t idx) {
+            if (idx >= callExpr.args.size() || !callExpr.args[idx].value) return;
+            const TensorDecl* td =
+                resolveTensorName(*callExpr.args[idx].value, scope, false);
+            if (td && isFloatDtype(td->type.dtype)) {
+                scope.trainableTensors.insert(td->name);
+            }
+        };
+        if (name == "linear") {
+            markParam(1);
+            markParam(2);
+        } else if (name == "embedding") {
+            markParam(1);
+        } else if (name == "layernorm") {
+            markParam(1);
+            markParam(2);
+        } else if (name == "rmsnorm") {
+            markParam(1);
         }
-        if (valueInAllowed(s, allowed, "train attribute '" + key + "'",
-                           result_.diagnostics, attr.span)) {
-            result_.trainConfig[key] = Value::makeString(s);
+    }
+
+    auto argShape = [&](std::size_t i) -> const ShapeInfo& {
+        static ShapeInfo unknown;
+        if (i >= args.size() || args[i].kind != TypeInfo::Kind::Tensor) {
+            return unknown;
+        }
+        return args[i].shape;
+    };
+    auto argDtype = [&](std::size_t i) -> std::string {
+        if (i >= args.size() || args[i].kind != TypeInfo::Kind::Tensor) {
+            return std::string();
+        }
+        return args[i].name;
+    };
+    auto requireFloatSlot = [&](std::size_t i, const std::string& what) {
+        if (i >= args.size()) return;
+        if (args[i].kind != TypeInfo::Kind::Tensor) return;
+        if (args[i].name.empty()) return;
+        if (!isFloatOrQuantDtype(args[i].name)) {
+            fail(diag::shapeMismatch(),
+                 "argument '" + what + "' of op '" + name +
+                     "' must have a float or quantized dtype, found " +
+                     args[i].name,
+                 spanAt(i));
+        }
+    };
+    auto requireFloatOnly = [&](std::size_t i, const std::string& what) {
+        if (i >= args.size()) return;
+        if (args[i].kind != TypeInfo::Kind::Tensor) return;
+        if (args[i].name.empty()) return;
+        if (!isFloatDtype(args[i].name)) {
+            fail(diag::shapeMismatch(),
+                 "argument '" + what + "' of op '" + name +
+                     "' must have a float dtype, found " + args[i].name,
+                 spanAt(i));
+        }
+    };
+    auto requireIntOnly = [&](std::size_t i, const std::string& what) {
+        if (i >= args.size()) return;
+        if (args[i].kind != TypeInfo::Kind::Tensor) return;
+        if (args[i].name.empty()) return;
+        if (args[i].name != "i32" && args[i].name != "i8" &&
+            args[i].name != "i4") {
+            fail(diag::shapeMismatch(),
+                 "argument '" + what + "' of op '" + name +
+                     "' must have an integer dtype, found " + args[i].name,
+                 spanAt(i));
         }
     };
 
-    auto getString = [&]() -> std::string {
-        if (ev.kind == Expr::Kind::StringLit) return ev.stringValue;
-        if (ev.kind == Expr::Kind::Ident) return ev.name;
-        error("SEMA018",
-              "train attribute '" + key + "' must be a string", attr.span);
-        return std::string();
+    auto makeOutput = [&](const ShapeInfo& shape, const std::string& dtype)
+        -> TypeInfo {
+        return TypeInfo::tensor(shape, dtype.empty() ? args.empty()
+                                                           ? std::string()
+                                                           : argDtype(0)
+                                                     : dtype);
     };
 
-    auto getInt = [&](std::int64_t& out) -> bool {
-        bool ok = false;
-        Value v = tryEvalConst(ev, ok, true);
-        if (!ok) return false;
-        if (v.kind != Value::Kind::Int) {
-            error("SEMA018",
-                  "train attribute '" + key + "' must be an integer",
-                  attr.span);
-            return false;
-        }
-        out = v.intValue;
-        return true;
-    };
-
-    auto getFloat = [&](double& out) -> bool {
-        bool ok = false;
-        Value v = tryEvalConst(ev, ok, true);
-        if (!ok) return false;
-        if (v.kind == Value::Kind::Int) {
-            out = static_cast<double>(v.intValue);
+    // Helper for binary broadcast.
+    auto broadcast = [&](const ShapeInfo& a, const ShapeInfo& b,
+                         ShapeInfo& out) -> bool {
+        if (!a.known || !b.known) {
+            out = ShapeInfo::unknown();
             return true;
         }
-        if (v.kind != Value::Kind::Float) {
-            error("SEMA018",
-                  "train attribute '" + key + "' must be numeric", attr.span);
-            return false;
+        if (a.isScalar) {
+            out = b;
+            return true;
         }
-        out = v.floatValue;
-        return true;
-    };
-
-    auto getBool = [&](bool& out) -> bool {
-        bool ok = false;
-        Value v = tryEvalConst(ev, ok, true);
-        if (!ok) return false;
-        if (v.kind != Value::Kind::Bool) {
-            error("SEMA018",
-                  "train attribute '" + key + "' must be bool", attr.span);
-            return false;
+        if (b.isScalar) {
+            out = a;
+            return true;
         }
-        out = v.boolValue;
-        result_.trainConfig[key] = v;
-        return true;
-    };
-
-    if (key == "dataset" || key == "val_dataset" || key == "checkpoint" ||
-        key == "output" || key == "save_path" || key == "device" ||
-        key == "log_dir") {
-        std::string s = getString();
-        if (key == "dataset") {
-            if (s.empty()) {
-                error("SEMA018",
-                      "train attribute 'dataset' must not be empty", attr.span);
-            } else {
-                sawDataset = true;
-            }
-        }
-        result_.trainConfig[key] = Value::makeString(s);
-        return;
-    }
-    if (key == "epochs" || key == "batch_size" || key == "warmup" ||
-        key == "seed" || key == "gradient_accumulation" ||
-        key == "max_steps" || key == "log_every" || key == "eval_every" ||
-        key == "save_every" || key == "num_workers" || key == "threads") {
-        std::int64_t v = 0;
-        if (!getInt(v)) return;
-        if (key == "epochs") {
-            if (v <= 0) {
-                error("SEMA018",
-                      "train attribute 'epochs' must be positive, found " +
-                          std::to_string(v),
-                      attr.span);
-            } else {
-                sawEpochs = true;
-            }
-        } else if (key == "batch_size") {
-            if (v <= 0) {
-                error("SEMA018",
-                      "train attribute 'batch_size' must be positive, found " +
-                          std::to_string(v),
-                      attr.span);
-            } else {
-                sawBatchSize = true;
-            }
-        } else if (key == "seed") {
-            if (v < 0) {
-                error("SEMA018",
-                      "train attribute 'seed' must be >= 0", attr.span);
-            }
-        } else if (key == "gradient_accumulation") {
-            if (v < 1) {
-                error("SEMA018",
-                      "train attribute 'gradient_accumulation' must be >= 1",
-                      attr.span);
-            }
-        } else if (key == "warmup" || key == "max_steps" ||
-                   key == "save_every") {
-            if (v < 0) {
-                error("SEMA018",
-                      "train attribute '" + key + "' must be >= 0", attr.span);
-            }
-        } else if (key == "log_every" || key == "eval_every") {
-            if (v < 1) {
-                error("SEMA018",
-                      "train attribute '" + key + "' must be >= 1", attr.span);
-            }
-        } else if (key == "num_workers") {
-            if (v < 0) {
-                error("SEMA018",
-                      "train attribute 'num_workers' must be >= 0", attr.span);
-            }
-        } else if (key == "threads") {
-            if (v < 1) {
-                error("SEMA018",
-                      "train attribute 'threads' must be >= 1", attr.span);
-            }
-        }
-        result_.trainConfig[key] = Value::makeInt(v);
-        return;
-    }
-    if (key == "lr" || key == "learning_rate" || key == "weight_decay" ||
-        key == "grad_clip" || key == "momentum" || key == "eval_split" ||
-        key == "beta1" || key == "beta2" || key == "epsilon" ||
-        key == "label_smoothing") {
-        double v = 0.0;
-        if (!getFloat(v)) return;
-        if (key == "lr" || key == "learning_rate") {
-            if (!(v > 0.0 && v < 1.0)) {
-                error("SEMA018",
-                      "train attribute '" + key +
-                          "' must be in (0, 1), found " + Value::makeFloat(v).toString(),
-                      attr.span);
-            } else if (key == "lr") {
-                sawLr = true;
-            } else {
-                sawLr = true;
-            }
-        } else if (key == "weight_decay" || key == "grad_clip") {
-            if (v < 0.0) {
-                error("SEMA018",
-                      "train attribute '" + key + "' must be >= 0", attr.span);
-            }
-        } else if (key == "momentum" || key == "beta1" || key == "beta2") {
-            if (v < 0.0 || v >= 1.0) {
-                error("SEMA018",
-                      "train attribute '" + key + "' must be in [0, 1)",
-                      attr.span);
-            }
-        } else if (key == "eval_split" || key == "label_smoothing") {
-            if (v < 0.0 || v > 1.0) {
-                error("SEMA018",
-                      "train attribute '" + key + "' must be in [0, 1]",
-                      attr.span);
-            }
-        } else if (key == "epsilon") {
-            if (v <= 0.0) {
-                error("SEMA018",
-                      "train attribute 'epsilon' must be positive", attr.span);
-            }
-        }
-        result_.trainConfig[key] = Value::makeFloat(v);
-        return;
-    }
-    if (key == "optimizer") {
-        getEnum({"sgd", "adam", "adamw", "rmsprop", "adagrad", "lamb"});
-        return;
-    }
-    if (key == "schedule" || key == "lr_schedule") {
-        getEnum({"constant", "linear", "cosine", "exponential", "step",
-                 "cosine_warmup"});
-        return;
-    }
-    if (key == "loss") {
-        getEnum({"cross_entropy", "mse", "nll", "mse_loss", "nll_loss"});
-        return;
-    }
-    if (key == "precision") {
-        getEnum({"f32", "f16", "bf16", "i8", "ternary"});
-        return;
-    }
-    if (key == "shuffle" || key == "amp" || key == "gradient_checkpointing" ||
-        key == "deterministic") {
-        bool v = false;
-        getBool(v);
-        return;
-    }
-    if (key == "freeze" || key == "frozen_tensors" || key == "trainable") {
-        if (ev.kind != Expr::Kind::List && ev.kind != Expr::Kind::Tuple) {
-            error("SEMA018",
-                  "train attribute '" + key +
-                      "' must be a list of tensor names",
-                  attr.span);
-            return;
-        }
-        Value list;
-        list.kind = Value::Kind::List;
-        for (const ExprPtr& elem : ev.elements) {
-            if (!elem) continue;
-            std::string target;
-            if (elem->kind == Expr::Kind::Ident) {
-                target = elem->name;
-            } else if (elem->kind == Expr::Kind::StringLit) {
-                target = elem->stringValue;
-            } else {
-                error("SEMA018",
-                      "'" + key + "' entries must be tensor names", elem->span);
+        std::size_t rank = std::max(a.dims.size(), b.dims.size());
+        out.known = true;
+        out.isScalar = false;
+        out.dims.resize(rank);
+        for (std::size_t i = 0; i < rank; ++i) {
+            bool hasA = i < rank - a.dims.size() ||
+                        i >= rank - b.dims.size() ? true : true;
+            (void)hasA;
+            std::size_t ia = i - (rank - a.dims.size());
+            std::size_t ib = i - (rank - b.dims.size());
+            bool inA = i >= rank - a.dims.size();
+            bool inB = i >= rank - b.dims.size();
+            if (!inA) {
+                out.dims[i] = b.dims[ib];
                 continue;
             }
-            const Symbol* sym = result_.symbols.lookup(target);
-            if (!sym || sym->kind != SymbolKind::Tensor) {
-                error("SEMA003",
-                      "train attribute '" + key +
-                          "' references unknown tensor '" + target + "'",
-                      elem->span);
+            if (!inB) {
+                out.dims[i] = a.dims[ia];
+                continue;
+            }
+            const Dim& da = a.dims[ia];
+            const Dim& db = b.dims[ib];
+            if (da.kind == Dim::Kind::Unknown || da.kind == Dim::Kind::Literal) {
+                if (da.kind == Dim::Kind::Literal &&
+                    (da.value == 1 || da.value == 0)) {
+                    out.dims[i] = db;
+                    continue;
+                }
+            }
+            if (db.kind == Dim::Kind::Literal &&
+                (db.value == 1 || db.value == 0)) {
+                out.dims[i] = da;
+                continue;
+            }
+            if (da.kind == Dim::Kind::Literal && db.kind == Dim::Kind::Literal) {
+                if (da.value != db.value) return false;
+                out.dims[i] = da;
+            } else if (da.kind == Dim::Kind::Symbol &&
+                       db.kind == Dim::Kind::Symbol) {
+                if (da.symbol != db.symbol) {
+                    // Keep the first symbolic dimension; runtime unifies.
+                    out.dims[i] = da;
+                } else {
+                    out.dims[i] = da;
+                }
+            } else if (da.kind == Dim::Kind::Unknown) {
+                out.dims[i] = db;
+            } else if (db.kind == Dim::Kind::Unknown) {
+                out.dims[i] = da;
             } else {
-                auto it = result_.tensors.find(target);
-                if (it != result_.tensors.end()) it->second.used = true;
-                list.list.push_back(Value::makeString(target));
+                out.dims[i] = da;
             }
         }
-        result_.trainConfig[key] = std::move(list);
-        return;
+        return true;
+    };
+
+    auto scalarOutput = [&](const std::string& dtype) -> TypeInfo {
+        return TypeInfo::tensor(ShapeInfo::scalar(), dtype);
+    };
+
+    auto opCode = sig.opCode;
+    switch (opCode) {
+        case 4: { // matmul
+            bool ta = false, tb = false;
+            valueAsBoolAttr(attrs, "transpose_a", ta);
+            valueAsBoolAttr(attrs, "transpose_b", tb);
+            requireFloatSlot(0, "a");
+            requireFloatSlot(1, "b");
+            ShapeInfo a = argShape(0), b = argShape(1);
+            if (ta && a.known && a.rank() >= 2) {
+                std::swap(a.dims[a.dims.size() - 2], a.dims.back());
+            }
+            if (tb && b.known && b.rank() >= 2) {
+                std::swap(b.dims[b.dims.size() - 2], b.dims.back());
+            }
+            if (a.known && (a.isScalar || a.rank() < 2)) {
+                fail(diag::invalidShape(),
+                     "matmul input 'a' must have rank >= 2", spanAt(0));
+            }
+            if (b.known && (b.isScalar || b.rank() < 2)) {
+                fail(diag::invalidShape(),
+                     "matmul input 'b' must have rank >= 2", spanAt(1));
+            }
+            if (a.known && b.known && !a.isScalar && !b.isScalar &&
+                a.rank() >= 2 && b.rank() >= 2) {
+                if (a.rank() != b.rank()) {
+                    fail(diag::shapeMismatch(),
+                         "matmul operands must have the same rank", callExpr.span);
+                } else {
+                    Dim innerA = a.dims[a.dims.size() - 1];
+                    Dim innerB = b.dims[b.dims.size() - 2];
+                    if (innerA.kind == Dim::Kind::Literal &&
+                        innerB.kind == Dim::Kind::Literal &&
+                        innerA.value != 0 && innerB.value != 0 &&
+                        innerA.value != innerB.value) {
+                        fail(diag::shapeMismatch(),
+                             "matmul inner dimensions do not match: " +
+                                 innerA.toString() + " vs " +
+                                 innerB.toString(),
+                             callExpr.span);
+                    }
+                }
+            }
+            ShapeInfo out;
+            if (a.known && b.known && !a.isScalar && !b.isScalar &&
+                a.rank() >= 2 && b.rank() == a.rank()) {
+                out.known = true;
+                out.isScalar = false;
+                out.dims.assign(a.dims.begin(), a.dims.end() - 1);
+                out.dims.push_back(b.dims.back());
+            }
+            outputs.push_back(makeOutput(out, ""));
+            break;
+        }
+        case 5: { // linear
+            requireFloatSlot(0, "x");
+            requireFloatSlot(1, "weight");
+            if (args.size() > 2) requireFloatSlot(2, "bias");
+            ShapeInfo x = argShape(0), w = argShape(1);
+            if (w.known && (w.isScalar || w.rank() != 2)) {
+                fail(diag::invalidShape(),
+                     "linear weight must have rank 2 [out, in]", spanAt(1));
+            }
+            if (x.known && (x.isScalar || x.rank() < 1)) {
+                fail(diag::invalidShape(),
+                     "linear input x must have rank >= 1", spanAt(0));
+            }
+            if (x.known && w.known && !x.isScalar && !w.isScalar &&
+                x.rank() >= 1 && w.rank() == 2) {
+                Dim xin = x.dims.back();
+                Dim win = w.dims[1];
+                if (xin.kind == Dim::Kind::Literal &&
+                    win.kind == Dim::Kind::Literal && xin.value != 0 &&
+                    win.value != 0 && xin.value != win.value) {
+                    fail(diag::shapeMismatch(),
+                         "linear input last dimension " + xin.toString() +
+                             " does not match weight in-dimension " +
+                             win.toString(),
+                         callExpr.span);
+                }
+            }
+            if (args.size() > 2) {
+                ShapeInfo bs = argShape(2);
+                if (bs.known && (bs.isScalar || bs.rank() != 1)) {
+                    fail(diag::invalidShape(),
+                         "linear bias must have rank 1 [out]", spanAt(2));
+                } else if (bs.known && w.known && !w.isScalar &&
+                           w.rank() == 2) {
+                    Dim bd = bs.dims[0];
+                    Dim od = w.dims[0];
+                    if (bd.kind == Dim::Kind::Literal &&
+                        od.kind == Dim::Kind::Literal && bd.value != 0 &&
+                        od.value != 0 && bd.value != od.value) {
+                        fail(diag::shapeMismatch(),
+                             "linear bias length does not match output features",
+                             spanAt(2));
+                    }
+                }
+            }
+            ShapeInfo out;
+            if (x.known && !x.isScalar && x.rank() >= 1 && w.known &&
+                !w.isScalar && w.rank() == 2) {
+                out = x;
+                out.dims.back() = w.dims[0];
+            } else if (x.known) {
+                out = x;
+                if (out.known && !out.isScalar && out.rank() >= 1) {
+                    out.dims.back() = Dim::unknown();
+                }
+            }
+            outputs.push_back(makeOutput(out, argDtype(0)));
+            break;
+        }
+        case 6: { // embedding
+            std::int64_t vocab = 0, dim = 0, padding = -1;
+            bool hasVocab = valueAsIntAttr(attrs, "vocab_size", vocab);
+            bool hasDim = valueAsIntAttr(attrs, "dim", dim);
+            valueAsIntAttr(attrs, "padding_idx", padding);
+            if (!hasVocab || vocab <= 0) {
+                if (hasVocab) {
+                    fail(diag::invalidValue(),
+                         "embedding vocab_size must be > 0", callExpr.span);
+                }
+            }
+            if (!hasDim || dim <= 0) {
+                if (hasDim) {
+                    fail(diag::invalidValue(),
+                         "embedding dim must be > 0", callExpr.span);
+                }
+            }
+            if (padding < -1 || (hasVocab && padding >= vocab)) {
+                fail(diag::invalidValue(),
+                     "embedding padding_idx must be -1 or in [0, vocab_size)",
+                     callExpr.span);
+            }
+            requireIntOnly(0, "indices");
+            requireFloatSlot(1, "table");
+            ShapeInfo table = argShape(1);
+            if (table.known && (table.isScalar || table.rank() != 2)) {
+                fail(diag::invalidShape(),
+                     "embedding table must have rank 2 [vocab_size, dim]",
+                     spanAt(1));
+            } else if (table.known && hasVocab && hasDim) {
+                Dim tv = table.dims[0], td = table.dims[1];
+                if (tv.kind == Dim::Kind::Literal && tv.value != 0 &&
+                    tv.value != vocab) {
+                    fail(diag::shapeMismatch(),
+                         "embedding table vocab dimension does not match attribute vocab_size",
+                         spanAt(1));
+                }
+                if (td.kind == Dim::Kind::Literal && td.value != 0 &&
+                    td.value != dim) {
+                    fail(diag::shapeMismatch(),
+                         "embedding table embedding dimension does not match attribute dim",
+                         spanAt(1));
+                }
+            }
+            ShapeInfo a = argShape(0), out;
+            if (a.known) {
+                out = a;
+                if (!out.isScalar) {
+                    out.dims.push_back(Dim::literal(dim > 0 ? dim : 0));
+                }
+            }
+            outputs.push_back(makeOutput(out, argDtype(1)));
+            break;
+        }
+        case 7:
+        case 8: { // layernorm / rmsnorm
+            bool isLayer = opCode == 7;
+            requireFloatSlot(0, "x");
+            if (isLayer) {
+                requireFloatSlot(1, "gamma");
+                requireFloatSlot(2, "beta");
+            } else {
+                requireFloatSlot(1, "weight");
+            }
+            ShapeInfo x = argShape(0);
+            if (x.known && (x.isScalar || x.rank() < 1)) {
+                fail(diag::invalidShape(),
+                     name + " input x must have rank >= 1", spanAt(0));
+            }
+            std::int64_t axis = -1;
+            valueAsIntAttr(attrs, "axis", axis);
+            double eps = 1e-5;
+            valueAsFloatAttr(attrs, "eps", eps);
+            if (!(eps > 0.0) || !std::isfinite(eps)) {
+                fail(diag::invalidValue(),
+                     name + " eps must be finite and > 0", callExpr.span);
+            }
+            if (x.known && !x.isScalar && x.rank() >= 1) {
+                int normAxis = 0;
+                normalizeAxis(axis, x.rank(), normAxis, name, callExpr.span,
+                              report);
+            }
+            auto checkNormParam = [&](std::size_t idx,
+                                      const std::string& what) {
+                ShapeInfo p = argShape(idx);
+                if (!p.known) return;
+                if (p.isScalar || p.rank() != 1) {
+                    fail(diag::invalidShape(),
+                         name + " " + what + " must have rank 1", spanAt(idx));
+                    return;
+                }
+                if (x.known && !x.isScalar && x.rank() >= 1) {
+                    int normAxis = 0;
+                    if (axis >= -x.rank() && axis < x.rank()) {
+                        std::int64_t a = axis < 0 ? axis + x.rank() : axis;
+                        normalizeAxis(axis, x.rank(), normAxis, name,
+                                      callExpr.span, false);
+                        Dim xd = x.dims[static_cast<std::size_t>(normAxis)];
+                        Dim pd = p.dims[0];
+                        if (xd.kind == Dim::Kind::Literal &&
+                            pd.kind == Dim::Kind::Literal && xd.value != 0 &&
+                            pd.value != 0 && xd.value != pd.value) {
+                            fail(diag::shapeMismatch(),
+                                 name + " " + what +
+                                     " length does not match normalized dimension",
+                                 spanAt(idx));
+                        }
+                        (void)a;
+                    }
+                }
+            };
+            if (isLayer) {
+                checkNormParam(1, "gamma");
+                checkNormParam(2, "beta");
+            } else {
+                checkNormParam(1, "weight");
+            }
+            outputs.push_back(makeOutput(argShape(0), argDtype(0)));
+            break;
+        }
+        case 9:
+        case 10:
+        case 11: { // relu / gelu / silu
+            requireFloatSlot(0, "x");
+            outputs.push_back(makeOutput(argShape(0), argDtype(0)));
+            break;
+        }
+        case 12: { // softmax
+            requireFloatSlot(0, "x");
+            ShapeInfo x = argShape(0);
+            std::int64_t axis = -1;
+            valueAsIntAttr(attrs, "axis", axis);
+            if (x.known && !x.isScalar && x.rank() >= 1) {
+                int normAxis = 0;
+                normalizeAxis(axis, x.rank(), normAxis, name, callExpr.span,
+                              report);
+            }
+            outputs.push_back(makeOutput(x, argDtype(0)));
+            break;
+        }
+        case 13: { // attention
+            std::int64_t numHeads = 0, numKvHeads = 0, headDim = 0;
+            bool hasHeads = valueAsIntAttr(attrs, "num_heads", numHeads);
+            bool hasHeadDim = valueAsIntAttr(attrs, "head_dim", headDim);
+            valueAsIntAttr(attrs, "num_kv_heads", numKvHeads);
+            double scale = 0.0;
+            valueAsFloatAttr(attrs, "scale", scale);
+            if (!hasHeads || numHeads <= 0) {
+                if (hasHeads) {
+                    fail(diag::invalidValue(),
+                         "attention num_heads must be > 0", callExpr.span);
+                }
+            }
+            if (!hasHeadDim || headDim <= 0) {
+                if (hasHeadDim) {
+                    fail(diag::invalidValue(),
+                         "attention head_dim must be > 0", callExpr.span);
+                }
+            }
+            if (numKvHeads != 0) {
+                if (numKvHeads < 0 || numKvHeads > numHeads ||
+                    (hasHeads && numHeads > 0 &&
+                     numHeads % numKvHeads != 0)) {
+                    fail(diag::invalidValue(),
+                         "attention num_kv_heads must be 0 or a positive divisor of num_heads",
+                         callExpr.span);
+                }
+            }
+            if (!(scale >= 0.0) || !std::isfinite(scale)) {
+                fail(diag::invalidValue(),
+                     "attention scale must be finite and >= 0",
+                     callExpr.span);
+            }
+            requireFloatSlot(0, "q");
+            requireFloatSlot(1, "k");
+            requireFloatSlot(2, "v");
+            if (args.size() > 3) requireFloatSlot(3, "mask");
+            for (std::size_t i = 0; i < 3 && i < args.size(); ++i) {
+                ShapeInfo s = argShape(i);
+                if (s.known && (s.isScalar || s.rank() < 2)) {
+                    fail(diag::invalidShape(),
+                         "attention tensor argument must have rank >= 2",
+                         spanAt(i));
+                }
+            }
+            if (hasHeadDim && headDim > 0) {
+                ShapeInfo q = argShape(0);
+                if (q.known && !q.isScalar && q.rank() >= 1) {
+                    Dim last = q.dims.back();
+                    if (last.kind == Dim::Kind::Literal && last.value != 0 &&
+                        last.value != headDim) {
+                        fail(diag::shapeMismatch(),
+                             "attention q last dimension does not match head_dim",
+                             spanAt(0));
+                    }
+                }
+            }
+            outputs.push_back(makeOutput(argShape(0), argDtype(0)));
+            break;
+        }
+        case 14: { // cross_entropy
+            requireFloatSlot(0, "logits");
+            requireIntOnly(1, "targets");
+            std::string reduction = "mean";
+            valueAsStringAttr(attrs, "reduction", reduction);
+            ShapeInfo logits = argShape(0), targets = argShape(1);
+            if (logits.known && targets.known && !logits.isScalar &&
+                !targets.isScalar) {
+                if (logits.rank() < targets.rank()) {
+                    fail(diag::shapeMismatch(),
+                         "cross_entropy logits rank must be >= targets rank",
+                         callExpr.span);
+                } else if (logits.rank() > targets.rank() &&
+                           logits.rank() != targets.rank() + 1) {
+                    fail(diag::shapeMismatch(),
+                         "cross_entropy logits and targets ranks are incompatible",
+                         callExpr.span);
+                }
+            }
+            TypeInfo out = reduction == "none"
+                               ? TypeInfo::tensor(targets,
+                                                  argDtype(0).empty()
+                                                      ? std::string("f32")
+                                                      : argDtype(0))
+                               : scalarOutput(argDtype(0).empty()
+                                                  ? std::string("f32")
+                                                  : argDtype(0));
+            outputs.push_back(out);
+            break;
+        }
+        case 15: { // mse
+            requireFloatSlot(0, "pred");
+            requireFloatSlot(1, "target");
+            std::string reduction = "mean";
+            valueAsStringAttr(attrs, "reduction", reduction);
+            ShapeInfo a = argShape(0), b = argShape(1), outShape;
+            if (a.known && b.known && !broadcast(a, b, outShape)) {
+                fail(diag::shapeMismatch(),
+                     "mse inputs are not broadcast-compatible",
+                     callExpr.span);
+            }
+            TypeInfo out = reduction == "none"
+                               ? makeOutput(outShape, argDtype(0))
+                               : scalarOutput(argDtype(0).empty()
+                                                  ? std::string("f32")
+                                                  : argDtype(0));
+            outputs.push_back(out);
+            break;
+        }
+        case 16:
+        case 17: { // add / mul
+            requireFloatSlot(0, "a");
+            requireFloatSlot(1, "b");
+            ShapeInfo outShape;
+            if (!broadcast(argShape(0), argShape(1), outShape)) {
+                fail(diag::shapeMismatch(),
+                     name + " inputs are not broadcast-compatible",
+                     callExpr.span);
+            }
+            outputs.push_back(makeOutput(outShape, argDtype(0)));
+            break;
+        }
+        case 18: { // reshape
+            requireFloatSlot(0, "x");
+            std::vector<std::int64_t> dims;
+            if (!valueAsIntListAttr(attrs, "shape", dims)) {
+                fail(diag::invalidValue(),
+                     "reshape requires an integer array attribute 'shape'",
+                     callExpr.span);
+                outputs.push_back(TypeInfo::error());
+                break;
+            }
+            if (dims.empty() || dims.size() > 8) {
+                fail(diag::invalidShape(),
+                     "reshape shape must contain 1..8 dimensions",
+                     callExpr.span);
+            }
+            int minusPos = -1;
+            for (std::size_t i = 0; i < dims.size(); ++i) {
+                if (dims[i] == -1) {
+                    if (minusPos >= 0) {
+                        fail(diag::invalidShape(),
+                             "reshape shape may contain at most one -1",
+                             callExpr.span);
+                    }
+                    minusPos = static_cast<int>(i);
+                } else if (dims[i] <= 0) {
+                    fail(diag::invalidShape(),
+                         "reshape dimensions must be positive or -1",
+                         callExpr.span);
+                }
+            }
+            ShapeInfo in = argShape(0), out;
+            out.known = true;
+            out.isScalar = false;
+            bool inputElemsKnown = in.known && !in.isScalar;
+            std::uint64_t inElems = 1;
+            if (inputElemsKnown) {
+                for (const Dim& d : in.dims) {
+                    if (d.kind != Dim::Kind::Literal || d.value <= 0) {
+                        inputElemsKnown = false;
+                        break;
+                    }
+                    if (inElems > (1ULL << 48) /
+                                      static_cast<std::uint64_t>(d.value)) {
+                        inputElemsKnown = false;
+                        break;
+                    }
+                    inElems *= static_cast<std::uint64_t>(d.value);
+                }
+            }
+            std::uint64_t specified = 1;
+            bool specifiedKnown = true;
+            for (std::size_t i = 0; i < dims.size(); ++i) {
+                if (static_cast<int>(i) == minusPos) continue;
+                if (dims[i] > 0) {
+                    if (specifiedKnown &&
+                        specified > (1ULL << 48) /
+                                        static_cast<std::uint64_t>(dims[i])) {
+                        specifiedKnown = false;
+                    } else if (specifiedKnown) {
+                        specified *= static_cast<std::uint64_t>(dims[i]);
+                    }
+                    out.dims.push_back(Dim::literal(dims[i]));
+                } else {
+                    out.dims.push_back(Dim::literal(0));
+                }
+            }
+            if (minusPos >= 0) {
+                if (inputElemsKnown && specifiedKnown && specified != 0 &&
+                    inElems % specified == 0) {
+                    out.dims[static_cast<std::size_t>(minusPos)] =
+                        Dim::literal(static_cast<std::int64_t>(inElems /
+                                                               specified));
+                } else {
+                    out.dims[static_cast<std::size_t>(minusPos)] =
+                        Dim::unknown();
+                }
+            } else if (inputElemsKnown && specifiedKnown &&
+                       inElems != specified) {
+                fail(diag::shapeMismatch(),
+                     "reshape element count does not match input tensor",
+                     callExpr.span);
+            }
+            outputs.push_back(makeOutput(out, argDtype(0)));
+            break;
+        }
+        case 19: { // transpose
+            requireFloatSlot(0, "x");
+            ShapeInfo in = argShape(0);
+            std::vector<std::int64_t> perm;
+            bool hasPerm = valueAsIntListAttr(attrs, "perm", perm);
+            int rank = in.known && !in.isScalar ? in.rank() : -1;
+            if (!hasPerm) {
+                if (rank >= 0) {
+                    perm.clear();
+                    for (int i = rank - 1; i >= 0; --i) perm.push_back(i);
+                    std::vector<Value> vals;
+                    for (std::int64_t v : perm) {
+                        vals.push_back(Value::makeInt(v));
+                    }
+                    attrs["perm"] = Value::makeList(std::move(vals));
+                }
+            }
+            if (hasPerm) {
+                if (rank >= 0 && static_cast<int>(perm.size()) != rank) {
+                    fail(diag::invalidValue(),
+                         "transpose perm length must equal input rank",
+                         callExpr.span);
+                }
+                if (perm.size() > 8) {
+                    fail(diag::invalidValue(),
+                         "transpose perm may contain at most 8 axes",
+                         callExpr.span);
+                }
+                std::set<std::int64_t> seen;
+                for (std::int64_t v : perm) {
+                    if (v < 0 || (rank >= 0 && v >= rank)) {
+                        fail(diag::invalidValue(),
+                             "transpose perm values must be in [0, rank-1]",
+                             callExpr.span);
+                        break;
+                    }
+                    if (!seen.insert(v).second) {
+                        fail(diag::invalidValue(),
+                             "transpose perm must be a permutation",
+                             callExpr.span);
+                        break;
+                    }
+                }
+            }
+            ShapeInfo out;
+            if (in.known && !in.isScalar && hasPerm &&
+                static_cast<int>(perm.size()) == in.rank()) {
+                out.known = true;
+                out.isScalar = false;
+                bool valid = true;
+                for (std::int64_t v : perm) {
+                    if (v < 0 || v >= in.rank()) valid = false;
+                }
+                if (valid) {
+                    for (std::int64_t v : perm) {
+                        out.dims.push_back(in.dims[static_cast<std::size_t>(v)]);
+                    }
+                } else {
+                    out = ShapeInfo::unknown();
+                }
+            }
+            outputs.push_back(makeOutput(out, argDtype(0)));
+            break;
+        }
+        case 20: { // concat
+            std::string firstDtype = args.empty() ? std::string() : argDtype(0);
+            requireFloatSlot(0, "a");
+            for (std::size_t i = 0; i < args.size(); ++i) {
+                requireFloatSlot(i, paramNameAt(i));
+                if (i > 0 && !argDtype(i).empty() && !firstDtype.empty() &&
+                    argDtype(i) != firstDtype) {
+                    fail(diag::typeMismatch(),
+                         "concat inputs must all have the same dtype",
+                         spanAt(i));
+                }
+            }
+            std::int64_t axis = 0;
+            valueAsIntAttr(attrs, "axis", axis);
+            int normAxis = 0;
+            int rank = -1;
+            ShapeInfo first = argShape(0);
+            if (first.known && !first.isScalar) rank = first.rank();
+            if (first.known && first.isScalar) {
+                fail(diag::invalidShape(), "concat inputs must have rank >= 1",
+                     spanAt(0));
+            }
+            if (rank >= 0) {
+                if (!normalizeAxis(axis, rank, normAxis, name, callExpr.span,
+                                   report)) {
+                    ok = false;
+                }
+            }
+            ShapeInfo out;
+            if (first.known && rank >= 0) {
+                out.known = true;
+                out.isScalar = false;
+                out.dims = first.dims;
+                for (std::size_t ai = 1; ai < args.size(); ++ai) {
+                    ShapeInfo s = argShape(ai);
+                    if (!s.known) continue;
+                    if (s.isScalar || s.rank() != rank) {
+                        fail(diag::shapeMismatch(),
+                             "concat inputs must all have the same rank",
+                             spanAt(ai));
+                        continue;
+                    }
+                    for (int d = 0; d < rank; ++d) {
+                        if (d == normAxis) continue;
+                        Dim x = out.dims[static_cast<std::size_t>(d)];
+                        Dim y = s.dims[static_cast<std::size_t>(d)];
+                        if (x.kind == Dim::Kind::Literal &&
+                            y.kind == Dim::Kind::Literal && x.value != 0 &&
+                            y.value != 0 && x.value != y.value) {
+                            fail(diag::shapeMismatch(),
+                                 "concat non-axis dimensions do not match",
+                                 spanAt(ai));
+                        }
+                    }
+                }
+                if (rank > 0) {
+                    bool allKnown = true;
+                    std::int64_t sum = 0;
+                    for (std::size_t ai = 0; ai < args.size(); ++ai) {
+                        ShapeInfo s = argShape(ai);
+                        if (!s.known || s.isScalar || s.rank() != rank) {
+                            allKnown = false;
+                            continue;
+                        }
+                        Dim d = s.dims[static_cast<std::size_t>(normAxis)];
+                        if (d.kind != Dim::Kind::Literal || d.value <= 0) {
+                            allKnown = false;
+                        } else {
+                            sum += d.value;
+                        }
+                    }
+                    out.dims[static_cast<std::size_t>(normAxis)] =
+                        allKnown ? Dim::literal(sum) : Dim::unknown();
+                }
+            }
+            outputs.push_back(makeOutput(out, firstDtype));
+            break;
+        }
+        case 21: { // cast
+            std::string dtype;
+            if (!valueAsStringAttr(attrs, "dtype", dtype) ||
+                (dtype != "f32" && dtype != "f16" && dtype != "i32" &&
+                 dtype != "u8")) {
+                fail(diag::invalidValue(),
+                     "cast dtype must be one of f32, f16, i32, u8",
+                     callExpr.span);
+            }
+            if (!args.empty() && args[0].kind == TypeInfo::Kind::Tensor &&
+                !args[0].name.empty() && args[0].name != "f32" &&
+                args[0].name != "f16" && args[0].name != "i8" &&
+                args[0].name != "i4" && args[0].name != "i32" &&
+                args[0].name != "u8") {
+                fail(diag::typeMismatch(),
+                     "cast does not support input dtype " + args[0].name,
+                     spanAt(0));
+            }
+            outputs.push_back(makeOutput(argShape(0), dtype));
+            break;
+        }
+        case 22: { // quantize
+            std::string dtype, scheme;
+            valueAsStringAttr(attrs, "dtype", dtype);
+            valueAsStringAttr(attrs, "scheme", scheme);
+            requireFloatOnly(0, "x");
+            std::int64_t axis = 0, groupSize = 0;
+            valueAsIntAttr(attrs, "axis", axis);
+            valueAsIntAttr(attrs, "group_size", groupSize);
+            if (dtype != "i8" && dtype != "i4") {
+                fail(diag::invalidValue(),
+                     "quantize dtype must be i8 or i4", callExpr.span);
+            }
+            ShapeInfo x = argShape(0);
+            int rank = x.known && !x.isScalar ? x.rank() : -1;
+            std::int64_t count = 1;
+            bool countKnown = true;
+            if (scheme == "per_tensor") {
+                count = 1;
+            } else if (scheme == "per_channel") {
+                if (!hasExplicitAttribute(callExpr.attributes, "axis")) {
+                    fail(diag::missingAttr(),
+                         "quantize per_channel scheme requires attribute 'axis'",
+                         callExpr.span);
+                }
+                int normAxis = 0;
+                if (rank >= 0) {
+                    if (!normalizeAxis(axis, rank, normAxis, "quantize",
+                                       callExpr.span, report)) {
+                        ok = false;
+                    } else {
+                        Dim d = x.dims[static_cast<std::size_t>(normAxis)];
+                        if (d.kind == Dim::Kind::Literal && d.value > 0) {
+                            count = d.value;
+                        } else {
+                            countKnown = false;
+                        }
+                    }
+                } else {
+                    countKnown = false;
+                }
+            } else if (scheme == "per_group") {
+                if (!hasExplicitAttribute(callExpr.attributes, "axis") ||
+                    !hasExplicitAttribute(callExpr.attributes, "group_size")) {
+                    fail(diag::missingAttr(),
+                         "quantize per_group scheme requires 'axis' and 'group_size'",
+                         callExpr.span);
+                }
+                int normAxis = 0;
+                if (rank >= 0) {
+                    normalizeAxis(axis, rank, normAxis, "quantize",
+                                  callExpr.span, report);
+                }
+                if (groupSize < 16 || groupSize > 1024 ||
+                    (groupSize & (groupSize - 1)) != 0) {
+                    fail(diag::invalidValue(),
+                         "quantize group_size must be a power of two in [16, 1024]",
+                         callExpr.span);
+                }
+                if (x.known && !x.isScalar && x.rank() >= 1) {
+                    Dim last = x.dims.back();
+                    if (last.kind == Dim::Kind::Literal && last.value > 0 &&
+                        groupSize > 0) {
+                        count = (last.value + groupSize - 1) / groupSize;
+                    } else {
+                        countKnown = false;
+                    }
+                } else {
+                    countKnown = false;
+                }
+            } else {
+                fail(diag::invalidValue(),
+                     "quantize scheme must be per_tensor, per_channel, or per_group",
+                     callExpr.span);
+            }
+            ShapeInfo qshape = x;
+            ShapeInfo stat;
+            stat.known = true;
+            stat.isScalar = false;
+            stat.dims.push_back(countKnown ? Dim::literal(count)
+                                           : Dim::unknown());
+            outputs.push_back(makeOutput(qshape, dtype));
+            outputs.push_back(TypeInfo::tensor(stat, "f32"));
+            outputs.push_back(TypeInfo::tensor(stat, "i32"));
+            break;
+        }
+        case 23: { // dequantize
+            std::string dtype, scheme;
+            valueAsStringAttr(attrs, "dtype", dtype);
+            valueAsStringAttr(attrs, "scheme", scheme);
+            std::int64_t axis = 0, groupSize = 0;
+            valueAsIntAttr(attrs, "axis", axis);
+            valueAsIntAttr(attrs, "group_size", groupSize);
+            if (dtype != "i8" && dtype != "i4") {
+                fail(diag::invalidValue(),
+                     "dequantize dtype must be i8 or i4", callExpr.span);
+            }
+            if (!args.empty() && args[0].kind == TypeInfo::Kind::Tensor &&
+                !args[0].name.empty() && args[0].name != dtype) {
+                fail(diag::typeMismatch(),
+                     "dequantize input dtype " + args[0].name +
+                         " does not match dtype attribute " + dtype,
+                     spanAt(0));
+            }
+            ShapeInfo q = argShape(0);
+            int rank = q.known && !q.isScalar ? q.rank() : -1;
+            if (scheme == "per_channel" || scheme == "per_group") {
+                int normAxis = 0;
+                if (!hasExplicitAttribute(callExpr.attributes, "axis")) {
+                    fail(diag::missingAttr(),
+                         "dequantize " + scheme +
+                             " scheme requires attribute 'axis'",
+                         callExpr.span);
+                } else if (rank >= 0) {
+                    if (!normalizeAxis(axis, rank, normAxis, "dequantize",
+                                       callExpr.span, report)) {
+                        ok = false;
+                    }
+                }
+            }
+            if (scheme == "per_group") {
+                if (!hasExplicitAttribute(callExpr.attributes, "group_size") ||
+                    groupSize < 16 || groupSize > 1024 ||
+                    (groupSize & (groupSize - 1)) != 0) {
+                    fail(diag::missingAttr(),
+                         "dequantize per_group requires group_size as a power of two in [16, 1024]",
+                         callExpr.span);
+                }
+            } else if (scheme != "per_tensor" && scheme != "per_channel") {
+                if (scheme != "per_group") {
+                    fail(diag::invalidValue(),
+                         "dequantize scheme must be per_tensor, per_channel, or per_group",
+                         callExpr.span);
+                }
+            }
+            outputs.push_back(makeOutput(q, "f32"));
+            break;
+        }
+        default:
+            fail(diag::unknownOp(), "unsupported built-in op '" + name + "'",
+                 callExpr.span);
+            break;
     }
-    if (key == "train_graph" || key == "graph") {
-        std::string g = getString();
-        if (!g.empty()) {
-            const Symbol* sym = result_.symbols.lookup(g);
-            if (!sym || sym->kind != SymbolKind::Graph) {
-                error("SEMA003",
-                      "train attribute '" + key +
-                          "' references unknown graph '" + g + "'",
-                      attr.span);
+    if (outputs.size() < static_cast<std::size_t>(sig.outputCount)) {
+        outputs.resize(static_cast<std::size_t>(sig.outputCount),
+                       TypeInfo::error());
+    } else if (outputs.size() > static_cast<std::size_t>(sig.outputCount)) {
+        outputs.resize(static_cast<std::size_t>(sig.outputCount));
+    }
+    if (!ok) {
+        // Keep inferred output arity, but mark individual types as errors.
+        // (Outputs are sized above so callers can still bind the LHS count.)
+    }
+    return ok;
+}
+
+
+
+// ---- graph validation -----------------------------------------------------
+
+void Analyzer::detectGraphCycles(const GraphDeps& deps, ModuleEnv* env) {
+    (void)env;
+    std::map<std::string, int> color;
+    std::set<std::string> reported;
+    std::function<void(const std::string&)> dfs = [&](const std::string& u) {
+        color[u] = 1;
+        auto it = deps.edges.find(u);
+        if (it != deps.edges.end()) {
+            for (const std::string& v : it->second) {
+                if (color[v] == 1) {
+                    if (reported.insert(u + "->" + v).second) {
+                        Span sp = Span{};
+                        auto sit = deps.spans.find(u);
+                        if (sit != deps.spans.end()) sp = sit->second;
+                        error(diag::cycle(),
+                              "cyclic dependency in graph: '" + u +
+                                  "' depends on '" + v + "'",
+                              sp);
+                    }
+                } else if (color[v] == 0) {
+                    dfs(v);
+                }
             }
         }
-        result_.trainConfig[key] = Value::makeString(g);
-        return;
+        color[u] = 2;
+    };
+    for (const auto& kv : deps.edges) {
+        if (color[kv.first] == 0) dfs(kv.first);
     }
-    warning("SEMA104", "unknown training attribute '" + key + "'", attr.span);
-    bool ok = false;
-    Value v = tryEvalConst(ev, ok, false);
-    if (ok) result_.trainConfig[key] = v;
 }
 
-void SemanticAnalyzer::checkTrain() {
-    if (!program_.hasTrain) return;
-    Symbol ts;
-    ts.name = program_.train.name.empty() ? std::string("train")
-                                          : program_.train.name;
-    ts.kind = SymbolKind::Train;
-    ts.type = TypeInfo::named(TypeInfo::Kind::Any, ts.name);
-    ts.span = program_.train.span;
-    if (!result_.symbols.define(ts)) {
-        error("SEMA002",
-              "train declaration '" + ts.name +
-                  "' conflicts with an existing declaration",
-              program_.train.span);
+bool Analyzer::checkGraphNodeCall(const Expr& expr, Scope& scope, bool record,
+                                  CallInfo& info,
+                                  std::vector<Span>& argSpans) {
+    (void)record;
+    argSpans.clear();
+    if (expr.kind != Expr::Kind::Call) return false;
+    for (const CallArg& arg : expr.args) {
+        argSpans.push_back(arg.value ? arg.value->span : arg.span);
     }
-    bool sawDataset = false;
-    bool sawEpochs = false;
-    bool sawBatchSize = false;
-    bool sawLr = false;
-    std::set<std::string> seen;
-    for (const Attribute& attr : program_.train.attributes) {
-        validateTrainAttribute(attr, sawDataset, sawEpochs, sawBatchSize,
-                               sawLr, seen);
-    }
-    if (!sawDataset) {
-        error("SEMA018",
-              "train section is missing required attribute 'dataset'",
-              program_.train.span);
-    }
-    if (!sawEpochs) {
-        error("SEMA018",
-              "train section is missing required attribute 'epochs'",
-              program_.train.span);
-    }
-    if (!sawBatchSize) {
-        error("SEMA018",
-              "train section is missing required attribute 'batch_size'",
-              program_.train.span);
-    }
-    if (!sawLr) {
-        error("SEMA018",
-              "train section is missing required attribute 'lr'",
-              program_.train.span);
-    }
-    result_.symbols.pushScope("train");
-    checkStmtList(program_.train.statements, false);
-    result_.symbols.popScope();
+    info = checkCallExpr(expr, scope, true);
+    return info.valid;
 }
 
-void SemanticAnalyzer::checkUnusedTensors() {
+void Analyzer::validateGraph(const GraphDecl& graph, const ModelDecl& model,
+                             ModuleEnv* env, bool record, Scope& modelScope) {
+    if (graph.name.empty()) {
+        error(diag::graphStructure(), "graph must have a name", graph.span);
+    }
+    Scope scope = modelScope;
+    scope.graphContext = true;
+    scope.opBody = false;
+    scope.model = &model;
+    scope.env = env;
+
+    std::map<std::string, std::string> producers;
+    std::set<std::string> allNodeLhs;
+    std::set<std::string> nodeCanonical;
+    for (std::size_t ni = 0; ni < graph.nodes.size(); ++ni) {
+        const GraphNode& node = graph.nodes[ni];
+        std::string canonical =
+            node.lhs.empty() ? ("__node_" + std::to_string(ni)) : node.lhs[0];
+        nodeCanonical.insert(canonical);
+        for (const std::string& lhs : node.lhs) {
+            if (lhs.empty()) continue;
+            allNodeLhs.insert(lhs);
+            if (producers.find(lhs) == producers.end()) {
+                producers[lhs] = canonical;
+            }
+        }
+    }
+    std::set<std::string> future = allNodeLhs;
+    std::map<std::string, std::set<std::string>> deps;
+    scope.futureNodes = &future;
+    scope.producers = &producers;
+    scope.deps = &deps;
+
+    GraphInfo ginfo;
+    ginfo.name = graph.name;
+    ginfo.span = graph.span;
+
+    // Local/imported tensor names are value-namespace entries for collision
+    // checks in the graph.
+    std::set<std::string> reservedNames;
+    for (const TensorDecl& t : model.tensors) {
+        if (!t.name.empty()) reservedNames.insert(t.name);
+    }
+    if (env) {
+        for (const auto& kv : env->importedTensors) reservedNames.insert(kv.first);
+    }
     std::set<std::string> declared;
-    for (const TensorDecl& d : program_.tensors) declared.insert(d.name);
-    for (const auto& kv : result_.tensors) {
-        if (!declared.count(kv.first)) continue;
-        if (!kv.second.used) {
-            warning("SEMA101",
-                    "tensor '" + kv.first +
-                        "' is declared but never used by any graph or training config",
-                    kv.second.span);
+    std::set<std::string> inputNames;
+    std::set<std::string> outputNames;
+
+    // Collect output names first for collision detection with inputs/nodes.
+    for (const GraphIO& io : graph.ios) {
+        if (io.direction == GraphIO::Direction::Output && !io.name.empty()) {
+            if (!outputNames.insert(io.name).second) {
+                error(diag::duplicate(),
+                      "duplicate graph output '" + io.name + "'", io.span);
+            }
+        }
+    }
+    std::size_t inputCount = 0;
+    for (const GraphIO& io : graph.ios) {
+        if (io.direction != GraphIO::Direction::Input) continue;
+        ++inputCount;
+        if (io.name.empty()) continue;
+        if (!inputNames.insert(io.name).second) {
+            error(diag::duplicate(),
+                  "duplicate graph input '" + io.name + "'", io.span);
+            continue;
+        }
+        if (reservedNames.count(io.name) || outputNames.count(io.name) ||
+            allNodeLhs.count(io.name)) {
+            error(diag::duplicate(),
+                  "graph input '" + io.name +
+                      "' collides with another tensor, node, or output identifier",
+                  io.span);
+        }
+        TypeInfo t;
+        evalTypeExpr(io.type, "graphInput", t, true);
+        if (!io.name.empty()) {
+            scope.values[io.name] = t;
+            declared.insert(io.name);
+        }
+        GraphValueInfo vi;
+        vi.name = io.name;
+        vi.type = t;
+        vi.span = io.span;
+        ginfo.inputs.push_back(vi);
+        if (record) {
+            Symbol sym;
+            sym.name = io.name;
+            sym.kind = SymbolKind::Input;
+            sym.type = t;
+            sym.span = io.span;
+            result_.symbols.define(sym);
+        }
+    }
+
+    for (std::size_t ni = 0; ni < graph.nodes.size(); ++ni) {
+        const GraphNode& node = graph.nodes[ni];
+        std::string canonical =
+            node.lhs.empty() ? ("__node_" + std::to_string(ni)) : node.lhs[0];
+        scope.nodeName = canonical;
+        if (node.lhs.empty()) {
+            error(diag::arity(),
+                  "graph node must bind at least one output identifier",
+                  node.span);
+        }
+        for (std::size_t li = 0; li < node.lhs.size(); ++li) {
+            const std::string& lhs = node.lhs[li];
+            if (lhs.empty()) continue;
+            Span lsp = li < node.lhsSpans.size() ? node.lhsSpans[li]
+                                                  : node.span;
+            if (declared.count(lhs) || reservedNames.count(lhs)) {
+                error(diag::duplicate(),
+                      "node output '" + lhs +
+                          "' collides with an existing input, tensor, or binding",
+                      lsp);
+            }
+            declared.insert(lhs);
+        }
+        if (!node.value || node.value->kind == Expr::Kind::Error) {
+            continue;
+        }
+        if (node.value->kind != Expr::Kind::Call) {
+            error(diag::unknownOp(),
+                  "node right-hand side must be a call to an op",
+                  node.value->span);
+            continue;
+        }
+        CallInfo info;
+        std::vector<Span> argSpans;
+        checkGraphNodeCall(*node.value, scope, record, info, argSpans);
+        std::vector<TypeInfo> outputs = info.outputs;
+        if (outputs.empty()) {
+            outputs.push_back(TypeInfo::error());
+        }
+        if (node.lhs.size() != outputs.size()) {
+            error(diag::arity(),
+                  "node binds " + std::to_string(node.lhs.size()) +
+                      " output(s), but op '" +
+                      (info.name.empty() ? std::string("<unknown>") : info.name) +
+                      "' produces " + std::to_string(outputs.size()),
+                  node.span);
+        }
+        for (std::size_t li = 0; li < node.lhs.size(); ++li) {
+            const std::string& lhs = node.lhs[li];
+            if (lhs.empty()) continue;
+            TypeInfo t = li < outputs.size() ? outputs[li]
+                                             : TypeInfo::error();
+            if (scope.values.find(lhs) == scope.values.end()) {
+                scope.values[lhs] = t;
+            }
+            GraphNodeInfo niInfo;
+            niInfo.name = lhs;
+            niInfo.type = t;
+            niInfo.opName = info.name;
+            niInfo.lhs = node.lhs;
+            niInfo.attributes = info.attrs;
+            niInfo.span = node.span;
+            ginfo.nodes.push_back(niInfo);
+            if (record) {
+                Symbol sym;
+                sym.name = lhs;
+                sym.kind = SymbolKind::Node;
+                sym.type = t;
+                sym.span = node.span;
+                sym.detail = info.name;
+                result_.symbols.define(sym);
+            }
+        }
+        // Remove now-bound LHS from the future set.
+        for (const std::string& lhs : node.lhs) future.erase(lhs);
+    }
+
+    std::map<std::string, TypeInfo> trainValues = scope.values;
+    std::vector<GraphValueInfo> outputInfos;
+    for (const GraphIO& io : graph.ios) {
+        if (io.direction != GraphIO::Direction::Output) continue;
+        if (io.name.empty()) continue;
+        if (reservedNames.count(io.name)) {
+            error(diag::duplicate(),
+                  "graph output '" + io.name +
+                      "' collides with a tensor name",
+                  io.span);
+        }
+        TypeInfo t = TypeInfo::error();
+        if (!io.source || io.source->kind != Expr::Kind::Ident) {
+            error(diag::unknownOp(),
+                  "graph output '" + io.name +
+                      "' must reference a value identifier",
+                  io.source ? io.source->span : io.span);
+        } else {
+            auto vit = scope.values.find(io.source->name);
+            if (vit == scope.values.end()) {
+                error(diag::unresolved(),
+                      "graph output '" + io.name +
+                          "' references undefined value '" + io.source->name +
+                          "'",
+                      io.source->span);
+            } else {
+                t = vit->second;
+            }
+        }
+        GraphValueInfo vi;
+        vi.name = io.name;
+        vi.type = t;
+        vi.span = io.span;
+        outputInfos.push_back(vi);
+        trainValues[io.name] = t;
+        if (record) {
+            Symbol sym;
+            sym.name = io.name;
+            sym.kind = SymbolKind::Output;
+            sym.type = t;
+            sym.span = io.span;
+            result_.symbols.define(sym);
+        }
+    }
+    ginfo.outputs = outputInfos;
+    trainValues_ = trainValues;
+
+    if (inputCount == 0) {
+        error(diag::graphStructure(),
+              "graph '" + graph.name + "' must declare at least one input",
+              graph.span);
+    }
+    if (outputInfos.empty()) {
+        error(diag::graphStructure(),
+              "graph '" + graph.name + "' must declare at least one output",
+              graph.span);
+    }
+
+    GraphDeps gdeps;
+    for (const auto& kv : deps) {
+        std::vector<std::string> targets(kv.second.begin(), kv.second.end());
+        gdeps.edges[kv.first] = std::move(targets);
+        gdeps.spans[kv.first] = graph.span;
+    }
+    if (!gdeps.edges.empty()) detectGraphCycles(gdeps, env);
+
+    if (record) {
+        result_.graphs[graph.name] = ginfo;
+        result_.graphName = graph.name;
+        Symbol gs;
+        gs.name = graph.name;
+        gs.kind = SymbolKind::Graph;
+        gs.span = graph.span;
+        result_.symbols.define(gs);
+        for (const TensorDecl& t : model.tensors) {
+            auto it = result_.tensors.find(t.name);
+            if (it == result_.tensors.end()) continue;
+            if (scope.tensorUses.count(t.name)) {
+                it->second.used = true;
+                if (model.hasTrain) {
+                    it->second.trainable =
+                        scope.trainableTensors.count(t.name) &&
+                        isFloatDtype(t.type.dtype) && !it->second.quantized &&
+                        !it->second.frozen;
+                }
+            } else if (model.hasTrain) {
+                it->second.trainable = false;
+            }
         }
     }
 }
 
-// ---- driver entry ---------------------------------------------------------
+// ---- training plan validation ---------------------------------------------
 
-CheckedModule SemanticAnalyzer::run() {
-    if (program_.hasVersion) {
-        if (!syntaxVersionSupported(program_.version)) {
-            error("SEMA001",
-                  "unsupported model spec version '" + program_.version +
-                      "' (expected 1.x)",
-                  program_.versionSpan);
+void Analyzer::validateTrain(const ModelDecl& model, const Scope& modelScope,
+                             bool record) {
+    if (!model.hasTrain) return;
+    if (record) result_.hasTrain = true;
+    std::map<std::string, Value> outConfig;
+    std::set<std::string> seen;
+    static const std::set<std::string> allowed = {
+        "dataset", "loss", "optimizer", "epochs", "batch_size", "seed",
+        "shuffle", "checkpoint", "grad_accum", "max_steps"};
+    bool haveDataset = false, haveLoss = false, haveOptimizer = false;
+
+    auto trainSpan = [&](const TrainEntry& e) {
+        return e.span.empty() ? model.train.span : e.span;
+    };
+
+    for (const TrainEntry& entry : model.train.entries) {
+        if (!seen.insert(entry.key).second) {
+            error(diag::duplicate(),
+                  "duplicate train key '" + entry.key + "'", trainSpan(entry));
+            continue;
         }
+        if (allowed.find(entry.key) == allowed.end()) {
+            error(diag::trainError(),
+                  "unknown train key '" + entry.key + "'", trainSpan(entry),
+                  "valid keys: dataset, loss, optimizer, epochs, batch_size, seed, shuffle, checkpoint, grad_accum, max_steps");
+            continue;
+        }
+        if (entry.key == "dataset") {
+            haveDataset = true;
+            EvalResult r = evalConstExpr(entry.value);
+            if (!r.ok || r.value.kind != Value::Kind::String) {
+                error(diag::trainError(),
+                      "train dataset must be a string path", trainSpan(entry));
+            } else if (r.value.stringValue.empty()) {
+                error(diag::trainError(),
+                      "train dataset path must not be empty", trainSpan(entry));
+            } else {
+                std::string resolved;
+                resolveDataPath(r.value.stringValue, trainSpan(entry), resolved,
+                                true);
+                outConfig["dataset"] = r.value;
+            }
+            continue;
+        }
+        if (entry.key == "checkpoint") {
+            EvalResult r = evalConstExpr(entry.value);
+            if (!r.ok || r.value.kind != Value::Kind::String) {
+                error(diag::trainError(),
+                      "train checkpoint must be a string path", trainSpan(entry));
+            } else if (r.value.stringValue.empty()) {
+                error(diag::trainError(),
+                      "train checkpoint path must not be empty",
+                      trainSpan(entry));
+            } else {
+                std::string resolved;
+                resolveDataPath(r.value.stringValue, trainSpan(entry), resolved,
+                                true);
+                outConfig["checkpoint"] = r.value;
+            }
+            continue;
+        }
+        if (entry.key == "loss") {
+            haveLoss = true;
+            if (!entry.value || entry.value->kind != Expr::Kind::Call ||
+                !entry.value->base) {
+                error(diag::trainError(),
+                      "train loss must be a cross_entropy or mse call",
+                      trainSpan(entry));
+                continue;
+            }
+            bool qualified = false;
+            std::string alias;
+            std::string callee =
+                calleeName(*entry.value->base, qualified, alias);
+            if (qualified || (callee != "cross_entropy" && callee != "mse")) {
+                error(diag::trainError(),
+                      "train loss must call built-in cross_entropy or mse, found '" +
+                          (callee.empty() ? std::string("<invalid>") : callee) +
+                          "'",
+                      trainSpan(entry));
+                continue;
+            }
+            outConfig["loss"] = Value::makeString(callee);
+            Scope trainScope;
+            trainScope.model = &model;
+            trainScope.env = modelScope.env;
+            trainScope.graphContext = false;
+            trainScope.opBody = false;
+            for (const auto& kv : trainValues_) {
+                trainScope.values[kv.first] = kv.second;
+            }
+            for (const CallArg& arg : entry.value->args) {
+                if (!arg.value) continue;
+                if (arg.value->kind == Expr::Kind::Ident) {
+                    const std::string& name = arg.value->name;
+                    if (trainValues_.find(name) != trainValues_.end()) {
+                        trainScope.values[name] = trainValues_[name];
+                    } else if (findTensorByIdent(name, modelScope)) {
+                        error(diag::typeMismatch(),
+                              "tensor '" + name +
+                                  "' cannot be used as a train loss argument",
+                              arg.value->span);
+                        trainScope.values[name] = TypeInfo::error();
+                    } else {
+                        error(diag::trainError(),
+                              "train loss argument '" + name +
+                                  "' is not a graph input or node output",
+                              arg.value->span);
+                        trainScope.values[name] = TypeInfo::error();
+                    }
+                } else if (arg.value->kind == Expr::Kind::Member) {
+                    if (findTensorByIdent(arg.value->name, modelScope) ||
+                        resolveTensorName(*arg.value, modelScope, false)) {
+                        error(diag::typeMismatch(),
+                              "tensor cannot be used as a train loss argument",
+                              arg.value->span);
+                    } else {
+                        error(diag::trainError(),
+                              "train loss argument is not a graph value",
+                              arg.value->span);
+                    }
+                } else {
+                    error(diag::trainError(),
+                          "train loss arguments must reference graph values",
+                          arg.value->span);
+                }
+            }
+            checkCallExpr(*entry.value, trainScope, true);
+            continue;
+        }
+        if (entry.key == "optimizer") {
+            haveOptimizer = true;
+            if (!entry.value || entry.value->kind != Expr::Kind::Call ||
+                !entry.value->base) {
+                error(diag::trainError(),
+                      "train optimizer must be 'sgd { ... }' or 'adamw { ... }'",
+                      trainSpan(entry));
+                continue;
+            }
+            bool qualified = false;
+            std::string alias;
+            std::string optName =
+                calleeName(*entry.value->base, qualified, alias);
+            if (qualified || (optName != "sgd" && optName != "adamw")) {
+                error(diag::trainError(),
+                      "unknown optimizer '" +
+                          (optName.empty() ? std::string("<invalid>") : optName) +
+                          "'; valid optimizers: sgd, adamw",
+                      trainSpan(entry));
+                continue;
+            }
+            OpSignature sig;
+            sig.name = optName;
+            if (optName == "sgd") {
+                auto lr = makeAttr("lr", tyFloat(), true);
+                lr.positive = true;
+                auto mom = makeAttr("momentum", tyFloat(), false, true,
+                                    Value::makeFloat(0.0));
+                mom.hasMin = true;
+                mom.minValue = 0.0;
+                auto wd = makeAttr("weight_decay", tyFloat(), false, true,
+                                   Value::makeFloat(0.0));
+                wd.nonNegative = true;
+                auto nest = makeAttr("nesterov", tyBool(), false, true,
+                                     Value::makeBool(false));
+                sig.attributes = {lr, mom, wd, nest};
+            } else {
+                auto lr = makeAttr("lr", tyFloat(), true);
+                lr.positive = true;
+                auto wd = makeAttr("weight_decay", tyFloat(), false, true,
+                                   Value::makeFloat(0.01));
+                wd.nonNegative = true;
+                auto b1 = makeAttr("beta1", tyFloat(), false, true,
+                                   Value::makeFloat(0.9));
+                b1.hasMin = true;
+                b1.minValue = 0.0;
+                auto b2 = makeAttr("beta2", tyFloat(), false, true,
+                                   Value::makeFloat(0.999));
+                b2.hasMin = true;
+                b2.minValue = 0.0;
+                auto eps = makeAttr("eps", tyFloat(), false, true,
+                                    Value::makeFloat(1e-8));
+                eps.positive = true;
+                sig.attributes = {lr, wd, b1, b2, eps};
+            }
+            std::map<std::string, Value> attrs;
+            validateAttributes(sig, entry.value->attributes, optName, attrs,
+                               true);
+            for (const auto& kv : attrs) {
+                if (kv.first == "momentum" || kv.first == "beta1" ||
+                    kv.first == "beta2") {
+                    double v = kv.second.asFloat(0.0);
+                    if (v >= 1.0) {
+                        error(diag::invalidValue(),
+                              "optimizer '" + optName + "' attribute '" +
+                                  kv.first + "' must be in [0, 1)",
+                              trainSpan(entry));
+                    }
+                }
+            }
+            outConfig["optimizer"] = Value::makeString(optName);
+            for (const auto& kv : attrs) {
+                outConfig["optimizer." + kv.first] = kv.second;
+            }
+            continue;
+        }
+        // Scalar / bool keys.
+        EvalResult r = evalConstExpr(entry.value);
+        if (!r.ok) {
+            error(diag::trainError(),
+                  "train key '" + entry.key + "' must be a constant value: " +
+                      r.message,
+                  trainSpan(entry));
+            continue;
+        }
+        const Value& v = r.value;
+        if (entry.key == "epochs" || entry.key == "batch_size" ||
+            entry.key == "seed" || entry.key == "grad_accum" ||
+            entry.key == "max_steps") {
+            if (v.kind != Value::Kind::Int) {
+                error(diag::trainError(),
+                      "train key '" + entry.key + "' must be an integer",
+                      trainSpan(entry));
+                continue;
+            }
+            if (entry.key == "epochs" && v.intValue < 1) {
+                error(diag::trainError(), "train epochs must be >= 1",
+                      trainSpan(entry));
+            } else if (entry.key == "batch_size" &&
+                       (v.intValue < 1 || v.intValue > (1LL << 20))) {
+                error(diag::trainError(),
+                      "train batch_size must be in [1, 1048576]",
+                      trainSpan(entry));
+            } else if (entry.key == "grad_accum" && v.intValue < 1) {
+                error(diag::trainError(), "train grad_accum must be >= 1",
+                      trainSpan(entry));
+            } else if (entry.key == "max_steps" && v.intValue < 0) {
+                error(diag::trainError(), "train max_steps must be >= 0",
+                      trainSpan(entry));
+            }
+            outConfig[entry.key] = v;
+            continue;
+        }
+        if (entry.key == "shuffle") {
+            if (v.kind != Value::Kind::Bool) {
+                error(diag::trainError(),
+                      "train shuffle must be a boolean", trainSpan(entry));
+            } else {
+                outConfig["shuffle"] = v;
+            }
+            continue;
+        }
+    }
+    if (!haveDataset) {
+        error(diag::trainError(), "train block is missing required key 'dataset'",
+              model.train.span);
+    }
+    if (!haveLoss) {
+        error(diag::trainError(), "train block is missing required key 'loss'",
+              model.train.span);
+    }
+    if (!haveOptimizer) {
+        error(diag::trainError(), "train block is missing required key 'optimizer'",
+              model.train.span);
+    }
+    if (record) result_.trainConfig = std::move(outConfig);
+}
+
+// ---- model validation -----------------------------------------------------
+
+void Analyzer::validateModel(const ModelDecl& model, ModuleEnv* env,
+                             bool record) {
+    if (record) {
+        result_.hasModel = true;
+        result_.modelName = model.name;
+    }
+    if (record) {
+        Symbol ms;
+        ms.name = model.name;
+        ms.kind = SymbolKind::Model;
+        ms.span = model.span;
+        result_.symbols.define(ms);
+    }
+    validateMeta(model, record);
+    validateTokenizer(model, record);
+    validateTensors(model, env, record);
+    validateModelOps(model, env, record);
+
+    Scope modelScope;
+    modelScope.model = &model;
+    modelScope.env = env;
+    for (const TensorDecl& t : model.tensors) {
+        if (t.name.empty()) continue;
+        if (modelScope.localTensors.find(t.name) ==
+            modelScope.localTensors.end()) {
+            modelScope.localTensors[t.name] = &t;
+        }
+    }
+    for (const OpDecl& op : model.ops) {
+        if (!op.name.empty() &&
+            modelScope.localOps.find(op.name) == modelScope.localOps.end()) {
+            modelScope.localOps[op.name] = &op;
+        }
+    }
+    if (model.graphs.empty()) {
+        error(diag::graphStructure(),
+              "model '" + model.name +
+                  "' must declare exactly one graph (found none)",
+              model.span);
+    } else if (model.graphs.size() > 1) {
+        error(diag::graphStructure(),
+              "model '" + model.name +
+                  "' must declare exactly one graph in v2.0 (found " +
+                  std::to_string(model.graphs.size()) + ")",
+              model.graphs[1].span);
+    }
+    std::set<std::string> graphNames;
+    for (std::size_t i = 0; i < model.graphs.size(); ++i) {
+        const GraphDecl& g = model.graphs[i];
+        if (!g.name.empty() && !graphNames.insert(g.name).second) {
+            error(diag::duplicate(),
+                  "duplicate graph declaration '" + g.name + "'", g.span);
+        }
+        validateGraph(g, model, env, record && i == 0, modelScope);
+    }
+    if (model.hasTrain) {
+        Scope trainBase = modelScope;
+        validateTrain(model, trainBase, record);
+    } else if (record) {
+        result_.hasTrain = false;
+    }
+
+    for (const ConfigBlock& block : model.configs) {
+        std::vector<std::string> groups;
+        if (record) {
+            processConfigBlock(block, ConfigBlockKind::Other, groups, true,
+                               &result_.configs, &result_.settings);
+        } else {
+            processConfigBlock(block, ConfigBlockKind::Other, groups, false,
+                               nullptr, nullptr);
+        }
+    }
+}
+
+CheckedModule Analyzer::run() {
+    std::string rootPath = options_.sourcePath.empty() ? std::string("<input>")
+                                                       : options_.sourcePath;
+    file_ = rootPath;
+    collectUnitEnvs();
+    buildModelMap();
+    selectedModel_ = selectModel();
+    if (selectedModel_) {
+        auto eit = modelEnv_.find(selectedModel_);
+        if (eit != modelEnv_.end()) selectedEnv_ = eit->second;
+        result_.modelSelected = true;
+        result_.modelName = selectedModel_->name;
+        result_.hasModel = true;
     } else {
-        error("SEMA001", "missing version directive", program_.span);
+        result_.modelSelected = false;
+        result_.hasModel = false;
     }
-    registerBuiltins();
-    registerImports();
-    registerModel();
-    registerUserOps();
-    checkTensors();
-    checkGraphs();
-    checkTrain();
-    checkUnusedTensors();
-    return std::move(result_);
+    loadSettingsConfig();
+    for (ModuleEnv* env : unitEnvs_) {
+        if (!env) continue;
+        file_ = env->path.empty() ? rootPath : env->path;
+        validateTopLevelOps(env);
+    }
+    for (const ModelDecl* model : allModels_) {
+        if (!model) continue;
+        ModuleEnv* env = nullptr;
+        auto eit = modelEnv_.find(model);
+        if (eit != modelEnv_.end()) env = eit->second;
+        file_ = env && !env->path.empty() ? env->path : rootPath;
+        bool record = (model == selectedModel_);
+        validateModel(*model, env, record);
+    }
+    file_ = rootPath;
+    result_.diagnostics.sortDeterministic();
+    return result_;
 }
+
+
+} // namespace
 
 CheckedModule analyze(const Program& program, const SemanticOptions& options) {
-    SemanticAnalyzer analyzer(program, options);
+    Analyzer analyzer(program, options);
     return analyzer.run();
 }
 

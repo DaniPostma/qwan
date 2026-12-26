@@ -1,11 +1,14 @@
-// QWAN compiler frontend — semantic analysis, symbol tables and checked
-// metadata. C++17 standard library only.
+// QWAN compiler frontend — semantic analysis, symbol tables, type/shape
+// checking, constant evaluation and schema-aware settings validation.
+// C++17 standard library only.
 #pragma once
 
 #include "ast.hpp"
+#include "settings.hpp"
 #include "source.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -36,6 +39,7 @@ struct Dim {
         return d;
     }
     bool isKnown() const { return kind == Kind::Literal; }
+    bool isDynamic() const { return kind == Kind::Symbol; }
     bool equals(const Dim& o) const {
         if (kind != o.kind) return false;
         if (kind == Kind::Literal) return value == o.value;
@@ -46,7 +50,7 @@ struct Dim {
 };
 
 struct ShapeInfo {
-    bool known = false;   // true when dims list is authoritative
+    bool known = false;
     bool isScalar = false;
     std::vector<Dim> dims;
 
@@ -57,12 +61,15 @@ struct ShapeInfo {
         s.isScalar = true;
         return s;
     }
+    int rank() const { return static_cast<int>(dims.size()); }
     bool sameAs(const ShapeInfo& o) const;
     std::string toString() const;
 };
 
 struct Value {
-    enum class Kind { Invalid, Int, Float, Bool, String, Null, Shape, Identifier, List, Raw };
+    enum class Kind {
+        Invalid, Int, Float, Bool, String, Null, Shape, Identifier, List, Raw
+    };
     Kind kind = Kind::Invalid;
     std::int64_t intValue = 0;
     double floatValue = 0.0;
@@ -119,7 +126,14 @@ struct Value {
         x.stringValue = std::move(s);
         return x;
     }
+    static Value makeList(std::vector<Value> items) {
+        Value x;
+        x.kind = Kind::List;
+        x.list = std::move(items);
+        return x;
+    }
     bool valid() const { return kind != Kind::Invalid; }
+    bool isNumeric() const { return kind == Kind::Int || kind == Kind::Float; }
     std::int64_t asInt(std::int64_t fallback = 0) const;
     double asFloat(double fallback = 0.0) const;
     bool asBool(bool fallback = false) const;
@@ -130,26 +144,14 @@ struct Value {
 
 struct TypeInfo {
     enum class Kind {
-        Unknown,
-        Error,
-        Any,
-        Int,
-        Float,
-        Bool,
-        String,
-        Null,
-        Tensor,
-        Shape,
-        List,
-        Tuple,
-        Function,
-        Namespace
+        Unknown, Error, Any, Int, Float, Bool, String, Null,
+        Tensor, Shape, List, Tuple, Function, Namespace
     };
 
     Kind kind = Kind::Unknown;
-    ShapeInfo shape;               // Tensor / Shape
-    std::string name;              // dtype or symbolic label
-    std::vector<TypeInfo> elements; // List / Tuple elements
+    ShapeInfo shape;
+    std::string name;               // dtype for Tensor, label otherwise
+    std::vector<TypeInfo> elements; // List / Tuple
 
     static TypeInfo unknown() { return TypeInfo{}; }
     static TypeInfo error() {
@@ -167,11 +169,12 @@ struct TypeInfo {
         t.kind = k;
         return t;
     }
-    static TypeInfo tensor(ShapeInfo s = ShapeInfo::unknown(), std::string n = {}) {
+    static TypeInfo tensor(ShapeInfo s = ShapeInfo::unknown(),
+                           std::string dtype = {}) {
         TypeInfo t;
         t.kind = Kind::Tensor;
         t.shape = std::move(s);
-        t.name = std::move(n);
+        t.name = std::move(dtype);
         return t;
     }
     static TypeInfo shapeType(ShapeInfo s = ShapeInfo::unknown()) {
@@ -201,25 +204,15 @@ struct TypeInfo {
 
     bool isNumeric() const { return kind == Kind::Int || kind == Kind::Float; }
     bool isError() const { return kind == Kind::Error; }
+    bool isTensor() const { return kind == Kind::Tensor; }
     std::string toString() const;
 };
 
 // ---- symbols --------------------------------------------------------------
 
 enum class SymbolKind {
-    Model,
-    Tensor,
-    Op,
-    Graph,
-    Train,
-    Attribute,
-    Param,
-    Input,
-    Output,
-    Node,
-    Local,
-    Import,
-    Namespace
+    Model, Tensor, Op, Graph, Train, Attribute, Param, Input, Output,
+    Node, Local, Import, Namespace, Config
 };
 
 inline const char* symbolKindName(SymbolKind k) {
@@ -237,6 +230,7 @@ inline const char* symbolKindName(SymbolKind k) {
         case SymbolKind::Local: return "variable";
         case SymbolKind::Import: return "import";
         case SymbolKind::Namespace: return "namespace";
+        case SymbolKind::Config: return "config";
     }
     return "symbol";
 }
@@ -261,13 +255,12 @@ public:
     std::size_t depth() const { return scopes_.size(); }
     const std::string& scopeLabel(std::size_t index) const;
 
-    // Returns false when a symbol of the same name already exists in the
-    // current scope.
     bool define(const Symbol& symbol);
     bool updateLocal(const Symbol& symbol);
     const Symbol* lookupLocal(const std::string& name) const;
     const Symbol* lookup(const std::string& name) const;
     std::vector<Symbol> globalSymbols() const;
+    std::string dump() const;
 
 private:
     struct Scope {
@@ -287,13 +280,18 @@ enum class ShapeRule {
     MatMul,
     Linear,
     Embedding,
+    LayerNorm,
+    RMSNorm,
     Attention,
     ReshapeAttr,
     Concat,
     Transpose,
     Permute,
     Reduce,
-    Cast
+    Cast,
+    Quantize,
+    Dequantize,
+    Loss
 };
 
 struct OpParamInfo {
@@ -313,6 +311,8 @@ struct OpAttributeInfo {
     bool hasMax = false;
     double minValue = 0.0;
     double maxValue = 0.0;
+    bool positive = false;
+    bool nonNegative = false;
 };
 
 struct OpSignature {
@@ -325,6 +325,8 @@ struct OpSignature {
     TypeInfo returnType = TypeInfo::tensor();
     ShapeRule shapeRule = ShapeRule::Unknown;
     bool builtin = false;
+    int outputCount = 1;
+    int opCode = 0;
     Span span;
 };
 
@@ -338,6 +340,9 @@ struct TensorInfo {
     bool frozen = false;
     std::string init;
     bool used = false;
+    bool quantized = false;
+    std::string quantScheme;
+    std::int64_t quantCount = 0;
     std::map<std::string, Value> attributes;
     Span span;
 };
@@ -352,6 +357,8 @@ struct GraphNodeInfo {
     std::string name;
     TypeInfo type;
     std::string opName;
+    std::vector<std::string> lhs;
+    std::map<std::string, Value> attributes;
     Span span;
 };
 
@@ -369,12 +376,26 @@ struct CheckedModule {
     std::map<std::string, TensorInfo> tensors;
     std::map<std::string, OpSignature> ops;
     std::map<std::string, GraphInfo> graphs;
-    std::map<std::string, Value> modelConfig;
+    std::map<std::string, Value> modelConfig; // meta entries
+    std::map<std::string, Value> meta;
+    std::map<std::string, Value> tokenizerConfig;
     std::map<std::string, Value> trainConfig;
+    std::map<std::string, JsonValue> configs;  // raw extension block values
+    std::map<std::string, JsonValue> settings; // resolved schema settings
     std::string modelName;
+    std::string graphName;
+    std::string sourcePath;
     std::string version;
     bool hasModel = false;
+    bool hasMeta = false;
+    bool hasTokenizer = false;
     bool hasTrain = false;
+    bool settingsSchemaLoaded = false;
+    bool settingsFileLoaded = false;
+    bool modelSelected = false;
+    std::vector<std::string> modelNames;
+    SettingsSchema settingsSchema;
+    SettingsStore settingsStore;
 
     bool ok() const { return !diagnostics.hasErrors(); }
     std::string formattedDiagnostics(const std::string& source) const {
@@ -385,15 +406,23 @@ struct CheckedModule {
 struct ImportedModule {
     const Program* program = nullptr;
     std::string path;
+    std::string canonicalPath;
     std::string alias;
     Span span;
-    // Imports of the imported module, used for transitive resolution.
     std::vector<ImportedModule> imports;
 };
 
 struct SemanticOptions {
     std::vector<ImportedModule> imports;
     bool requireModel = true;
+    std::string modelName;
+    std::string sourcePath;
+    std::string schemaPath;
+    std::string settingsPath;
+    bool loadSettings = true;
+    bool requireSettingsSchema = false;
+    bool allowAbsolutePaths = false;
+    std::function<bool(const std::string&, std::string&)> fileReader;
 };
 
 // Analyze a parsed program. Diagnostics are returned in CheckedModule.

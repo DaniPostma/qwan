@@ -81,8 +81,9 @@ namespace {
 
 struct ParseContext {
     const ParseOptions* options = nullptr;
-    std::vector<std::string> stack; // normalized paths currently being parsed
+    std::vector<std::string> stack; // canonical paths being parsed
     std::map<std::string, ParsedModulePtr> cache;
+    std::size_t fileCount = 0;
 };
 
 bool readableFileName(const std::string& path) {
@@ -92,7 +93,7 @@ bool readableFileName(const std::string& path) {
 bool readFileContents(const std::string& path, const ParseOptions& options,
                       std::string& contents) {
     if (options.fileReader) {
-        return options.fileReader(path, contents);
+        if (options.fileReader(path, contents)) return true;
     }
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -104,7 +105,6 @@ bool readFileContents(const std::string& path, const ParseOptions& options,
 }
 
 bool looksLikeUrl(const std::string& spec) {
-    // Any colon outside a drive-letter prefix is treated as a scheme.
     for (std::size_t i = 0; i < spec.size(); ++i) {
         if (spec[i] == ':') {
             if (i == 1 && ((spec[0] >= 'a' && spec[0] <= 'z') ||
@@ -117,25 +117,30 @@ bool looksLikeUrl(const std::string& spec) {
     return false;
 }
 
+bool hasNul(const std::string& s) {
+    return s.find('\0') != std::string::npos;
+}
+
 std::vector<std::string> importCandidates(const std::string& request,
                                           const std::string& baseDir,
                                           const ParseOptions& options) {
     std::vector<std::string> out;
     auto add = [&](const std::string& p) {
         if (p.empty()) return;
-        if (std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+        std::string norm = normalizePath(p);
+        if (std::find(out.begin(), out.end(), norm) == out.end()) {
+            out.push_back(std::move(norm));
+        }
     };
     auto addVariants = [&](const std::string& base) {
         add(base);
-        std::size_t slash = base.find_last_of('/');
+        std::size_t slash = base.find_last_of("/\\");
         std::string leaf =
             slash == std::string::npos ? base : base.substr(slash + 1);
-        if (leaf.find('.') == std::string::npos) {
-            add(base + ".qms");
-        }
+        if (leaf.find('.') == std::string::npos) add(base + ".qms");
     };
 
-    if (isAbsolutePath(request) || request[0] == '/') {
+    if (isAbsolutePath(request)) {
         addVariants(request);
         return out;
     }
@@ -143,10 +148,19 @@ std::vector<std::string> importCandidates(const std::string& request,
     for (const std::string& dir : options.includeDirs) {
         if (!dir.empty()) addVariants(joinPaths(dir, request));
     }
-    if (baseDir.empty() && options.includeDirs.empty()) {
-        addVariants(request);
-    }
+    if (baseDir.empty() && options.includeDirs.empty()) addVariants(request);
     return out;
+}
+
+void applyParseOptions(ParsedModule& mod, const ParseOptions& options) {
+    mod.schemaPath = options.schemaPath;
+    mod.settingsPath = options.settingsPath;
+    mod.loadSettings = options.loadSettings;
+    mod.requireSettingsSchema = options.requireSettingsSchema;
+    mod.modelName = options.modelName;
+    mod.requireModel = options.requireModel;
+    mod.allowAbsolutePaths = options.allowAbsolutePaths;
+    mod.fileReader = options.fileReader;
 }
 
 ParsedModulePtr parseInternal(const std::string& source,
@@ -163,11 +177,16 @@ ParsedModulePtr parseInternal(const std::string& source,
     mod->canonicalPath = canonicalPath;
     mod->source = source;
     mod->diagnostics.setDefaultFile(displayPath);
+    applyParseOptions(*mod, *ctx.options);
 
     LexResult lexed = Lexer::lex(source, displayPath);
     mod->diagnostics.merge(lexed.diagnostics);
 
-    Parser parser(std::move(lexed.tokens), displayPath, mod->diagnostics);
+    ParserOptions popts;
+    popts.strictSyntax = ctx.options->strictSyntax;
+    popts.allowTopLevelOps = ctx.options->allowTopLevelOps;
+    Parser parser(std::move(lexed.tokens), displayPath, mod->diagnostics,
+                  popts);
     mod->program = parser.parseProgram();
 
     const ParseOptions& options = *ctx.options;
@@ -184,15 +203,22 @@ ParsedModulePtr parseInternal(const std::string& source,
         pi.span = decl.span;
 
         if (decl.path.empty()) {
-            mod->diagnostics.error(
-                "DRIVER003", "import path must not be empty", decl.span,
-                displayPath);
+            mod->diagnostics.error(diag::invalidImport(),
+                                   "import path must not be empty", decl.span,
+                                   displayPath);
+            mod->imports.push_back(std::move(pi));
+            continue;
+        }
+        if (hasNul(decl.path)) {
+            mod->diagnostics.error(diag::invalidImport(),
+                                   "import path must not contain NUL bytes",
+                                   decl.span, displayPath);
             mod->imports.push_back(std::move(pi));
             continue;
         }
         if (looksLikeUrl(decl.path)) {
             mod->diagnostics.error(
-                "DRIVER003",
+                diag::invalidImport(),
                 "import path '" + decl.path +
                     "' must be a relative file path, not a URL",
                 decl.span, displayPath);
@@ -201,7 +227,7 @@ ParsedModulePtr parseInternal(const std::string& source,
         }
         if (isAbsolutePath(decl.path) && !options.allowAbsolutePaths) {
             mod->diagnostics.error(
-                "DRIVER003",
+                diag::invalidImport(),
                 "absolute import path '" + decl.path +
                     "' is not allowed by the current options",
                 decl.span, displayPath);
@@ -210,7 +236,7 @@ ParsedModulePtr parseInternal(const std::string& source,
         }
         if (depth >= options.maxImportDepth) {
             mod->diagnostics.error(
-                "DRIVER004",
+                diag::invalidImport(),
                 "import depth limit (" +
                     std::to_string(options.maxImportDepth) +
                     ") exceeded while resolving '" + decl.path + "'",
@@ -226,31 +252,33 @@ ParsedModulePtr parseInternal(const std::string& source,
         bool fromCache = false;
         ParsedModulePtr cached;
         for (const std::string& candidate : candidates) {
-            std::string norm = normalizePath(candidate);
-            auto cit = ctx.cache.find(norm);
+            auto cit = ctx.cache.find(candidate);
             if (cit != ctx.cache.end()) {
-                resolved = norm;
+                resolved = candidate;
                 cached = cit->second;
                 fromCache = true;
                 break;
             }
             if (readFileContents(candidate, options, contents)) {
-                resolved = norm;
+                resolved = candidate;
                 fromCache = false;
                 break;
             }
         }
         if (resolved.empty()) {
             mod->diagnostics.error(
-                "DRIVER001", "cannot resolve import '" + decl.path + "'",
-                decl.span, displayPath,
-                baseDir.empty() ? std::string()
-                                : "searched relative to '" + baseDir + "'");
+                diag::importNotFound(),
+                "cannot resolve import '" + decl.path + "'", decl.span,
+                displayPath,
+                baseDir.empty()
+                    ? std::string()
+                    : "searched relative to '" + baseDir + "'");
             mod->imports.push_back(std::move(pi));
             continue;
         }
 
         pi.resolvedPath = resolved;
+        pi.canonicalPath = resolved;
         decl.resolvedPath = resolved;
         pi.found = true;
 
@@ -260,7 +288,7 @@ ParsedModulePtr parseInternal(const std::string& source,
         if (inStack) {
             pi.cycle = true;
             mod->diagnostics.error(
-                "DRIVER002",
+                diag::importCycle(),
                 "import cycle detected: '" + decl.path +
                     "' is already being parsed",
                 decl.span, displayPath);
@@ -270,7 +298,16 @@ ParsedModulePtr parseInternal(const std::string& source,
 
         if (fromCache) {
             pi.module = cached;
+        } else if (ctx.fileCount >= options.maxFiles) {
+            mod->diagnostics.error(
+                diag::limitExceeded(),
+                "import file limit (" + std::to_string(options.maxFiles) +
+                    ") exceeded while resolving '" + decl.path + "'",
+                decl.span, displayPath);
+            mod->imports.push_back(std::move(pi));
+            continue;
         } else {
+            ++ctx.fileCount;
             ctx.stack.push_back(resolved);
             ParsedModulePtr child =
                 parseInternal(contents, resolved, resolved, ctx, depth + 1);
@@ -293,17 +330,47 @@ void collectParseDiagnostics(const ParsedModule& module, DiagnosticBag& out,
     }
 }
 
+std::vector<ImportedModule> buildImportedTree(const ParsedModule& module);
+
 void appendImported(const ParsedModule& module,
                     std::vector<ImportedModule>& out) {
+    std::set<const Program*> seenUnaliased;
     for (const ParsedImport& imp : module.imports) {
+        if (!imp.alias.empty()) {
+            // Aliased imports are all retained; duplicate aliases are
+            // reported by semantic analysis.
+        } else if (imp.module &&
+                   !seenUnaliased.insert(&imp.module->program).second) {
+            // Duplicate unaliased imports of the same file are allowed and
+            // do not duplicate declarations.
+            continue;
+        }
         ImportedModule im;
         im.program = imp.module ? &imp.module->program : nullptr;
         im.path = imp.resolvedPath.empty() ? imp.requestedPath
                                            : imp.resolvedPath;
+        im.canonicalPath = imp.canonicalPath.empty() ? im.path
+                                                     : imp.canonicalPath;
         im.alias = imp.alias;
         im.span = imp.span;
-        if (imp.module) appendImported(*imp.module, im.imports);
+        if (imp.module) im.imports = buildImportedTree(*imp.module);
         out.push_back(std::move(im));
+    }
+}
+
+std::vector<ImportedModule> buildImportedTree(const ParsedModule& module) {
+    std::vector<ImportedModule> out;
+    appendImported(module, out);
+    return out;
+}
+
+void collectModelNames(const ParsedModule& module,
+                       std::set<const ParsedModule*>& visited,
+                       std::vector<std::string>& out) {
+    if (!visited.insert(&module).second) return;
+    for (const ModelDecl& m : module.program.models) out.push_back(m.name);
+    for (const ParsedImport& imp : module.imports) {
+        if (imp.module) collectModelNames(*imp.module, visited, out);
     }
 }
 
@@ -319,6 +386,19 @@ void collectFormatting(const ParsedModule& module,
     }
 }
 
+ParseOptions storedOptions(const ParsedModule& module) {
+    ParseOptions o;
+    o.schemaPath = module.schemaPath;
+    o.settingsPath = module.settingsPath;
+    o.loadSettings = module.loadSettings;
+    o.requireSettingsSchema = module.requireSettingsSchema;
+    o.modelName = module.modelName;
+    o.requireModel = module.requireModel;
+    o.allowAbsolutePaths = module.allowAbsolutePaths;
+    o.fileReader = module.fileReader;
+    return o;
+}
+
 } // namespace
 
 // ---- public driver API ----------------------------------------------------
@@ -326,11 +406,8 @@ void collectFormatting(const ParsedModule& module,
 bool ParsedModule::ok() const {
     if (diagnostics.hasErrors()) return false;
     for (const ParsedImport& imp : imports) {
-        if (imp.found && !imp.cycle) {
-            if (!imp.module || !imp.module->ok()) return false;
-        } else if (!imp.found) {
-            return false;
-        }
+        if (!imp.found || imp.cycle || !imp.module) return false;
+        if (!imp.module->ok()) return false;
     }
     return true;
 }
@@ -346,6 +423,7 @@ ParsedModule parse_string(const std::string& source,
         canonical = normalizePath(display);
         ctx.stack.push_back(canonical);
     }
+    ctx.fileCount = 1;
     ParsedModulePtr mod =
         parseInternal(source, display, canonical, ctx, 0);
     if (!canonical.empty()) ctx.stack.pop_back();
@@ -358,54 +436,69 @@ ParsedModule parse_file(const std::string& path,
     ctx.options = &options;
     std::string canonical = normalizePath(path);
     std::string source;
-    if (!readFileContents(path, options, source)) {
+    if (!readFileContents(canonical, options, source)) {
         ParsedModule failed;
         failed.path = path;
         failed.canonicalPath = canonical;
         failed.readOk = false;
+        applyParseOptions(failed, options);
         failed.diagnostics.setDefaultFile(path);
         failed.diagnostics.error(
-            "DRIVER005", "cannot read source file '" + path + "'", Span{},
-            path);
+            diag::ioError(), "cannot read source file '" + path + "'",
+            Span{}, path);
         return failed;
     }
     ctx.stack.push_back(canonical);
-    ParsedModulePtr mod = parseInternal(source, path, canonical, ctx, 0);
+    ctx.fileCount = 1;
+    ParsedModulePtr mod =
+        parseInternal(source, path, canonical, ctx, 0);
     ctx.stack.pop_back();
     return std::move(*mod);
 }
 
 CheckedModule analyze_module(const ParsedModule& module) {
+    return analyze_module(module, storedOptions(module));
+}
+
+CheckedModule analyze_module(const ParsedModule& module,
+                             const ParseOptions& options) {
     DiagnosticBag parseDiagnostics;
     std::set<const ParsedModule*> visited;
     collectParseDiagnostics(module, parseDiagnostics, visited);
 
+    std::string sourcePath = module.canonicalPath.empty() ? module.path
+                                                          : module.canonicalPath;
     if (parseDiagnostics.hasErrors()) {
         CheckedModule early;
         early.version = module.program.version;
-        early.hasModel = module.program.hasModel;
-        early.hasTrain = module.program.hasTrain;
-        if (module.program.hasModel) {
-            early.modelName = module.program.model.name;
-        }
+        early.sourcePath = sourcePath;
+        std::set<const ParsedModule*> namesVisited;
+        collectModelNames(module, namesVisited, early.modelNames);
+        early.hasModel = !early.modelNames.empty();
+        if (early.modelNames.size() == 1) early.modelName = early.modelNames[0];
+        parseDiagnostics.sortDeterministic();
         early.diagnostics = std::move(parseDiagnostics);
         return early;
     }
 
-    SemanticOptions options;
-    options.requireModel = true;
-    appendImported(module, options.imports);
+    SemanticOptions so;
+    so.imports = buildImportedTree(module);
+    so.requireModel = options.requireModel;
+    so.modelName = options.modelName;
+    so.sourcePath = sourcePath;
+    so.schemaPath = options.schemaPath;
+    so.settingsPath = options.settingsPath;
+    so.loadSettings = options.loadSettings;
+    so.requireSettingsSchema = options.requireSettingsSchema;
+    so.allowAbsolutePaths = options.allowAbsolutePaths;
+    so.fileReader = options.fileReader ? options.fileReader
+                                       : module.fileReader;
 
-    CheckedModule checked = analyze(module.program, options);
-    for (Diagnostic& d : checked.diagnostics.all()) {
-        if (d.file.empty()) {
-            d.file = module.path.empty() ? std::string("<input>") : module.path;
-        }
-    }
-
+    CheckedModule checked = analyze(module.program, so);
     DiagnosticBag merged;
     merged.merge(parseDiagnostics);
     merged.merge(checked.diagnostics);
+    merged.sortDeterministic();
     checked.diagnostics = std::move(merged);
     return checked;
 }

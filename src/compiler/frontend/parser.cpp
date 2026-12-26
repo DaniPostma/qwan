@@ -1,69 +1,17 @@
 #include "parser.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <memory>
 #include <utility>
 
 namespace qwan::compiler::frontend {
 
-namespace {
-
-bool isTypeNameToken(TokenKind kind) {
-    switch (kind) {
-        case TokenKind::Identifier:
-        case TokenKind::KwInt:
-        case TokenKind::KwFloat:
-        case TokenKind::KwBool:
-        case TokenKind::KwString:
-        case TokenKind::KwTensor:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool isStatementStart(TokenKind kind) {
-    switch (kind) {
-        case TokenKind::KwLet:
-        case TokenKind::KwConst:
-        case TokenKind::KwIf:
-        case TokenKind::KwFor:
-        case TokenKind::KwWhile:
-        case TokenKind::KwReturn:
-        case TokenKind::LBrace:
-            return true;
-        default:
-            return false;
-    }
-}
-
-bool isExpressionDelimiter(TokenKind kind) {
-    switch (kind) {
-        case TokenKind::RBrace:
-        case TokenKind::RParen:
-        case TokenKind::RBracket:
-        case TokenKind::Comma:
-        case TokenKind::Semicolon:
-        case TokenKind::Newline:
-        case TokenKind::Eof:
-            return true;
-        default:
-            return false;
-    }
-}
-
-Token makeSyntheticErrorToken(const Span& span) {
-    Token t;
-    t.kind = TokenKind::Invalid;
-    t.text = "<error>";
-    t.span = span;
-    return t;
-}
-
-} // namespace
-
 Parser::Parser(std::vector<Token> tokens, std::string fileName,
-               DiagnosticBag& diagnostics)
+               DiagnosticBag& diagnostics, ParserOptions options)
     : tokens_(std::move(tokens)), file_(std::move(fileName)),
-      diagnostics_(diagnostics) {
+      diagnostics_(diagnostics), options_(options) {
+    diagnostics_.setDefaultFile(file_);
     if (tokens_.empty()) {
         Token eof;
         eof.kind = TokenKind::Eof;
@@ -83,9 +31,8 @@ const Token& Parser::previous() const {
 }
 
 const Token& Parser::advance() {
-    std::size_t idx = pos_;
-    if (pos_ + 1 < tokens_.size()) ++pos_;
-    return tokens_[idx];
+    if (!isAtEnd()) ++pos_;
+    return previous();
 }
 
 bool Parser::check(TokenKind kind) const { return peek().kind == kind; }
@@ -96,75 +43,89 @@ bool Parser::match(TokenKind kind) {
     return true;
 }
 
+bool Parser::isAtEnd() const { return peek().kind == TokenKind::Eof; }
+
 bool Parser::expect(TokenKind kind, const std::string& what) {
     if (check(kind)) {
         advance();
         return true;
     }
-    error(current(), "PARSE002",
-          "expected " + what + ", found " + tokenKindName(current().kind));
+    error(peek(), diag::syntaxError(),
+          "expected " + what + ", found " + tokenDescription(peek()));
     return false;
 }
 
-bool Parser::isAtEnd() const { return check(TokenKind::Eof); }
-
 void Parser::error(const Token& tok, const std::string& code,
-                   const std::string& message) {
-    diagnostics_.error(code, message, tok.span, file_);
+                   const std::string& message, std::string hint) {
+    diagnostics_.error(code, message, tok.span, file_, std::move(hint));
 }
 
 void Parser::errorAt(const Span& span, const std::string& code,
-                     const std::string& message) {
-    diagnostics_.error(code, message, span, file_);
+                     const std::string& message, std::string hint) {
+    diagnostics_.error(code, message, span, file_, std::move(hint));
 }
 
-void Parser::skipSeparators() {
-    while (check(TokenKind::Newline) || check(TokenKind::Semicolon)) advance();
+std::string Parser::tokenDescription(const Token& tok) const {
+    if (tok.kind == TokenKind::Eof) return "end of file";
+    if (!tok.text.empty()) return "'" + tok.text + "'";
+    return tokenKindName(tok.kind);
 }
 
-void Parser::skipNewlines() {
-    while (check(TokenKind::Newline)) advance();
+bool Parser::checkIdentifier(bool allowDType) const {
+    if (check(TokenKind::Identifier)) return true;
+    return allowDType && check(TokenKind::DType);
 }
 
-void Parser::consumeStatementEnd(const std::string& afterWhat) {
-    if (match(TokenKind::Semicolon)) return;
-    if (check(TokenKind::Newline)) {
-        advance();
-        return;
+bool Parser::matchIdentifier(std::string& out, bool allowDType) {
+    if (!checkIdentifier(allowDType)) return false;
+    out = advance().text;
+    return true;
+}
+
+std::string Parser::expectIdentifierText(const std::string& what,
+                                         bool allowDType) {
+    if (checkIdentifier(allowDType)) return advance().text;
+    error(peek(), diag::syntaxError(),
+          "expected " + what + ", found " + tokenDescription(peek()));
+    return std::string();
+}
+
+void Parser::countNode(const Span& span) {
+    ++nodeCount_;
+    if (nodeCount_ > options_.maxAstNodes && !nodeLimitReported_) {
+        nodeLimitReported_ = true;
+        errorAt(span, diag::limitExceeded(),
+                "maximum AST node count exceeded");
     }
-    if (check(TokenKind::RBrace) || isAtEnd()) return;
-    error(current(), "PARSE005",
-          "expected ';' or newline after " + afterWhat);
-    synchronizeStatement();
 }
 
-Token Parser::expectIdentifier(const std::string& what) {
-    if (check(TokenKind::Identifier)) return advance();
-    error(current(), "PARSE002",
-          "expected identifier for " + what + ", found " +
-              tokenKindName(current().kind));
-    return makeSyntheticErrorToken(current().span);
-}
-
-std::string Parser::expectIdentifierText(const std::string& what) {
-    Token t = expectIdentifier(what);
-    return t.kind == TokenKind::Identifier ? t.text : std::string("<error>");
+void Parser::skipBalanced(TokenKind open, TokenKind close) {
+    if (!check(open)) return;
+    int depth = 0;
+    while (!isAtEnd()) {
+        if (check(open)) {
+            ++depth;
+            advance();
+        } else if (check(close)) {
+            advance();
+            --depth;
+            if (depth <= 0) return;
+        } else {
+            advance();
+        }
+    }
 }
 
 void Parser::synchronizeTopLevel() {
-    if (!isAtEnd()) advance();
     while (!isAtEnd()) {
-        if (check(TokenKind::Newline) || check(TokenKind::Semicolon)) {
-            advance();
-            return;
-        }
-        switch (current().kind) {
-            case TokenKind::At:
-            case TokenKind::KwVersion:
+        switch (peek().kind) {
             case TokenKind::KwImport:
             case TokenKind::KwModel:
-            case TokenKind::KwTensor:
+            case TokenKind::KwQms:
             case TokenKind::KwOp:
+            case TokenKind::KwTensor:
+            case TokenKind::KwMeta:
+            case TokenKind::KwTokenizer:
             case TokenKind::KwGraph:
             case TokenKind::KwTrain:
                 return;
@@ -175,962 +136,1513 @@ void Parser::synchronizeTopLevel() {
     }
 }
 
+void Parser::synchronizeModelItem() {
+    if (check(TokenKind::LBrace)) {
+        skipBalanced(TokenKind::LBrace, TokenKind::RBrace);
+        return;
+    }
+    while (!isAtEnd()) {
+        switch (peek().kind) {
+            case TokenKind::Semicolon:
+                advance();
+                return;
+            case TokenKind::RBrace:
+                return;
+            case TokenKind::KwMeta:
+            case TokenKind::KwTokenizer:
+            case TokenKind::KwTensor:
+            case TokenKind::KwOp:
+            case TokenKind::KwGraph:
+            case TokenKind::KwTrain:
+            case TokenKind::KwModel:
+                return;
+            case TokenKind::LBrace:
+                skipBalanced(TokenKind::LBrace, TokenKind::RBrace);
+                return;
+            default:
+                advance();
+                break;
+        }
+    }
+}
+
 void Parser::synchronizeStatement() {
+    if (check(TokenKind::LBrace)) {
+        skipBalanced(TokenKind::LBrace, TokenKind::RBrace);
+        return;
+    }
     while (!isAtEnd()) {
-        if (check(TokenKind::Newline) || check(TokenKind::Semicolon)) {
+        if (check(TokenKind::Semicolon)) {
             advance();
             return;
         }
         if (check(TokenKind::RBrace)) return;
+        if (check(TokenKind::KwLet) || check(TokenKind::KwReturn)) return;
         advance();
     }
 }
 
-void Parser::recoverToAttributeBoundary() {
-    while (!isAtEnd()) {
-        if (check(TokenKind::Newline) || check(TokenKind::Semicolon)) {
-            advance();
-            return;
-        }
-        if (check(TokenKind::RBrace)) return;
-        advance();
-    }
-}
+// ---- literal helpers ------------------------------------------------------
 
-// ---- program / top level --------------------------------------------------
+ExprPtr Parser::parseLiteralExpr() { return parseExpression(); }
+ExprPtr Parser::parseConstOrLiteralExpr() { return parseExpression(); }
 
-Program Parser::parseProgram() {
-    Program program;
-    Position startPos = current().span.begin;
-    bool sawNonVersion = false;
-
-    for (;;) {
-        skipSeparators();
-        if (isAtEnd()) break;
-        std::size_t before = pos_;
-        TokenKind kind = current().kind;
-
-        if (kind == TokenKind::At || kind == TokenKind::KwVersion) {
-            if (sawNonVersion) {
-                errorAt(current().span, "PARSE007",
-                        "version directive must appear before imports and declarations");
-            }
-            parseVersionDirective(program);
-        } else if (kind == TokenKind::KwImport) {
-            sawNonVersion = true;
-            program.imports.push_back(parseImport());
-        } else if (kind == TokenKind::KwModel) {
-            sawNonVersion = true;
-            if (program.hasModel) {
-                errorAt(current().span, "PARSE009", "duplicate 'model' section");
-            }
-            ModelDecl model = parseModel();
-            if (!program.hasModel) {
-                program.hasModel = true;
-                program.model = std::move(model);
-            }
-        } else if (kind == TokenKind::KwTensor) {
-            sawNonVersion = true;
-            program.tensors.push_back(parseTensor());
-        } else if (kind == TokenKind::KwOp) {
-            sawNonVersion = true;
-            program.ops.push_back(parseOp());
-        } else if (kind == TokenKind::KwGraph) {
-            sawNonVersion = true;
-            program.graphs.push_back(parseGraph());
-        } else if (kind == TokenKind::KwTrain) {
-            sawNonVersion = true;
-            if (program.hasTrain) {
-                errorAt(current().span, "PARSE009", "duplicate 'train' section");
-            }
-            TrainDecl train = parseTrain();
-            if (!program.hasTrain) {
-                program.hasTrain = true;
-                program.train = std::move(train);
-            }
-        } else {
-            error(current(), "PARSE001",
-                  std::string("unexpected token ") +
-                      tokenKindName(current().kind) + " at top level");
-            synchronizeTopLevel();
-        }
-
-        if (pos_ == before && !isAtEnd()) advance();
-    }
-
-    if (!program.hasVersion) {
-        errorAt(peek().span, "PARSE004", "missing version directive (expected 'version 1.0;')");
-    }
-    program.span = makeSpan(startPos, peek().span.end);
-    return program;
-}
+// ---- top level ------------------------------------------------------------
 
 void Parser::parseVersionDirective(Program& program) {
-    Token startTok = current();
-    if (match(TokenKind::At)) {
-        if (!expect(TokenKind::KwVersion, "'version' after '@'")) {
-            synchronizeTopLevel();
-            return;
-        }
-    } else {
-        advance(); // KwVersion
-    }
-
-    std::string version;
-    Span endSpan = previous().span;
-    while (!check(TokenKind::Semicolon) && !check(TokenKind::Newline) &&
-           !isAtEnd()) {
-        const Token& t = current();
-        if (t.kind == TokenKind::String) {
-            version += t.value;
-            endSpan = t.span;
-            advance();
-        } else if (t.kind == TokenKind::Number) {
-            version += t.text;
-            endSpan = t.span;
-            advance();
-        } else if (t.kind == TokenKind::Dot) {
-            version += ".";
-            endSpan = t.span;
-            advance();
-        } else {
-            error(t, "PARSE006",
-                  "invalid token in version directive; expected a version number or string");
-            endSpan = t.span;
-            advance();
-        }
-    }
-    Span directiveSpan = Span::merge(startTok.span, endSpan);
-    if (version.empty()) {
-        errorAt(directiveSpan, "PARSE006", "missing version value in version directive");
-    }
-    if (program.hasVersion) {
-        errorAt(directiveSpan, "PARSE003", "duplicate version directive");
-    } else {
+    Token start = advance(); // 'qms'
+    Span directiveSpan = start.span;
+    std::string spelling;
+    if (!check(TokenKind::Number)) {
+        error(peek(), diag::versionError(),
+              "expected version number after 'qms', found " +
+                  tokenDescription(peek()),
+              "the v2 version directive is: qms 2.0;");
+        program.versionSpan = start.span;
         program.hasVersion = true;
-        program.version = version;
-        program.versionSpan = directiveSpan;
+        return;
     }
-    consumeStatementEnd("version directive");
+    Token num = advance();
+    spelling = num.text;
+    directiveSpan = Span::merge(directiveSpan, num.span);
+    if (!num.isFloat) {
+        error(num, diag::versionError(),
+              "version must be written as MAJOR.MINOR (for example 2.0)");
+    } else {
+        // Source spelling must be digits '.' digits with no exponent/dot lead.
+        bool shapeOk = !spelling.empty();
+        std::size_t dot = spelling.find('.');
+        if (dot == std::string::npos || dot == 0 ||
+            dot + 1 >= spelling.size() || spelling.find('.', dot + 1) != std::string::npos) {
+            shapeOk = false;
+        }
+        if (shapeOk) {
+            for (std::size_t i = 0; i < spelling.size(); ++i) {
+                if (i == dot) continue;
+                if (!std::isdigit(static_cast<unsigned char>(spelling[i]))) {
+                    shapeOk = false;
+                    break;
+                }
+            }
+        }
+        if (!shapeOk) {
+            error(num, diag::versionError(),
+                  "version spelling '" + spelling +
+                      "' is malformed; expected MAJOR.MINOR such as 2.0");
+        } else if (spelling != "2.0") {
+            error(num, diag::versionError(),
+                  "unsupported model spec version '" + spelling +
+                      "' (this compiler supports 2.0)",
+                  "only qms 2.0; is accepted in v2.0 strict mode");
+        }
+        program.version = spelling;
+    }
+    if (match(TokenKind::Semicolon)) {
+        directiveSpan = Span::merge(directiveSpan, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ';' after version directive, found " +
+                  tokenDescription(peek()));
+    }
+    program.hasVersion = true;
+    program.versionSpan = directiveSpan;
 }
 
 ImportDecl Parser::parseImport() {
-    ImportDecl imp;
-    Token kw = advance(); // import
-    Position start = kw.span.begin;
+    Token start = advance(); // 'import'
+    ImportDecl decl;
     if (check(TokenKind::String)) {
         Token pathTok = advance();
-        imp.path = pathTok.value;
+        decl.path = pathTok.value;
+        decl.span = Span::merge(start.span, pathTok.span);
+        if (decl.path.empty()) {
+            error(pathTok, diag::invalidImport(), "import path must not be empty");
+        }
+        for (char c : decl.path) {
+            if (c == '\0') {
+                error(pathTok, diag::invalidImport(),
+                      "import path must not contain NUL bytes");
+                break;
+            }
+        }
     } else {
-        error(current(), "PARSE002", "expected string path after 'import'");
-        if (!isExpressionDelimiter(current().kind)) advance();
+        error(peek(), diag::syntaxError(),
+              "expected import path string, found " + tokenDescription(peek()));
+        decl.span = start.span;
     }
     if (match(TokenKind::KwAs)) {
-        imp.alias = expectIdentifierText("import alias");
+        decl.hasAlias = true;
+        decl.alias = expectIdentifierText("import alias");
+        if (!decl.alias.empty() && decl.path.find('\0') == std::string::npos) {
+            // alias validation happens in the semantic pass
+        }
+    } else if (check(TokenKind::Identifier)) {
+        error(peek(), diag::syntaxError(),
+              "expected 'as' before import alias, found " +
+                  tokenDescription(peek()));
+        decl.hasAlias = true;
+        decl.alias = advance().text;
     }
-    imp.span = makeSpan(start, previous().span.end);
-    consumeStatementEnd("import declaration");
-    return imp;
+    if (match(TokenKind::Semicolon)) {
+        decl.span = Span::merge(decl.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ';' after import, found " + tokenDescription(peek()));
+        if (check(TokenKind::String) || check(TokenKind::Identifier)) advance();
+    }
+    return decl;
+}
+
+Program Parser::parseProgram() {
+    Program program;
+    if (check(TokenKind::KwQms)) {
+        parseVersionDirective(program);
+    } else {
+        error(peek(), diag::versionError(),
+              "missing version directive; expected 'qms 2.0;' as the first token");
+        program.versionSpan = peek().span;
+    }
+
+    bool seenModel = false;
+    while (!isAtEnd()) {
+        if (check(TokenKind::Semicolon)) {
+            advance();
+            continue;
+        }
+        if (check(TokenKind::KwQms)) {
+            error(peek(), diag::syntaxError(),
+                  "duplicate version directive; 'qms' may appear only once at the start of a file",
+                  "remove the extra version directive");
+            advance();
+            // Skip the malformed directive up to a semicolon.
+            while (!isAtEnd() && !check(TokenKind::Semicolon) &&
+                   !check(TokenKind::KwModel) && !check(TokenKind::KwImport)) {
+                advance();
+            }
+            match(TokenKind::Semicolon);
+            continue;
+        }
+        if (check(TokenKind::KwImport)) {
+            std::size_t before = pos_;
+            ImportDecl imp = parseImport();
+            if (seenModel) {
+                errorAt(imp.span, diag::syntaxError(),
+                        "imports must appear before model declarations",
+                        "move the import statement above the first model");
+            }
+            program.imports.push_back(std::move(imp));
+            if (pos_ == before && !isAtEnd()) advance();
+            continue;
+        }
+        if (check(TokenKind::KwModel)) {
+            seenModel = true;
+            std::size_t before = pos_;
+            ModelDecl model = parseModel();
+            program.models.push_back(std::move(model));
+            if (pos_ == before && !isAtEnd()) advance();
+            continue;
+        }
+        if (check(TokenKind::KwOp)) {
+            if (options_.allowTopLevelOps) {
+                std::size_t before = pos_;
+                OpDecl op = parseOp();
+                program.ops.push_back(std::move(op));
+                if (pos_ == before && !isAtEnd()) advance();
+                continue;
+            }
+        }
+        error(peek(), diag::syntaxError(),
+              "expected 'model' or 'import' at top level, found " +
+                  tokenDescription(peek()));
+        advance();
+        synchronizeTopLevel();
+    }
+
+    if (!program.models.empty()) {
+        program.span = Span::merge(program.models.front().span,
+                                   program.models.back().span);
+    } else if (program.hasVersion) {
+        program.span = program.versionSpan;
+    }
+    return program;
 }
 
 ModelDecl Parser::parseModel() {
+    Token start = advance(); // 'model'
     ModelDecl model;
-    Token kw = advance(); // model
-    Position start = kw.span.begin;
+    model.span = start.span;
     model.name = expectIdentifierText("model name");
-    parseBraceAttributes(model.attributes, "model");
-    model.span = makeSpan(start, previous().span.end);
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' after model name, found " + tokenDescription(peek()));
+        if (!check(TokenKind::RBrace) && !isAtEnd()) {
+            synchronizeModelItem();
+        }
+        return model;
+    }
+    ModelDecl body = parseModelBody(model.name, start.span);
+    return body;
+}
+
+ModelDecl Parser::parseModelBody(const std::string& name, const Span& start) {
+    ModelDecl model;
+    model.name = name;
+    model.span = start;
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        if (check(TokenKind::KwMeta)) {
+            Token kw = advance();
+            std::vector<MetaEntry> entries;
+            parseMetaOrTokenizerBlock(entries, "meta", kw.span);
+            if (model.hasMeta) {
+                errorAt(kw.span, diag::duplicate(),
+                        "model '" + name + "' declares more than one meta block");
+            } else {
+                model.hasMeta = true;
+                model.meta = std::move(entries);
+            }
+        } else if (check(TokenKind::KwTokenizer)) {
+            Token kw = advance();
+            std::vector<MetaEntry> entries;
+            parseMetaOrTokenizerBlock(entries, "tokenizer", kw.span);
+            if (model.hasTokenizer) {
+                errorAt(kw.span, diag::duplicate(),
+                        "model '" + name +
+                            "' declares more than one tokenizer block");
+            } else {
+                model.hasTokenizer = true;
+                model.tokenizer = std::move(entries);
+            }
+        } else if (check(TokenKind::KwTensor)) {
+            model.tensors.push_back(parseTensor());
+        } else if (check(TokenKind::KwOp)) {
+            model.ops.push_back(parseOp());
+        } else if (check(TokenKind::KwGraph)) {
+            model.graphs.push_back(parseGraph());
+        } else if (check(TokenKind::KwTrain)) {
+            Token kw = advance();
+            TrainDecl train = parseTrain();
+            if (model.hasTrain) {
+                errorAt(kw.span, diag::duplicate(),
+                        "model '" + name +
+                            "' declares more than one train block");
+            } else {
+                model.hasTrain = true;
+                model.train = std::move(train);
+            }
+        } else if (check(TokenKind::Identifier)) {
+            Token kw = advance();
+            ConfigBlockKind kind = extensionKindFor(kw.text);
+            if (kind == ConfigBlockKind::Other) {
+                error(kw, diag::syntaxError(),
+                      "unknown model item '" + kw.text + "'");
+                synchronizeModelItem();
+            } else {
+                model.configs.push_back(
+                    parseConfigBlock(kind, kw.text, true));
+            }
+        } else if (check(TokenKind::Semicolon)) {
+            advance();
+        } else {
+            error(peek(), diag::syntaxError(),
+                  "expected model declaration, found " + tokenDescription(peek()));
+            advance();
+            synchronizeModelItem();
+        }
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
+    }
+    if (match(TokenKind::RBrace)) {
+        model.span = Span::merge(start, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close model '" + name + "', found " +
+                  tokenDescription(peek()));
+        model.span = Span::merge(start, previous().span);
+    }
     return model;
 }
 
-void Parser::parseBraceAttributes(std::vector<Attribute>& out,
-                                  const std::string& owner) {
-    if (!expect(TokenKind::LBrace, "'{' to start " + owner + " body")) return;
-    while (!check(TokenKind::RBrace) && !isAtEnd()) {
-        skipSeparators();
-        if (check(TokenKind::RBrace) || isAtEnd()) break;
-        if (!check(TokenKind::Identifier)) {
-            error(current(), "PARSE002",
-                  "expected attribute name in " + owner + " body, found " +
-                      tokenKindName(current().kind));
-            recoverToAttributeBoundary();
-            continue;
-        }
-        Attribute attr = parseOneAttribute(owner);
-        out.push_back(std::move(attr));
-        bool separated = false;
-        if (check(TokenKind::Comma) || check(TokenKind::Semicolon) ||
-            check(TokenKind::Newline)) {
-            advance();
-            separated = true;
-        }
-        if (!separated && !check(TokenKind::RBrace) && !isAtEnd()) {
-            bool nextLooksLikeAttr =
-                check(TokenKind::Identifier) &&
-                (peek(1).kind == TokenKind::Assign ||
-                 peek(1).kind == TokenKind::Colon);
-            if (!nextLooksLikeAttr) {
-                error(current(), "PARSE005",
-                      "expected ',' or ';' between " + owner + " attributes");
-                recoverToAttributeBoundary();
-            }
-        }
+void Parser::parseMetaOrTokenizerBlock(std::vector<MetaEntry>& entries,
+                                       const std::string& owner,
+                                       const Span& /*start*/) {
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' after '" + owner + "', found " +
+                  tokenDescription(peek()));
+        return;
     }
-    if (!expect(TokenKind::RBrace, "'}' to close " + owner + " body")) {
-        // Ensure progress at top level; parser loop will recover.
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        MetaEntry entry = parseMetaEntry(owner);
+        if (!entry.key.empty()) entries.push_back(std::move(entry));
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
+    }
+    if (!match(TokenKind::RBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close '" + owner + "' block, found " +
+                  tokenDescription(peek()));
     }
 }
 
-Attribute Parser::parseOneAttribute(const std::string& owner) {
-    Attribute attr;
-    Position start = current().span.begin;
-    if (!check(TokenKind::Identifier)) {
-        error(current(), "PARSE002",
-              "expected attribute name in " + owner);
-        attr.name = "<error>";
-        attr.value = makeErrorExpr(current().span);
-        attr.span = current().span;
-        return attr;
+MetaEntry Parser::parseMetaEntry(const std::string& owner) {
+    MetaEntry entry;
+    if (!checkIdentifier(true)) {
+        error(peek(), diag::syntaxError(),
+              "expected key in '" + owner + "' block, found " +
+                  tokenDescription(peek()));
+        if (!check(TokenKind::RBrace)) advance();
+        return entry;
     }
-    Token nameTok = advance();
-    attr.name = nameTok.text;
-    if (!match(TokenKind::Assign) && !match(TokenKind::Colon)) {
-        error(current(), "PARSE002",
-              "expected '=' or ':' after attribute '" + attr.name + "'");
-        if (!isExpressionDelimiter(current().kind) &&
-            current().kind != TokenKind::RBrace) {
-            // Keep whatever follows as the value if it can start an expression.
-        }
+    Token key = advance();
+    entry.key = key.text;
+    entry.span = key.span;
+    if (!expect(TokenKind::Assign, "'=' after key '" + key.text + "'")) {
+        synchronizeStatement();
+        return entry;
     }
-    skipNewlines();
-    attr.value = parseExpression(0);
-    attr.span = makeSpan(start, previous().span.end);
-    return attr;
+    entry.value = parseExpression();
+    if (match(TokenKind::Semicolon)) {
+        entry.span = Span::merge(key.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ';' after '" + owner + "' entry '" + key.text +
+                  "', found " + tokenDescription(peek()));
+        synchronizeStatement();
+        if (!entry.span.empty()) entry.span = Span::merge(entry.span, previous().span);
+    }
+    return entry;
 }
 
-void Parser::parseInlineAttributes(std::vector<Attribute>& out) {
-    while (check(TokenKind::Identifier) &&
-           (peek(1).kind == TokenKind::Assign ||
-            peek(1).kind == TokenKind::Colon)) {
-        out.push_back(parseOneAttribute("declaration"));
-        match(TokenKind::Comma);
+// ---- types and tensors ----------------------------------------------------
+
+ExprPtr Parser::parseDim() {
+    if (check(TokenKind::Question)) {
+        Token q = advance();
+        return makeWildcardExpr(q.span);
     }
+    return parseExpression();
 }
 
 TypeExpr Parser::parseTypeExpr() {
     TypeExpr type;
-    Position start = current().span.begin;
-    if (check(TokenKind::LBracket)) {
-        type.kind = TypeExpr::Kind::Shape;
-        type.dims = parseShapeDims();
-    } else if (check(TokenKind::Identifier) && current().text == "shape" &&
-               peek(1).kind == TokenKind::LBracket) {
-        advance();
-        type.kind = TypeExpr::Kind::Shape;
-        type.dims = parseShapeDims();
-    } else if (isTypeNameToken(current().kind)) {
-        Token nameTok = advance();
-        type.kind = TypeExpr::Kind::Named;
-        type.name = nameTok.text;
-        if (check(TokenKind::LBracket)) {
-            type.kind = TypeExpr::Kind::Shape;
-            type.dims = parseShapeDims();
-        }
+    if (check(TokenKind::DType)) {
+        Token tok = advance();
+        type.dtype = tok.text;
+        type.span = tok.span;
+    } else if (check(TokenKind::Identifier)) {
+        // Accept an identifier as a dtype spelling so the semantic pass can
+        // produce an unsupported-dtype diagnostic instead of cascading.
+        Token tok = advance();
+        type.dtype = tok.text;
+        type.span = tok.span;
+        error(tok, diag::syntaxError(),
+              "expected dtype, found identifier '" + tok.text + "'");
     } else {
-        error(current(), "PARSE002",
-              "expected type or shape, found " +
-                  std::string(tokenKindName(current().kind)));
-        type.kind = TypeExpr::Kind::Named;
-        type.name = "<error>";
-        if (!isExpressionDelimiter(current().kind)) advance();
+        error(peek(), diag::syntaxError(),
+              "expected dtype, found " + tokenDescription(peek()));
+        type.span = peek().span;
+        return type;
     }
-    type.span = makeSpan(start, previous().span.end);
+    if (!match(TokenKind::LBracket)) {
+        error(peek(), diag::syntaxError(),
+              "expected '[' after dtype '" + type.dtype + "', found " +
+                  tokenDescription(peek()));
+        type.span = Span::merge(type.span, previous().span);
+        return type;
+    }
+    while (!isAtEnd() && !check(TokenKind::RBracket)) {
+        std::size_t before = pos_;
+        type.dims.push_back(parseDim());
+        if (match(TokenKind::Comma)) continue;
+        (void)before;
+        break;
+    }
+    if (match(TokenKind::RBracket)) {
+        type.span = Span::merge(type.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ']' to close type, found " + tokenDescription(peek()));
+        type.span = Span::merge(type.span, previous().span);
+    }
     return type;
 }
 
-std::vector<ExprPtr> Parser::parseShapeDims() {
-    std::vector<ExprPtr> dims;
-    if (!expect(TokenKind::LBracket, "'[' to start shape")) return dims;
-    while (!check(TokenKind::RBracket) && !isAtEnd()) {
-        if (match(TokenKind::Comma)) continue;
-        ExprPtr dim = parseExpression(0);
-        dims.push_back(dim);
-        if (match(TokenKind::Comma)) continue;
-        if (check(TokenKind::RBracket)) break;
-        error(current(), "PARSE008",
-              "expected ',' or ']' in shape, found " +
-                  std::string(tokenKindName(current().kind)));
-        while (!check(TokenKind::Comma) && !check(TokenKind::RBracket) &&
-               !isAtEnd() && !check(TokenKind::Newline)) {
-            advance();
+void Parser::parseNamedInitArgs(std::vector<CallArg>& out) {
+    while (!isAtEnd() && !check(TokenKind::RParen)) {
+        std::size_t before = pos_;
+        CallArg arg;
+        if (checkIdentifier(true) && peek(1).kind == TokenKind::Assign) {
+            Token key = advance();
+            arg.name = key.text;
+            arg.span = key.span;
+            advance(); // '='
+            arg.value = parseExpression();
+            if (arg.value) {
+                arg.span = Span::merge(arg.span, arg.value->span);
+            }
+        } else {
+            // Positional argument, normally the file path string.
+            arg.value = parseExpression();
+            arg.span = arg.value ? arg.value->span : peek().span;
+            if (!arg.value || arg.value->kind == Expr::Kind::Error) {
+                if (!check(TokenKind::Comma) && !check(TokenKind::RParen) &&
+                    !isAtEnd()) {
+                    advance();
+                }
+            }
         }
-        if (match(TokenKind::Comma)) continue;
+        out.push_back(std::move(arg));
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RParen)) break;
+            continue;
+        }
+        if (pos_ == before) advance();
         break;
     }
-    expect(TokenKind::RBracket, "']' to close shape");
-    return dims;
+}
+
+void Parser::parseInlineElements(std::vector<ExprPtr>& out) {
+    while (!isAtEnd() && !check(TokenKind::RBracket)) {
+        std::size_t before = pos_;
+        out.push_back(parseExpression());
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RBracket)) break;
+            continue;
+        }
+        break;
+        (void)before;
+    }
+}
+
+TensorInit Parser::parseTensorInit() {
+    TensorInit init;
+    if (check(TokenKind::KwZeros)) {
+        Token kw = advance();
+        init.kind = TensorInit::Kind::Zeros;
+        init.span = kw.span;
+        expect(TokenKind::LParen, "'(' after 'zeros'");
+        if (expect(TokenKind::RParen, "')' after 'zeros('")) {
+            init.span = Span::merge(init.span, previous().span);
+        }
+    } else if (check(TokenKind::KwOnes)) {
+        Token kw = advance();
+        init.kind = TensorInit::Kind::Ones;
+        init.span = kw.span;
+        expect(TokenKind::LParen, "'(' after 'ones'");
+        if (expect(TokenKind::RParen, "')' after 'ones('")) {
+            init.span = Span::merge(init.span, previous().span);
+        }
+    } else if (check(TokenKind::KwConst)) {
+        Token kw = advance();
+        init.kind = TensorInit::Kind::Const;
+        init.span = kw.span;
+        expect(TokenKind::LParen, "'(' after 'const'");
+        init.literal = parseExpression();
+        if (match(TokenKind::RParen)) {
+            init.span = Span::merge(init.span, previous().span);
+        } else {
+            error(peek(), diag::syntaxError(),
+                  "expected ')' to close const initializer, found " +
+                      tokenDescription(peek()));
+            synchronizeStatement();
+        }
+    } else if (check(TokenKind::KwFile)) {
+        Token kw = advance();
+        init.kind = TensorInit::Kind::File;
+        init.span = kw.span;
+        if (expect(TokenKind::LParen, "'(' after 'file'")) {
+            parseNamedInitArgs(init.args);
+            if (match(TokenKind::RParen)) {
+                init.span = Span::merge(init.span, previous().span);
+            } else {
+                error(peek(), diag::syntaxError(),
+                      "expected ')' to close file initializer, found " +
+                          tokenDescription(peek()));
+                synchronizeStatement();
+            }
+        }
+    } else if (check(TokenKind::KwInline)) {
+        Token kw = advance();
+        init.kind = TensorInit::Kind::Inline;
+        init.span = kw.span;
+        if (expect(TokenKind::LBracket, "'[' after 'inline'")) {
+            parseInlineElements(init.elements);
+            if (match(TokenKind::RBracket)) {
+                init.span = Span::merge(init.span, previous().span);
+            } else {
+                error(peek(), diag::syntaxError(),
+                      "expected ']' to close inline initializer, found " +
+                          tokenDescription(peek()));
+                synchronizeStatement();
+            }
+        }
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected tensor initializer (zeros, ones, const, file, inline), found " +
+                  tokenDescription(peek()));
+        init.kind = TensorInit::Kind::Error;
+        init.span = peek().span;
+    }
+    return init;
+}
+
+QuantData Parser::parseQuantData() {
+    QuantData data;
+    if (check(TokenKind::KwConst)) {
+        Token kw = advance();
+        data.kind = QuantData::Kind::Const;
+        data.span = kw.span;
+        expect(TokenKind::LParen, "'(' after 'const'");
+        data.literal = parseExpression();
+        if (match(TokenKind::RParen)) {
+            data.span = Span::merge(data.span, previous().span);
+        } else {
+            error(peek(), diag::syntaxError(),
+                  "expected ')' to close quant const data, found " +
+                      tokenDescription(peek()));
+            synchronizeStatement();
+        }
+    } else if (check(TokenKind::KwInline)) {
+        Token kw = advance();
+        data.kind = QuantData::Kind::Inline;
+        data.span = kw.span;
+        if (expect(TokenKind::LBracket, "'[' after 'inline'")) {
+            parseInlineElements(data.elements);
+            if (match(TokenKind::RBracket)) {
+                data.span = Span::merge(data.span, previous().span);
+            } else {
+                error(peek(), diag::syntaxError(),
+                      "expected ']' to close quant inline data, found " +
+                          tokenDescription(peek()));
+                synchronizeStatement();
+            }
+        }
+    } else if (check(TokenKind::KwFile)) {
+        Token kw = advance();
+        data.kind = QuantData::Kind::File;
+        data.span = kw.span;
+        if (expect(TokenKind::LParen, "'(' after 'file'")) {
+            parseNamedInitArgs(data.args);
+            if (match(TokenKind::RParen)) {
+                data.span = Span::merge(data.span, previous().span);
+            } else {
+                error(peek(), diag::syntaxError(),
+                      "expected ')' to close quant file data, found " +
+                          tokenDescription(peek()));
+                synchronizeStatement();
+            }
+        }
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected quant data initializer (const, inline, file), found " +
+                  tokenDescription(peek()));
+        data.kind = QuantData::Kind::None;
+        data.span = peek().span;
+    }
+    return data;
+}
+
+QuantClause Parser::parseQuantClause() {
+    QuantClause clause;
+    Token kw = advance(); // 'quant'
+    clause.span = kw.span;
+    if (!expect(TokenKind::Assign, "'=' after 'quant'")) {
+        return clause;
+    }
+    if (check(TokenKind::KwPerTensor)) {
+        clause.spec.scheme = QuantSpec::Scheme::PerTensor;
+        clause.spec.span = advance().span;
+    } else if (check(TokenKind::KwPerChannel)) {
+        Token tok = advance();
+        clause.spec.scheme = QuantSpec::Scheme::PerChannel;
+        clause.spec.span = tok.span;
+        if (expect(TokenKind::LParen, "'(' after per_channel")) {
+            parseNamedInitArgs(clause.spec.args);
+            if (match(TokenKind::RParen)) {
+                clause.spec.span = Span::merge(clause.spec.span, previous().span);
+            } else {
+                error(peek(), diag::syntaxError(),
+                      "expected ')' after per_channel arguments, found " +
+                          tokenDescription(peek()));
+            }
+        }
+    } else if (check(TokenKind::KwPerGroup)) {
+        Token tok = advance();
+        clause.spec.scheme = QuantSpec::Scheme::PerGroup;
+        clause.spec.span = tok.span;
+        if (expect(TokenKind::LParen, "'(' after per_group")) {
+            parseNamedInitArgs(clause.spec.args);
+            if (match(TokenKind::RParen)) {
+                clause.spec.span = Span::merge(clause.spec.span, previous().span);
+            } else {
+                error(peek(), diag::syntaxError(),
+                      "expected ')' after per_group arguments, found " +
+                          tokenDescription(peek()));
+            }
+        }
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected quantization scheme (per_tensor, per_channel, per_group), found " +
+                  tokenDescription(peek()));
+    }
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' for quantization data, found " +
+                  tokenDescription(peek()));
+        return clause;
+    }
+    bool sawScales = false;
+    bool sawZeros = false;
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        if (!checkIdentifier(true)) {
+            error(peek(), diag::syntaxError(),
+                  "expected 'scales' or 'zero_points', found " +
+                      tokenDescription(peek()));
+            if (!check(TokenKind::RBrace)) advance();
+            continue;
+        }
+        Token key = advance();
+        if (!expect(TokenKind::Assign, "'=' after quant key '" + key.text + "'")) {
+            synchronizeStatement();
+            continue;
+        }
+        QuantData data = parseQuantData();
+        expect(TokenKind::Semicolon, "';' after quant data");
+        if (key.text == "scales") {
+            if (sawScales) {
+                error(key, diag::duplicate(),
+                      "duplicate 'scales' entry in quant clause");
+            }
+            sawScales = true;
+            clause.scales = std::move(data);
+        } else if (key.text == "zero_points") {
+            if (sawZeros) {
+                error(key, diag::duplicate(),
+                      "duplicate 'zero_points' entry in quant clause");
+            }
+            sawZeros = true;
+            clause.zeroPoints = std::move(data);
+        } else {
+            error(key, diag::unknownAttr(),
+                  "unknown quant key '" + key.text + "'",
+                  "valid keys are: scales, zero_points");
+        }
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
+    }
+    if (match(TokenKind::RBrace)) {
+        clause.span = Span::merge(clause.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close quant clause, found " +
+                  tokenDescription(peek()));
+    }
+    if (!sawScales) {
+        errorAt(clause.span, diag::missingAttr(),
+                "quant clause is missing required 'scales'");
+    }
+    if (!sawZeros) {
+        errorAt(clause.span, diag::missingAttr(),
+                "quant clause is missing required 'zero_points'");
+    }
+    return clause;
+}
+
+void Parser::parseOptionalTensorAttributes(TensorDecl& decl) {
+    if (check(TokenKind::LBrace)) {
+        parseAttributeBlock(decl.attributes, "tensor '" + decl.name + "'");
+    }
 }
 
 TensorDecl Parser::parseTensor() {
-    TensorDecl tensor;
-    Token kw = advance(); // tensor
-    Position start = kw.span.begin;
-    tensor.name = expectIdentifierText("tensor name");
-    bool braceBody = false;
-    if (match(TokenKind::Colon)) {
-        tensor.hasType = true;
-        tensor.type = parseTypeExpr();
+    Token start = advance(); // 'tensor'
+    TensorDecl decl;
+    decl.span = start.span;
+    decl.name = expectIdentifierText("tensor name");
+    if (!expect(TokenKind::Colon, "':' after tensor name '" + decl.name + "'")) {
+        synchronizeModelItem();
+        return decl;
     }
-    if (check(TokenKind::LBrace)) {
-        braceBody = true;
-        parseBraceAttributes(tensor.attributes, "tensor");
-    } else if (tensor.hasType) {
-        parseInlineAttributes(tensor.attributes);
+    decl.type = parseTypeExpr();
+    if (!expect(TokenKind::Assign,
+                "'=' before tensor initializer for '" + decl.name + "'")) {
+        synchronizeModelItem();
+        return decl;
+    }
+    decl.init = parseTensorInit();
+    if (check(TokenKind::KwQuant)) {
+        decl.hasQuant = true;
+        decl.quant = parseQuantClause();
+    }
+    parseOptionalTensorAttributes(decl);
+    if (match(TokenKind::Semicolon)) {
+        decl.span = Span::merge(start.span, previous().span);
     } else {
-        error(current(), "PARSE002",
-              "expected ':' type, shape, or '{' after tensor name");
-    }
-    tensor.span = makeSpan(start, previous().span.end);
-    if (!braceBody) {
-        consumeStatementEnd("tensor declaration");
-    }
-    return tensor;
-}
-
-OpParam Parser::parseOpParam() {
-    OpParam param;
-    Position start = current().span.begin;
-    param.name = expectIdentifierText("op parameter");
-    if (match(TokenKind::Question)) param.optional = true;
-    if (match(TokenKind::Colon)) {
-        param.hasType = true;
-        param.type = parseTypeExpr();
-    }
-    if (match(TokenKind::Assign)) {
-        skipNewlines();
-        param.defaultValue = parseExpression(0);
-        param.optional = true;
-    }
-    param.span = makeSpan(start, previous().span.end);
-    return param;
-}
-
-void Parser::parseOpBody(OpDecl& op) {
-    expect(TokenKind::LBrace, "'{' to start op body");
-    while (!check(TokenKind::RBrace) && !isAtEnd()) {
-        skipSeparators();
-        if (check(TokenKind::RBrace) || isAtEnd()) break;
-        if (match(TokenKind::KwAttr)) {
-            OpAttributeDecl attr;
-            Position start = previous().span.begin;
-            attr.name = expectIdentifierText("op attribute name");
-            if (match(TokenKind::Colon)) {
-                attr.hasType = true;
-                attr.type = parseTypeExpr();
-            }
-            if (match(TokenKind::Assign)) {
-                skipNewlines();
-                attr.defaultValue = parseExpression(0);
-            }
-            attr.span = makeSpan(start, previous().span.end);
-            op.attributes.push_back(std::move(attr));
-            consumeStatementEnd("op attribute declaration");
-        } else if (check(TokenKind::Identifier) &&
-                   peek(1).kind == TokenKind::Assign) {
-            OpAttributeDecl attr;
-            Position start = current().span.begin;
-            attr.name = advance().text;
-            advance(); // '='
-            skipNewlines();
-            attr.defaultValue = parseExpression(0);
-            attr.span = makeSpan(start, previous().span.end);
-            op.attributes.push_back(std::move(attr));
-            consumeStatementEnd("op attribute declaration");
-        } else {
-            error(current(), "PARSE010",
-                  "expected 'attr' declaration in op body, found " +
-                      std::string(tokenKindName(current().kind)));
-            recoverToAttributeBoundary();
+        error(peek(), diag::syntaxError(),
+              "expected ';' after tensor declaration '" + decl.name +
+                  "', found " + tokenDescription(peek()));
+        synchronizeModelItem();
+        if (!previous().span.empty()) {
+            decl.span = Span::merge(start.span, previous().span);
         }
     }
-    expect(TokenKind::RBrace, "'}' to close op body");
+    return decl;
 }
+
+// ---- ops ------------------------------------------------------------------
 
 OpDecl Parser::parseOp() {
+    Token start = advance(); // 'op'
+    return parseOpAfterKeyword(start);
+}
+
+OpDecl Parser::parseOpAfterKeyword(const Token& start) {
     OpDecl op;
-    Token kw = advance(); // op
-    Position start = kw.span.begin;
+    op.span = start.span;
     op.name = expectIdentifierText("op name");
-    if (!expect(TokenKind::LParen, "'(' after op name")) {
-        // Attempt to synchronize to end of declaration.
-        op.span = makeSpan(start, previous().span.end);
-        synchronizeStatement();
+    if (!expect(TokenKind::LParen, "'(' after op name '" + op.name + "'")) {
+        synchronizeModelItem();
         return op;
     }
-    while (!check(TokenKind::RParen) && !isAtEnd()) {
-        if (match(TokenKind::Comma)) continue;
-        op.params.push_back(parseOpParam());
-        if (match(TokenKind::Comma)) continue;
-        if (check(TokenKind::RParen)) break;
-        error(current(), "PARSE008",
-              "expected ',' or ')' in op parameter list, found " +
-                  std::string(tokenKindName(current().kind)));
-        while (!check(TokenKind::Comma) && !check(TokenKind::RParen) &&
-               !isAtEnd() && !check(TokenKind::Newline)) {
-            advance();
+    while (!isAtEnd() && !check(TokenKind::RParen)) {
+        std::size_t before = pos_;
+        OpParam param;
+        param.span = peek().span;
+        param.name = expectIdentifierText("parameter name");
+        if (param.name.empty()) {
+            if (!check(TokenKind::RParen)) advance();
+            continue;
         }
-        match(TokenKind::Comma);
+        if (!expect(TokenKind::Colon, "':' after parameter '" + param.name + "'")) {
+            if (!check(TokenKind::Comma) && !check(TokenKind::RParen)) advance();
+        } else {
+            param.type = parseTypeExpr();
+            param.span = Span::merge(param.span, param.type.span);
+        }
+        op.params.push_back(std::move(param));
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RParen)) break;
+            continue;
+        }
+        if (pos_ == before) advance();
+        break;
     }
-    expect(TokenKind::RParen, "')' after op parameters");
-    if (match(TokenKind::Arrow)) {
-        op.hasReturnType = true;
-        op.returnType = parseTypeExpr();
+    if (!expect(TokenKind::RParen, "')' after op parameters")) {
+        // continue attempting the return type
     }
-    bool hadBody = false;
-    if (check(TokenKind::LBrace)) {
-        hadBody = true;
-        parseOpBody(op);
+    if (!expect(TokenKind::Arrow, "'->' before op return type")) {
+        synchronizeModelItem();
+        return op;
     }
-    op.span = makeSpan(start, previous().span.end);
-    if (!hadBody) consumeStatementEnd("op declaration");
+    op.returnType = parseTypeExpr();
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' for op body, found " + tokenDescription(peek()));
+        synchronizeModelItem();
+        return op;
+    }
+    parseOpBody(op);
+    if (match(TokenKind::RBrace)) {
+        op.span = Span::merge(start.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close op '" + op.name + "', found " +
+                  tokenDescription(peek()));
+    }
     return op;
 }
 
-GraphIO Parser::parseGraphIO(GraphIO::Direction dir) {
-    GraphIO io;
-    io.direction = dir;
-    Position start = previous().span.begin; // input/output keyword
-    io.name = expectIdentifierText("graph input/output name");
-    if (match(TokenKind::Colon)) {
-        io.hasType = true;
-        io.type = parseTypeExpr();
+void Parser::parseOpBody(OpDecl& op) {
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        StmtPtr stmt = parseOpStatement();
+        if (stmt) op.body.push_back(std::move(stmt));
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
     }
-    if (dir == GraphIO::Direction::Output && match(TokenKind::Assign)) {
-        skipNewlines();
-        io.source = parseExpression(0);
-    }
-    parseInlineAttributes(io.attributes);
-    io.span = makeSpan(start, previous().span.end);
-    consumeStatementEnd("graph input/output declaration");
-    return io;
 }
 
-GraphDecl Parser::parseGraph() {
-    GraphDecl graph;
-    Token kw = advance(); // graph
-    Position start = kw.span.begin;
-    graph.name = expectIdentifierText("graph name");
-    if (!expect(TokenKind::LBrace, "'{' to start graph body")) {
-        graph.span = makeSpan(start, previous().span.end);
-        synchronizeStatement();
-        return graph;
-    }
-    while (!check(TokenKind::RBrace) && !isAtEnd()) {
-        skipSeparators();
-        if (check(TokenKind::RBrace) || isAtEnd()) break;
-        if (match(TokenKind::KwInput)) {
-            graph.ios.push_back(parseGraphIO(GraphIO::Direction::Input));
-        } else if (match(TokenKind::KwOutput)) {
-            graph.ios.push_back(parseGraphIO(GraphIO::Direction::Output));
-        } else if (match(TokenKind::KwLet)) {
-            GraphNode node;
-            Position nstart = previous().span.begin;
-            node.name = expectIdentifierText("graph node name");
-            if (!match(TokenKind::Assign)) {
-                error(current(), "PARSE002",
-                      "expected '=' after graph node name '" + node.name + "'");
-                synchronizeStatement();
-                continue;
-            }
-            skipNewlines();
-            node.value = parseExpression(0);
-            node.span = makeSpan(nstart, previous().span.end);
-            graph.nodes.push_back(std::move(node));
-            consumeStatementEnd("graph node");
-        } else if (check(TokenKind::Identifier) &&
-                   peek(1).kind == TokenKind::Assign) {
-            GraphNode node;
-            Token nameTok = advance();
-            advance(); // '='
-            node.name = nameTok.text;
-            skipNewlines();
-            node.value = parseExpression(0);
-            node.span = makeSpan(nameTok.span.begin, previous().span.end);
-            graph.nodes.push_back(std::move(node));
-            consumeStatementEnd("graph node");
+StmtPtr Parser::parseOpStatement() {
+    auto stmt = std::make_shared<Stmt>();
+    if (check(TokenKind::KwLet)) {
+        Token start = advance();
+        stmt->kind = Stmt::Kind::Let;
+        stmt->span = start.span;
+        stmt->name = expectIdentifierText("local variable name after 'let'");
+        if (!expect(TokenKind::Assign, "'=' in let statement")) {
+            synchronizeStatement();
+            return stmt;
+        }
+        stmt->expr = parseExpression();
+        if (match(TokenKind::Semicolon)) {
+            stmt->span = Span::merge(start.span, previous().span);
         } else {
-            error(current(), "PARSE010",
-                  "unexpected token " +
-                      std::string(tokenKindName(current().kind)) +
-                      " in graph body");
+            error(peek(), diag::syntaxError(),
+                  "expected ';' after let statement, found " +
+                      tokenDescription(peek()));
             synchronizeStatement();
         }
+        return stmt;
     }
-    expect(TokenKind::RBrace, "'}' to close graph body");
-    graph.span = makeSpan(start, previous().span.end);
+    if (check(TokenKind::KwReturn)) {
+        Token start = advance();
+        stmt->kind = Stmt::Kind::Return;
+        stmt->span = start.span;
+        stmt->expr = parseExpression();
+        if (match(TokenKind::Semicolon)) {
+            stmt->span = Span::merge(start.span, previous().span);
+        } else {
+            error(peek(), diag::syntaxError(),
+                  "expected ';' after return statement, found " +
+                      tokenDescription(peek()));
+            synchronizeStatement();
+        }
+        return stmt;
+    }
+    error(peek(), diag::syntaxError(),
+          "expected 'let' or 'return' in op body, found " +
+              tokenDescription(peek()));
+    stmt->kind = Stmt::Kind::Error;
+    stmt->span = peek().span;
+    advance();
+    synchronizeStatement();
+    return stmt;
+}
+
+// ---- graphs ---------------------------------------------------------------
+
+GraphDecl Parser::parseGraph() {
+    Token start = advance(); // 'graph'
+    GraphDecl graph;
+    graph.span = start.span;
+    graph.name = expectIdentifierText("graph name");
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' after graph name '" + graph.name + "', found " +
+                  tokenDescription(peek()));
+        synchronizeModelItem();
+        return graph;
+    }
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        if (check(TokenKind::KwInput)) {
+            graph.ios.push_back(parseGraphInput());
+        } else if (check(TokenKind::KwOutput)) {
+            graph.ios.push_back(parseGraphOutput());
+        } else if (check(TokenKind::KwNode)) {
+            graph.nodes.push_back(parseGraphNode());
+        } else if (check(TokenKind::Semicolon)) {
+            advance();
+        } else {
+            error(peek(), diag::syntaxError(),
+                  "expected graph item (input, output, node), found " +
+                      tokenDescription(peek()));
+            advance();
+            synchronizeModelItem();
+        }
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
+    }
+    if (match(TokenKind::RBrace)) {
+        graph.span = Span::merge(start.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close graph '" + graph.name + "', found " +
+                  tokenDescription(peek()));
+    }
     return graph;
 }
 
+GraphIO Parser::parseGraphInput() {
+    Token start = advance(); // 'input'
+    GraphIO io;
+    io.direction = GraphIO::Direction::Input;
+    io.span = start.span;
+    io.name = expectIdentifierText("input name");
+    if (!expect(TokenKind::Colon, "':' after input name '" + io.name + "'")) {
+        synchronizeModelItem();
+        return io;
+    }
+    io.type = parseTypeExpr();
+    io.span = Span::merge(start.span, io.type.span);
+    if (match(TokenKind::Semicolon)) {
+        io.span = Span::merge(start.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ';' after input declaration '" + io.name + "', found " +
+                  tokenDescription(peek()));
+        synchronizeModelItem();
+    }
+    return io;
+}
+
+GraphIO Parser::parseGraphOutput() {
+    Token start = advance(); // 'output'
+    GraphIO io;
+    io.direction = GraphIO::Direction::Output;
+    io.span = start.span;
+    io.name = expectIdentifierText("output name");
+    if (!expect(TokenKind::Assign, "'=' after output name '" + io.name + "'")) {
+        synchronizeModelItem();
+        return io;
+    }
+    io.source = parseExpression();
+    if (io.source) io.span = Span::merge(io.span, io.source->span);
+    if (match(TokenKind::Semicolon)) {
+        io.span = Span::merge(start.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ';' after output declaration '" + io.name + "', found " +
+                  tokenDescription(peek()));
+        synchronizeModelItem();
+    }
+    return io;
+}
+
+GraphNode Parser::parseGraphNode() {
+    Token start = advance(); // 'node'
+    GraphNode node;
+    node.span = start.span;
+    while (!isAtEnd()) {
+        if (!checkIdentifier()) {
+            error(peek(), diag::syntaxError(),
+                  "expected node output name, found " + tokenDescription(peek()));
+            break;
+        }
+        Token id = advance();
+        node.lhs.push_back(id.text);
+        node.lhsSpans.push_back(id.span);
+        if (match(TokenKind::Comma)) continue;
+        break;
+    }
+    if (!expect(TokenKind::Assign,
+                "'=' after node output name(s)")) {
+        synchronizeModelItem();
+        return node;
+    }
+    node.value = parseExpression();
+    if (node.value) node.span = Span::merge(node.span, node.value->span);
+    if (match(TokenKind::Semicolon)) {
+        node.span = Span::merge(start.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ';' after node declaration, found " +
+                  tokenDescription(peek()));
+        synchronizeModelItem();
+    }
+    return node;
+}
+
+// ---- train ----------------------------------------------------------------
+
 TrainDecl Parser::parseTrain() {
     TrainDecl train;
-    Token kw = advance(); // train
-    Position start = kw.span.begin;
-    if (check(TokenKind::Identifier)) {
-        train.name = advance().text;
-    }
-    if (!expect(TokenKind::LBrace, "'{' to start train body")) {
-        train.span = makeSpan(start, previous().span.end);
-        synchronizeStatement();
+    train.span = previous().span; // 'train' token consumed by caller
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' after 'train', found " + tokenDescription(peek()));
         return train;
     }
-    while (!check(TokenKind::RBrace) && !isAtEnd()) {
-        skipSeparators();
-        if (check(TokenKind::RBrace) || isAtEnd()) break;
-        if (isStatementStart(current().kind)) {
-            StmtPtr stmt = parseStatement();
-            if (stmt) train.statements.push_back(std::move(stmt));
-        } else if (check(TokenKind::Identifier) &&
-                   (peek(1).kind == TokenKind::Assign ||
-                    peek(1).kind == TokenKind::Colon)) {
-            train.attributes.push_back(parseOneAttribute("train"));
-            consumeStatementEnd("training configuration entry");
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        TrainEntry entry = parseTrainEntry();
+        if (!entry.key.empty()) train.entries.push_back(std::move(entry));
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
+    }
+    if (match(TokenKind::RBrace)) {
+        train.span = Span::merge(train.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close train block, found " +
+                  tokenDescription(peek()));
+    }
+    return train;
+}
+
+TrainEntry Parser::parseTrainEntry() {
+    TrainEntry entry;
+    if (!checkIdentifier(true)) {
+        error(peek(), diag::syntaxError(),
+              "expected train key, found " + tokenDescription(peek()));
+        if (!check(TokenKind::RBrace)) advance();
+        return entry;
+    }
+    Token key = advance();
+    entry.key = key.text;
+    entry.span = key.span;
+    if (!expect(TokenKind::Assign, "'=' after train key '" + key.text + "'")) {
+        synchronizeStatement();
+        return entry;
+    }
+    entry.value = parseTrainValue();
+    if (match(TokenKind::Semicolon)) {
+        entry.span = Span::merge(key.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected ';' after train entry '" + key.text + "', found " +
+                  tokenDescription(peek()));
+        synchronizeStatement();
+    }
+    return entry;
+}
+
+ExprPtr Parser::parseTrainValue() {
+    if (check(TokenKind::Identifier) &&
+        peek(1).kind == TokenKind::LBrace) {
+        Token callee = advance();
+        auto call = std::make_shared<Expr>();
+        call->kind = Expr::Kind::Call;
+        call->hasParenArgs = false;
+        call->hasAttrBlock = true;
+        call->base = makeIdentExpr(callee.text, callee.span);
+        call->name = callee.text;
+        call->text = callee.text;
+        call->span = callee.span;
+        parseAttributeBlock(call->attributes, "optimizer");
+        call->span = Span::merge(callee.span, previous().span);
+        countNode(call->span);
+        return call;
+    }
+    return parseExpression();
+}
+
+// ---- extension config blocks ---------------------------------------------
+
+ConfigBlockKind Parser::extensionKindFor(const std::string& word) const {
+    if (word == "moe" || word == "mixture_of_experts" ||
+        word == "sparsity_moe") {
+        return ConfigBlockKind::MoE;
+    }
+    if (word == "sparse" || word == "sparsity") {
+        return ConfigBlockKind::Sparse;
+    }
+    if (word == "adapter") return ConfigBlockKind::Adapter;
+    if (word == "adapters") return ConfigBlockKind::Adapters;
+    if (word == "reasoning" || word == "reasoning_config" ||
+        word == "latent_reasoning") {
+        return ConfigBlockKind::Reasoning;
+    }
+    if (word == "quantization_plan" || word == "quant_plan" ||
+        word == "quantization" || word == "quant_plans") {
+        return ConfigBlockKind::QuantizationPlan;
+    }
+    if (word == "fast_weight" || word == "fast_weights" ||
+        word == "fast_weight_config") {
+        return ConfigBlockKind::FastWeights;
+    }
+    if (word == "training" || word == "train_config") {
+        return ConfigBlockKind::Training;
+    }
+    if (word == "settings" || word == "config" || word == "qwan_settings") {
+        return ConfigBlockKind::Settings;
+    }
+    return ConfigBlockKind::Other;
+}
+
+void Parser::parseAttributeBlock(std::vector<Attribute>& out,
+                                 const std::string& owner) {
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' for attribute block, found " +
+                  tokenDescription(peek()));
+        return;
+    }
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        if (!checkIdentifier(true)) {
+            error(peek(), diag::syntaxError(),
+                  "expected attribute name in " + owner + ", found " +
+                      tokenDescription(peek()));
+            if (!check(TokenKind::RBrace)) advance();
+            continue;
+        }
+        Token key = advance();
+        Attribute attr;
+        attr.name = key.text;
+        attr.span = key.span;
+        if (!expect(TokenKind::Assign,
+                    "'=' after attribute '" + attr.name + "'")) {
+            if (!check(TokenKind::RBrace)) advance();
+            continue;
+        }
+        attr.value = parseExpression();
+        if (attr.value) attr.span = Span::merge(attr.span, attr.value->span);
+        if (match(TokenKind::Semicolon)) {
+            attr.span = Span::merge(key.span, previous().span);
         } else {
-            error(current(), "PARSE010",
-                  "unexpected token " +
-                      std::string(tokenKindName(current().kind)) +
-                      " in train body");
-            synchronizeStatement();
+            error(peek(), diag::syntaxError(),
+                  "expected ';' after attribute '" + attr.name + "', found " +
+                      tokenDescription(peek()));
+            if (!check(TokenKind::RBrace)) advance();
+        }
+        out.push_back(std::move(attr));
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
+    }
+    if (!match(TokenKind::RBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close attribute block in " + owner + ", found " +
+                  tokenDescription(peek()));
+    }
+}
+
+ConfigBlock Parser::parseConfigBlock(ConfigBlockKind kind,
+                                     const std::string& keyword,
+                                     bool allowOptionalName) {
+    ConfigBlock block;
+    block.kind = kind;
+    block.keyword = keyword;
+    block.span = previous().span; // keyword token was just consumed
+    if (allowOptionalName) {
+        if (check(TokenKind::String)) {
+            block.name = advance().value;
+        } else if (check(TokenKind::Identifier) &&
+                   peek(1).kind == TokenKind::LBrace) {
+            block.name = advance().text;
+        } else if (check(TokenKind::String) &&
+                   peek(1).kind == TokenKind::LBrace) {
+            block.name = advance().value;
         }
     }
-    expect(TokenKind::RBrace, "'}' to close train body");
-    train.span = makeSpan(start, previous().span.end);
-    return train;
+    parseConfigBody(block);
+    return block;
+}
+
+void Parser::parseConfigBody(ConfigBlock& block) {
+    if (!match(TokenKind::LBrace)) {
+        error(peek(), diag::syntaxError(),
+              "expected '{' after '" + block.keyword + "', found " +
+                  tokenDescription(peek()));
+        return;
+    }
+    while (!isAtEnd() && !check(TokenKind::RBrace)) {
+        std::size_t before = pos_;
+        // Nested block: `key { ... }` or `key name { ... }`.
+        if (checkIdentifier(true)) {
+            Token key = peek();
+            if (peek(1).kind == TokenKind::LBrace ||
+                ((peek(1).kind == TokenKind::String ||
+                  peek(1).kind == TokenKind::Identifier) &&
+                 peek(2).kind == TokenKind::LBrace)) {
+                advance();
+                ConfigBlock child;
+                child.keyword = key.text;
+                child.kind = extensionKindFor(key.text);
+                child.span = key.span;
+                if (!check(TokenKind::LBrace)) {
+                    Token nm = advance();
+                    child.name = nm.kind == TokenKind::String ? nm.value : nm.text;
+                }
+                parseConfigBody(child);
+                block.blocks.push_back(std::move(child));
+                continue;
+            }
+            if (peek(1).kind == TokenKind::Assign) {
+                Token keyTok = advance();
+                advance(); // '='
+                ConfigEntry entry;
+                entry.key = keyTok.text;
+                entry.span = keyTok.span;
+                entry.value = parseTrainValue();
+                if (entry.value) entry.span = Span::merge(entry.span, entry.value->span);
+                if (match(TokenKind::Semicolon)) {
+                    entry.span = Span::merge(keyTok.span, previous().span);
+                } else {
+                    error(peek(), diag::syntaxError(),
+                          "expected ';' after setting '" + entry.key +
+                              "', found " + tokenDescription(peek()));
+                    synchronizeStatement();
+                }
+                block.entries.push_back(std::move(entry));
+                if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) {
+                    advance();
+                }
+                continue;
+            }
+        }
+        error(peek(), diag::syntaxError(),
+              "expected setting or nested block in '" + block.keyword +
+                  "', found " + tokenDescription(peek()));
+        advance();
+        synchronizeStatement();
+        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) advance();
+    }
+    if (match(TokenKind::RBrace)) {
+        block.span = Span::merge(block.span, previous().span);
+    } else {
+        error(peek(), diag::syntaxError(),
+              "expected '}' to close '" + block.keyword + "', found " +
+                  tokenDescription(peek()));
+    }
 }
 
 // ---- expressions ----------------------------------------------------------
 
 bool Parser::binaryOpFor(TokenKind kind, BinaryOp& op, int& precedence) const {
     switch (kind) {
-        case TokenKind::Star: op = BinaryOp::Mul; precedence = 70; return true;
-        case TokenKind::Slash: op = BinaryOp::Div; precedence = 70; return true;
-        case TokenKind::Percent: op = BinaryOp::Mod; precedence = 70; return true;
-        case TokenKind::Plus: op = BinaryOp::Add; precedence = 60; return true;
-        case TokenKind::Minus: op = BinaryOp::Sub; precedence = 60; return true;
-        case TokenKind::Less: op = BinaryOp::Less; precedence = 50; return true;
-        case TokenKind::LessEq: op = BinaryOp::LessEq; precedence = 50; return true;
-        case TokenKind::Greater: op = BinaryOp::Greater; precedence = 50; return true;
-        case TokenKind::GreaterEq: op = BinaryOp::GreaterEq; precedence = 50; return true;
-        case TokenKind::EqEq: op = BinaryOp::Eq; precedence = 45; return true;
-        case TokenKind::NotEq: op = BinaryOp::NotEq; precedence = 45; return true;
-        case TokenKind::AndAnd: op = BinaryOp::And; precedence = 40; return true;
-        case TokenKind::OrOr: op = BinaryOp::Or; precedence = 35; return true;
-        default:
-            precedence = 0;
-            return false;
+        case TokenKind::OrOr: op = BinaryOp::Or; precedence = 2; return true;
+        case TokenKind::AndAnd: op = BinaryOp::And; precedence = 3; return true;
+        case TokenKind::EqEq: op = BinaryOp::Eq; precedence = 4; return true;
+        case TokenKind::NotEq: op = BinaryOp::NotEq; precedence = 4; return true;
+        case TokenKind::Less: op = BinaryOp::Less; precedence = 5; return true;
+        case TokenKind::LessEq: op = BinaryOp::LessEq; precedence = 5; return true;
+        case TokenKind::Greater: op = BinaryOp::Greater; precedence = 5; return true;
+        case TokenKind::GreaterEq: op = BinaryOp::GreaterEq; precedence = 5; return true;
+        case TokenKind::Plus: op = BinaryOp::Add; precedence = 6; return true;
+        case TokenKind::Minus: op = BinaryOp::Sub; precedence = 6; return true;
+        case TokenKind::Star: op = BinaryOp::Mul; precedence = 7; return true;
+        case TokenKind::Slash: op = BinaryOp::Div; precedence = 7; return true;
+        case TokenKind::Percent: op = BinaryOp::Mod; precedence = 7; return true;
+        default: return false;
     }
 }
 
 ExprPtr Parser::parseExpression(int minPrecedence) {
-    ExprPtr left = parsePrefix();
-    for (;;) {
+    DepthGuard guard(*this, peek().span);
+    if (depthExceeded_) {
+        // Still consume one token to guarantee progress during recovery.
+        ExprPtr err = makeErrorExpr(peek().span);
+        if (!check(TokenKind::RParen) && !check(TokenKind::RBracket) &&
+            !check(TokenKind::RBrace) && !check(TokenKind::Semicolon) &&
+            !isAtEnd()) {
+            advance();
+        }
+        return err;
+    }
+    ExprPtr lhs = parseUnary();
+    while (!isAtEnd()) {
+        if (check(TokenKind::Question) && minPrecedence <= 1) {
+            Token q = advance();
+            ExprPtr thenExpr = parseExpression(0);
+            if (!expect(TokenKind::Colon, "':' in conditional expression")) {
+                return lhs;
+            }
+            ExprPtr elseExpr = parseExpression(1);
+            auto cond = std::make_shared<Expr>();
+            cond->kind = Expr::Kind::Conditional;
+            cond->lhs = lhs;
+            cond->rhs = thenExpr;
+            cond->third = elseExpr;
+            cond->span = Span::merge(Span::merge(lhs->span, q.span),
+                                     elseExpr ? elseExpr->span : q.span);
+            countNode(cond->span);
+            lhs = cond;
+            continue;
+        }
+        BinaryOp op;
+        int prec = 0;
+        if (!binaryOpFor(peek().kind, op, prec)) break;
+        if (prec < minPrecedence) break;
+        Token opTok = advance();
+        ExprPtr rhs = parseExpression(prec + 1);
+        auto bin = std::make_shared<Expr>();
+        bin->kind = Expr::Kind::Binary;
+        bin->binaryOp = op;
+        bin->lhs = lhs;
+        bin->rhs = rhs;
+        bin->span = Span::merge(lhs->span, rhs ? rhs->span : opTok.span);
+        countNode(bin->span);
+        lhs = bin;
+    }
+    return lhs;
+}
+
+ExprPtr Parser::parseUnary() {
+    if (check(TokenKind::Plus) || check(TokenKind::Minus) ||
+        check(TokenKind::Bang)) {
+        DepthGuard guard(*this, peek().span);
+        Token opTok = advance();
+        ExprPtr operand = parseUnary();
+        auto expr = std::make_shared<Expr>();
+        expr->kind = Expr::Kind::Unary;
+        if (opTok.kind == TokenKind::Plus) expr->unaryOp = UnaryOp::Pos;
+        else if (opTok.kind == TokenKind::Minus) expr->unaryOp = UnaryOp::Neg;
+        else expr->unaryOp = UnaryOp::Not;
+        expr->lhs = operand;
+        expr->span = Span::merge(opTok.span,
+                                 operand ? operand->span : opTok.span);
+        countNode(expr->span);
+        return expr;
+    }
+    return parsePostfix();
+}
+
+void Parser::parseCallArgs(std::vector<CallArg>& out) {
+    // '(' already consumed
+    while (!isAtEnd() && !check(TokenKind::RParen)) {
+        std::size_t before = pos_;
+        CallArg arg;
+        if (checkIdentifier(true) && peek(1).kind == TokenKind::Assign) {
+            Token nameTok = advance();
+            arg.name = nameTok.text;
+            advance(); // '='
+            arg.value = parseExpression();
+            arg.span = nameTok.span;
+            if (arg.value) arg.span = Span::merge(arg.span, arg.value->span);
+        } else {
+            arg.value = parseExpression();
+            arg.span = arg.value ? arg.value->span : peek().span;
+        }
+        out.push_back(std::move(arg));
+        if (match(TokenKind::Comma)) {
+            if (check(TokenKind::RParen)) break;
+            continue;
+        }
+        if (pos_ == before) advance();
+        break;
+    }
+}
+
+ExprPtr Parser::parseCallOrAttrSuffix(ExprPtr callee) {
+    auto call = std::make_shared<Expr>();
+    call->kind = Expr::Kind::Call;
+    call->base = callee;
+    if (callee && callee->kind == Expr::Kind::Ident) {
+        call->name = callee->name;
+        call->text = callee->name;
+    } else if (callee && callee->kind == Expr::Kind::Member) {
+        call->name = callee->name;
+    }
+    if (match(TokenKind::LParen)) {
+        call->hasParenArgs = true;
+        parseCallArgs(call->args);
+        if (!match(TokenKind::RParen)) {
+            error(peek(), diag::syntaxError(),
+                  "expected ')' after call arguments, found " +
+                      tokenDescription(peek()));
+        }
+    } else {
+        call->hasParenArgs = false;
+    }
+    if (check(TokenKind::LBrace)) {
+        call->hasAttrBlock = true;
+        parseAttributeBlock(call->attributes, "call");
+    }
+    call->span = callee ? callee->span : peek().span;
+    if (!call->args.empty() || call->hasAttrBlock) {
+        call->span = Span::merge(call->span, previous().span);
+    }
+    countNode(call->span);
+    return call;
+}
+
+ExprPtr Parser::parsePostfix() {
+    ExprPtr expr = parsePrimary();
+    while (!isAtEnd()) {
         if (check(TokenKind::LParen)) {
-            Span startSpan = Span::merge(left->span, current().span);
-            left = parseCall(left, startSpan);
+            expr = parseCallOrAttrSuffix(expr);
             continue;
         }
         if (check(TokenKind::Dot)) {
-            advance(); // '.'
-            if (!check(TokenKind::Identifier) &&
-                !isTypeNameToken(current().kind)) {
-                error(current(), "PARSE002",
-                      "expected member name after '.'");
-                auto err = makeErrorExpr(
-                    makeSpan(left->span.begin, previous().span.end));
-                left = err;
-                continue;
-            }
-            Token member = advance();
-            auto node = std::make_shared<Expr>();
-            node->kind = Expr::Kind::Member;
-            node->base = left;
-            node->name = member.text;
-            node->text = member.text;
-            node->span = makeSpan(left->span.begin, member.span.end);
-            left = node;
+            Token dot = advance();
+            std::string member = expectIdentifierText("member name after '.'", true);
+            auto mem = std::make_shared<Expr>();
+            mem->kind = Expr::Kind::Member;
+            mem->base = expr;
+            mem->name = member;
+            mem->text = member;
+            mem->span = Span::merge(expr ? expr->span : dot.span, previous().span);
+            countNode(mem->span);
+            expr = mem;
             continue;
         }
         if (check(TokenKind::LBracket)) {
-            advance(); // '['
-            skipNewlines();
-            ExprPtr idx = parseExpression(0);
-            if (!expect(TokenKind::RBracket, "']' after index expression")) {
-                if (!isExpressionDelimiter(current().kind)) advance();
-            }
-            auto node = std::make_shared<Expr>();
-            node->kind = Expr::Kind::Index;
-            node->base = left;
-            node->index = idx;
-            node->span = makeSpan(left->span.begin, previous().span.end);
-            left = node;
+            Token lb = advance();
+            ExprPtr index = parseExpression();
+            expect(TokenKind::RBracket, "']' after index expression");
+            auto idx = std::make_shared<Expr>();
+            idx->kind = Expr::Kind::Index;
+            idx->base = expr;
+            idx->index = index;
+            idx->span = Span::merge(expr ? expr->span : lb.span, previous().span);
+            countNode(idx->span);
+            expr = idx;
             continue;
         }
-        if (check(TokenKind::Question) && minPrecedence <= 20) {
-            advance(); // '?'
-            skipNewlines();
-            ExprPtr thenExpr = parseExpression(0);
-            if (!expect(TokenKind::Colon, "':' in conditional expression")) {
-                // Continue with an error branch.
-            }
-            skipNewlines();
-            ExprPtr elseExpr = parseExpression(20);
-            auto node = std::make_shared<Expr>();
-            node->kind = Expr::Kind::Conditional;
-            node->lhs = left;
-            node->rhs = thenExpr;
-            node->third = elseExpr;
-            node->span = makeSpan(left->span.begin, elseExpr->span.end);
-            left = node;
-            continue;
-        }
-
-        BinaryOp op = BinaryOp::Add;
-        int precedence = 0;
-        if (!binaryOpFor(current().kind, op, precedence)) break;
-        if (precedence < minPrecedence) break;
-        advance(); // operator
-        skipNewlines();
-        ExprPtr right = parseExpression(precedence + 1);
-        auto node = std::make_shared<Expr>();
-        node->kind = Expr::Kind::Binary;
-        node->binaryOp = op;
-        node->lhs = left;
-        node->rhs = right;
-        node->span = makeSpan(left->span.begin, right->span.end);
-        left = node;
-    }
-    return left;
-}
-
-ExprPtr Parser::parsePrefix() {
-    if (isAtEnd()) {
-        error(current(), "PARSE001", "unexpected end of file in expression");
-        return makeErrorExpr(current().span);
-    }
-    const Token tok = current();
-    switch (tok.kind) {
-        case TokenKind::Number: {
-            advance();
-            if (tok.isFloat) {
-                return makeFloatExpr(tok.floatValue, tok.text, tok.suffix,
-                                     tok.span);
-            }
-            return makeIntExpr(tok.intValue, tok.text, tok.suffix, tok.span);
-        }
-        case TokenKind::String:
-            advance();
-            return makeStringExpr(tok.value, tok.span);
-        case TokenKind::KwTrue:
-            advance();
-            return makeBoolExpr(true, tok.span);
-        case TokenKind::KwFalse:
-            advance();
-            return makeBoolExpr(false, tok.span);
-        case TokenKind::KwNull:
-            advance();
-            return makeNullExpr(tok.span);
-        case TokenKind::Identifier: {
-            if (tok.text == "shape" &&
-                peek(1).kind == TokenKind::LBracket) {
-                advance(); // 'shape'
-                return parseShapeLiteral(tok.span);
-            }
-            advance();
-            return makeIdentExpr(tok.text, tok.span);
-        }
-        case TokenKind::KwInt:
-        case TokenKind::KwFloat:
-        case TokenKind::KwBool:
-        case TokenKind::KwString:
-        case TokenKind::KwTensor: {
-            advance();
-            return makeIdentExpr(tok.text, tok.span);
-        }
-        case TokenKind::Minus:
-        case TokenKind::Plus:
-        case TokenKind::Bang: {
-            advance();
-            skipNewlines();
-            UnaryOp op = UnaryOp::Neg;
-            if (tok.kind == TokenKind::Plus) op = UnaryOp::Pos;
-            if (tok.kind == TokenKind::Bang) op = UnaryOp::Not;
-            ExprPtr operand = parseExpression(80);
-            auto node = std::make_shared<Expr>();
-            node->kind = Expr::Kind::Unary;
-            node->unaryOp = op;
-            node->lhs = operand;
-            node->span = makeSpan(tok.span.begin, operand->span.end);
-            return node;
-        }
-        case TokenKind::LParen:
-            return parseTupleOrGroup();
-        case TokenKind::LBracket:
-            return parseListLiteral();
-        default: {
-            error(current(), "PARSE001",
-                  std::string("unexpected token ") +
-                      tokenKindName(current().kind) + " in expression");
-            if (!isExpressionDelimiter(current().kind)) {
-                Token bad = advance();
-                return makeErrorExpr(bad.span);
-            }
-            return makeErrorExpr(current().span);
-        }
-    }
-}
-
-ExprPtr Parser::parseCall(ExprPtr callee, const Span& startSpan) {
-    auto node = std::make_shared<Expr>();
-    node->kind = Expr::Kind::Call;
-    node->base = callee;
-    advance(); // '('
-    while (!check(TokenKind::RParen) && !isAtEnd()) {
-        skipNewlines();
-        if (check(TokenKind::RParen)) break;
-        if (match(TokenKind::Comma)) continue;
-        CallArg arg;
-        Position argStart = current().span.begin;
-        bool named = false;
-        if ((check(TokenKind::Identifier) || isTypeNameToken(current().kind)) &&
-            (peek(1).kind == TokenKind::Assign ||
-             peek(1).kind == TokenKind::Colon)) {
-            Token nameTok = advance();
-            advance(); // '=' or ':'
-            skipNewlines();
-            arg.name = nameTok.text;
-            named = true;
-        }
-        arg.value = parseExpression(0);
-        arg.span = makeSpan(argStart, arg.value ? arg.value->span.end
-                                                : previous().span.end);
-        node->args.push_back(std::move(arg));
-        (void)named;
-        if (match(TokenKind::Comma)) continue;
-        if (check(TokenKind::RParen)) break;
-        error(current(), "PARSE008",
-              "expected ',' or ')' in argument list, found " +
-                  std::string(tokenKindName(current().kind)));
-        while (!check(TokenKind::Comma) && !check(TokenKind::RParen) &&
-               !isAtEnd() && !check(TokenKind::Newline)) {
-            advance();
-        }
-        if (match(TokenKind::Comma)) continue;
         break;
     }
-    expect(TokenKind::RParen, "')' to close argument list");
-    node->span = makeSpan(startSpan.begin, previous().span.end);
-    return node;
+    return expr;
 }
 
-ExprPtr Parser::parseTupleOrGroup() {
-    Span startSpan = current().span;
-    advance(); // '('
-    if (match(TokenKind::RParen)) {
-        auto node = std::make_shared<Expr>();
-        node->kind = Expr::Kind::Tuple;
-        node->span = makeSpan(startSpan.begin, previous().span.end);
-        return node;
+ExprPtr Parser::parsePrimary() {
+    const Token& tok = peek();
+    if (tok.kind == TokenKind::Number) {
+        Token t = advance();
+        ExprPtr expr = t.isFloat
+            ? makeFloatExpr(t.floatValue, t.text, t.span)
+            : makeIntExpr(t.intValue, t.text, t.span);
+        countNode(t.span);
+        return expr;
     }
-    ExprPtr first = parseExpression(0);
-    if (!check(TokenKind::Comma)) {
-        if (!expect(TokenKind::RParen, "')' to close grouped expression")) {
-            // best-effort: keep grouped value
+    if (tok.kind == TokenKind::String) {
+        Token t = advance();
+        ExprPtr expr = makeStringExpr(t.value, t.span);
+        countNode(t.span);
+        return expr;
+    }
+    if (tok.kind == TokenKind::KwTrue || tok.kind == TokenKind::KwFalse) {
+        Token t = advance();
+        ExprPtr expr = makeBoolExpr(t.kind == TokenKind::KwTrue, t.span);
+        countNode(t.span);
+        return expr;
+    }
+    if (tok.kind == TokenKind::KwNull) {
+        Token t = advance();
+        ExprPtr expr = makeNullExpr(t.span);
+        countNode(t.span);
+        return expr;
+    }
+    if (tok.kind == TokenKind::DType || tok.kind == TokenKind::Identifier) {
+        Token t = advance();
+        ExprPtr expr = makeIdentExpr(t.text, t.span);
+        countNode(t.span);
+        return expr;
+    }
+    if (tok.kind == TokenKind::LParen) {
+        Token lp = advance();
+        ExprPtr inner = parseExpression();
+        if (!match(TokenKind::RParen)) {
+            error(peek(), diag::syntaxError(),
+                  "expected ')' to close parenthesized expression, found " +
+                      tokenDescription(peek()));
         }
-        return first;
-    }
-    auto node = std::make_shared<Expr>();
-    node->kind = Expr::Kind::Tuple;
-    node->elements.push_back(first);
-    while (match(TokenKind::Comma)) {
-        if (check(TokenKind::RParen)) break;
-        node->elements.push_back(parseExpression(0));
-    }
-    expect(TokenKind::RParen, "')' to close tuple");
-    node->span = makeSpan(startSpan.begin, previous().span.end);
-    return node;
-}
-
-ExprPtr Parser::parseListLiteral() {
-    Span startSpan = current().span;
-    advance(); // '['
-    auto node = std::make_shared<Expr>();
-    node->kind = Expr::Kind::List;
-    while (!check(TokenKind::RBracket) && !isAtEnd()) {
-        if (match(TokenKind::Comma)) continue;
-        ExprPtr elem = parseExpression(0);
-        node->elements.push_back(elem);
-        if (match(TokenKind::Comma)) continue;
-        if (check(TokenKind::RBracket)) break;
-        error(current(), "PARSE008",
-              "expected ',' or ']' in list literal, found " +
-                  std::string(tokenKindName(current().kind)));
-        while (!check(TokenKind::Comma) && !check(TokenKind::RBracket) &&
-               !isAtEnd() && !check(TokenKind::Newline)) {
-            advance();
+        if (inner && inner->kind != Expr::Kind::Error) {
+            inner->span = Span::merge(lp.span, previous().span);
         }
-        if (match(TokenKind::Comma)) continue;
-        break;
+        return inner;
     }
-    expect(TokenKind::RBracket, "']' to close list literal");
-    node->span = makeSpan(startSpan.begin, previous().span.end);
-    return node;
-}
-
-ExprPtr Parser::parseShapeLiteral(const Span& startSpan) {
-    auto node = std::make_shared<Expr>();
-    node->kind = Expr::Kind::Shape;
-    if (!expect(TokenKind::LBracket, "'[' after 'shape'")) {
-        node->span = makeSpan(startSpan.begin, previous().span.end);
-        return node;
-    }
-    while (!check(TokenKind::RBracket) && !isAtEnd()) {
-        if (match(TokenKind::Comma)) continue;
-        node->elements.push_back(parseExpression(0));
-        if (match(TokenKind::Comma)) continue;
-        if (check(TokenKind::RBracket)) break;
-        error(current(), "PARSE008",
-              "expected ',' or ']' in shape expression, found " +
-                  std::string(tokenKindName(current().kind)));
-        while (!check(TokenKind::Comma) && !check(TokenKind::RBracket) &&
-               !isAtEnd() && !check(TokenKind::Newline)) {
-            advance();
-        }
-        if (match(TokenKind::Comma)) continue;
-        break;
-    }
-    expect(TokenKind::RBracket, "']' to close shape expression");
-    node->span = makeSpan(startSpan.begin, previous().span.end);
-    return node;
-}
-
-// ---- statements -----------------------------------------------------------
-
-StmtPtr Parser::parseStatement() {
-    StmtPtr stmt = std::make_shared<Stmt>();
-    Position start = current().span.begin;
-
-    if (match(TokenKind::KwLet) || match(TokenKind::KwConst)) {
-        Token kw = previous();
-        stmt->kind = Stmt::Kind::Let;
-        stmt->isConst = kw.kind == TokenKind::KwConst;
-        stmt->name = expectIdentifierText("variable name");
-        if (!match(TokenKind::Assign)) {
-            error(current(), "PARSE002",
-                  "expected '=' after variable name '" + stmt->name + "'");
-            synchronizeStatement();
+    if (tok.kind == TokenKind::LBracket) {
+        Token lb = advance();
+        auto list = std::make_shared<Expr>();
+        list->kind = Expr::Kind::List;
+        list->span = lb.span;
+        parseInlineElements(list->elements);
+        if (match(TokenKind::RBracket)) {
+            list->span = Span::merge(lb.span, previous().span);
         } else {
-            skipNewlines();
-            stmt->value = parseExpression(0);
+            error(peek(), diag::syntaxError(),
+                  "expected ']' to close list literal, found " +
+                      tokenDescription(peek()));
         }
-        stmt->span = makeSpan(start, previous().span.end);
-        consumeStatementEnd("variable declaration");
-        return stmt;
+        countNode(list->span);
+        return list;
     }
-    if (match(TokenKind::KwIf)) {
-        stmt->kind = Stmt::Kind::If;
-        stmt->condition = parseExpression(0);
-        stmt->thenStmt = parseStatementOrBlock();
-        if (match(TokenKind::KwElse)) {
-            stmt->elseStmt = parseStatementOrBlock();
-        }
-        stmt->span = makeSpan(start, previous().span.end);
-        return stmt;
+    if (tok.kind == TokenKind::Question) {
+        Token q = advance();
+        return makeWildcardExpr(q.span);
     }
-    if (match(TokenKind::KwWhile)) {
-        stmt->kind = Stmt::Kind::While;
-        stmt->condition = parseExpression(0);
-        stmt->body = parseStatementOrBlock();
-        stmt->span = makeSpan(start, previous().span.end);
-        return stmt;
+    // Error recovery: do not consume closing delimiters.
+    error(tok, diag::syntaxError(),
+          "expected expression, found " + tokenDescription(tok));
+    if (tok.kind != TokenKind::RParen && tok.kind != TokenKind::RBracket &&
+        tok.kind != TokenKind::RBrace && tok.kind != TokenKind::Comma &&
+        tok.kind != TokenKind::Semicolon && tok.kind != TokenKind::Colon &&
+        tok.kind != TokenKind::Eof) {
+        advance();
     }
-    if (match(TokenKind::KwFor)) {
-        stmt->kind = Stmt::Kind::For;
-        stmt->loopVar = expectIdentifierText("loop variable");
-        if (!expect(TokenKind::KwIn, "'in' in for loop")) {
-            synchronizeStatement();
-        }
-        stmt->iterable = parseExpression(0);
-        stmt->body = parseStatementOrBlock();
-        stmt->span = makeSpan(start, previous().span.end);
-        return stmt;
-    }
-    if (match(TokenKind::KwReturn)) {
-        stmt->kind = Stmt::Kind::Return;
-        if (!check(TokenKind::Semicolon) && !check(TokenKind::Newline) &&
-            !check(TokenKind::RBrace) && !isAtEnd()) {
-            stmt->expr = parseExpression(0);
-        }
-        stmt->span = makeSpan(start, previous().span.end);
-        consumeStatementEnd("return statement");
-        return stmt;
-    }
-    if (check(TokenKind::LBrace)) {
-        return parseBlockStatement();
-    }
-
-    ExprPtr lhs = parseExpression(0);
-    if (match(TokenKind::Assign)) {
-        skipNewlines();
-        stmt->kind = Stmt::Kind::Assign;
-        stmt->target = lhs;
-        stmt->value = parseExpression(0);
-    } else {
-        stmt->kind = Stmt::Kind::Expr;
-        stmt->expr = lhs;
-    }
-    stmt->span = makeSpan(start, previous().span.end);
-    consumeStatementEnd("statement");
-    return stmt;
-}
-
-StmtPtr Parser::parseBlockStatement() {
-    auto block = std::make_shared<Stmt>();
-    block->kind = Stmt::Kind::Block;
-    Position start = current().span.begin;
-    if (!expect(TokenKind::LBrace, "'{' to start block")) {
-        block->span = makeSpan(start, previous().span.end);
-        return block;
-    }
-    for (;;) {
-        skipSeparators();
-        if (check(TokenKind::RBrace) || isAtEnd()) break;
-        std::size_t before = pos_;
-        StmtPtr stmt = parseStatement();
-        if (stmt) block->statements.push_back(std::move(stmt));
-        if (pos_ == before && !isAtEnd() && !check(TokenKind::RBrace)) {
-            advance();
-        }
-    }
-    expect(TokenKind::RBrace, "'}' to close block");
-    block->span = makeSpan(start, previous().span.end);
-    return block;
-}
-
-StmtPtr Parser::parseStatementOrBlock() {
-    if (check(TokenKind::LBrace)) return parseBlockStatement();
-    if (isAtEnd()) {
-        error(current(), "PARSE002", "expected statement or block");
-        auto s = std::make_shared<Stmt>();
-        s->kind = Stmt::Kind::Expr;
-        s->expr = makeErrorExpr(current().span);
-        s->span = current().span;
-        return s;
-    }
-    return parseStatement();
+    return makeErrorExpr(tok.span);
 }
 
 Program Parser::parse(std::vector<Token> tokens, std::string fileName,
-                      DiagnosticBag& diagnostics) {
-    Parser parser(std::move(tokens), std::move(fileName), diagnostics);
+                      DiagnosticBag& diagnostics, ParserOptions options) {
+    Parser parser(std::move(tokens), std::move(fileName), diagnostics, options);
     return parser.parseProgram();
 }
 
