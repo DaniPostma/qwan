@@ -667,4 +667,121 @@ installed without generating or invoking the binary at shell startup.
   other files. Missing completion assets in an artifact are a packaging
   defect (warning if optional, integrity failure if declared in manifest).
 
+---
+
+## 7. Options, version pinning, and idempotency
+
+### 7.1 Installer option surface
+
+The shell installer and the product update command share names and semantics
+where they overlap. Required install-time options:
+
+| Option | Environment | Meaning |
+|---|---|---|
+| `--prefix DIR` | `QWAN_PREFIX` | Install prefix; default `$HOME/.local`. |
+| `--bin-dir DIR` | `QWAN_BIN_DIR` | Executable dir; default `$PREFIX/bin`. |
+| `--data-dir DIR` | `QWAN_DATA_DIR` | User data dir; default XDG data `qwan`. |
+| `--config-dir DIR` | `QWAN_CONFIG_DIR` | User config dir; default XDG config `qwan`. |
+| `--state-dir DIR` | `QWAN_STATE_DIR` | User state dir; default XDG state `qwan`. |
+| `--cache-dir DIR` | `QWAN_CACHE_DIR` | User cache dir; default XDG cache `qwan`. |
+| `--version VER` | `QWAN_VERSION` | Exact release version to install. Without a value, prints the installer version and exits 0. `latest` resolves once via the signed release manifest. |
+| `--channel stable\|beta` | `QWAN_CHANNEL` | Release channel; default `stable`. Cannot combine with an exact `--version` except to validate channel eligibility. |
+| `--release-url URL` | `QWAN_RELEASE_URL` | Release base (HTTPS or local directory/`file://`). |
+| `--artifact-url URL\|PATH` | `QWAN_ARTIFACT_URL` | Exact artifact source; overrides computed name/base. |
+| `--asset NAME` | `QWAN_ASSET_NAME` | Artifact base filename under release base. |
+| `--checksum-url URL\|PATH` | `QWAN_CHECKSUMS_URL` | Checksum file source; default `<release-base>/SHA256SUMS`. |
+| `--sha256 HEX` | `QWAN_SHA256` | Pinned artifact SHA-256. |
+| `--trusted-keys FILE` | `QWAN_TRUSTED_KEYS` | Public-key trust store for signature verification. |
+| `--require-signature` | `QWAN_REQUIRE_SIGNATURE=1` | Require valid signature even for local artifacts. |
+| `--no-signature` | `QWAN_NO_SIGNATURE=1` | Explicit unsigned local override; checksum still required. |
+| `--no-modify-path` | `QWAN_NO_MODIFY_PATH=1` | Skip shell rc PATH edits; print instructions. |
+| `--no-completions` | `QWAN_NO_COMPLETIONS=1` | Do not install/activate completion integration. |
+| `--rc-file PATH` | `QWAN_RC_FILE` | Explicit rc file target (repeatable); overrides shell detection. |
+| `--upgrade`, `--update` | — | Upgrade/reinstall existing install (default behavior when an install exists). |
+| `--force` | — | Repair/replace an existing version even if files were modified; verify first. |
+| `--allow-downgrade` | — | Permit installing an older version than the active one. |
+| `--rollback` | — | Activate the previously installed version; no download. |
+| `--dry-run`, `-n` | — | Print plan; zero filesystem/network mutation. |
+| `--uninstall` | — | Remove installer-owned installation per Section 9. |
+| `--yes`, `-y` | — | Non-interactive confirmation acceptance where needed. |
+| `--verbose`, `-v` / `--debug` | — | Human diagnostics; never prints secrets; debug may trace shell commands. |
+| `--json` | — | Machine-readable plan/result for automation where supported. |
+| `--help`, `-h` | — | Usage. |
+
+`--version` with no value printing installer version is a compatibility
+behavior; automation selecting a release MUST use `--version=VER` or pass a
+value to avoid ambiguity.
+
+Rules:
+
+- CLI flags override environment variables; explicit directory flags
+  override derived defaults. Environment values are parsed strictly: an empty
+  value is treated as unset unless the option is a path where empty is a
+  usage error. Boolean environment values accept `1/0/true/false` only.
+- `--no-signature` and `--require-signature` are mutually exclusive (exit 2).
+- `--rollback` with `--version`/`--artifact-url`/`--sha256` is a usage error
+  (exit 2). `--rollback` only activates a locally retained verified version.
+- Unknown options, missing option values, empty paths, relative system
+  prefixes, and conflicting options fail with exit 2 before any mutation.
+- Secrets are never accepted as flags or persisted. URLs containing userinfo
+  are rejected; query strings in recorded source metadata are redacted.
+
+### 7.2 Version selection and pinning
+
+- A normal install selects a **specific immutable version**. The bootstrap
+  script embeds a default release version and trust keys; absent
+  `--version`/`QWAN_VERSION`, the installer installs that exact default and
+  records both version and artifact SHA-256 in the manifest/state.
+- `--version latest` (or `--channel beta` with latest resolution) queries the
+  signed release manifest once, resolves to an exact version plus artifact
+  digest, and records that resolved version; it MUST reject unsigned or
+  ambiguous channel pointers. Resolution is never repeated mid-install.
+- Version syntax is SemVer 2.0 excluding build metadata as an ordering key:
+  `MAJOR.MINOR.PATCH` with optional `-prerelease`. Leading `v` is accepted on
+  input and stripped. Wildcards/ranges are not accepted for pinning.
+- `--channel` membership is checked against the signed release manifest. An
+  exact version not present in the channel or with no artifact for the
+  detected platform fails with exit `4`, not a fallback to another version.
+- Upgrade/downgrade ordering uses SemVer precedence. Equal version with equal
+  digest is an idempotent reinstall/no-op; equal version with a different
+  digest is an integrity/conflict failure unless `--force` is given and the
+  new digest is explicitly verified. Downgrade requires
+  `--allow-downgrade` and is recorded in state history.
+- Version directories are immutable after commit. Reinstalling a version
+  with a different digest MUST use `--force` to replace its directory
+  through a new staged transaction; without `--force` it fails before
+  activation.
+- State records the exact requested selector (`2.0.0`, `latest`), resolved
+  version, channel, artifact digest, key fingerprint, and timestamp. The
+  resolved fields are authoritative for rollback and uninstall.
+
+### 7.3 Idempotency
+
+A repeated invocation with identical effective options, target version,
+artifact digest, and PATH/completion choices MUST converge:
+
+- If the active version, digest, launchers, completion assets, manifest, and
+  managed rc blocks already match, the installer performs no writes to the
+  payload/configuration (except an optional informational state refresh) and
+  exits `0` with a message such as `qwan-studio 2.0.0 is already installed`.
+- Reproduced files are byte-identical and permission-identical. No duplicate
+  version directories, staging dirs, backups, PATH blocks, completion blocks,
+  manifest entries, or completions files are created.
+- Replaced shell rc blocks are updated in place using marker matching; files
+  with unchanged content are not rewritten (preserving mtime).
+- If installed files for the active version were modified or deleted, a
+  normal rerun detects the drift before activation and fails with exit `8`
+  unless `--force` repairs/reinstalls from the verified artifact. It MUST NOT
+  silently treat modified files as healthy.
+- A no-op reinstall MUST still confirm the launcher resolves within the
+  managed version directory and that ownership manifest/state are consistent.
+  If state is missing but a valid managed current version exists, the
+  installer reconstructs state from payload manifest + symlink inspection
+  only if integrity checks pass; otherwise it requires `--force` and backs up
+  the unknown state.
+- Concurrent installers are serialized by the lock in Section 8.1; a second
+  process that cannot acquire the lock fails with exit `5` (busy) rather than
+  corrupting state.
+
+
 
