@@ -3,67 +3,88 @@
 ```text
 QWAN/
 ├── README.md
-├── Makefile                 primary build (no dependencies)
+├── ROADMAP.md               architecture roadmap and wave status
+├── Makefile                 primary C++17 + pthread build
 ├── CMakeLists.txt           optional CMake build + install/export
-├── qwan.pc.in               pkg-config template for the dependency
+├── qwan.pc.in               pkg-config template
 ├── VERSION
 ├── .gitignore
 ├── cmake/
-│   └── qwanConfig.cmake.in  CMake package config template
-├── include/qwan/
-│   ├── qbin.hpp             public Model API + .qbin format records
-│   └── qbin_c.h             C API for bindings
+│   ├── qwanConfig.cmake.in  CMake package template
+│   └── qwanConfigVersion.cmake.in
+├── include/qbin/            public qbin v2 + runtime headers (agents A02/A14)
 ├── src/
-│   └── qwan_runtime.cpp     libqwan: mmap loader, BM25, planner
-├── tools/
-│   ├── qwan_compile.cpp     dataset -> .qbin compiler
-│   └── qwan_studio.cpp      compile-side CLI + terminal app
-├── examples/
-│   ├── embed.cpp            single-file embedding example
-│   └── consumer/            find_package(qwan) example project
-├── tests/
-│   └── smoke.sh             end-to-end compile + inspect test
+│   ├── qbin/                format core, writer/reader, index, tensor/graph stores
+│   ├── tokenizer/           self-based tokenizer
+│   ├── compiler/
+│   │   ├── frontend/        declarative spec parser
+│   │   ├── ir/              neural IR + passes
+│   │   ├── backend/         qbin v2 emission
+│   │   └── main.cpp         qwan-compile entry point (or *_main.cpp)
+│   ├── runtime/
+│   │   ├── dense/           dense kernels
+│   │   ├── ops/             runtime ops
+│   │   ├── attention/       attention kernels
+│   │   ├── loader/          loader + scheduler
+│   │   └── main.cpp         qwan-run bridge/CLI entry (or cli/, bridge/)
+│   └── train/               self-based training loop
+├── studio/                  rebuilt TypeScript/HTML studio (no checked-in deps)
+├── examples/                optional consumer/embedding examples
+├── tests/                   smoke and end-to-end tests
 ├── docs/
-│   ├── QBIN_FORMAT.md       binary format and API
+│   ├── ARCHITECTURE.md      self-based design and data flow
 │   ├── DEPENDENCY.md        install and consume libqwan
-│   ├── GATEWAY.md           optional external review, disabled by default
-│   └── STRUCTURE.md         this file
-├── config/
-│   └── gateway.example.json optional, disabled
-├── compiled/                generated .qbin models (gitignored)
+│   ├── STRUCTURE.md         this file
+│   ├── ROADMAP.md           pointer to ../ROADMAP.md
+│   ├── spec/                authoritative specs (A01)
+│   └── swarm/               claims, coordination, agent reports
+├── compiled/                generated .qbin banks (gitignored)
 ├── build/                   generated objects/binaries (gitignored)
-├── apps/qwan-llm/           separate experimental CLI (not in the dataset)
-└── dataset/                 input corpus
-    ├── data/                corpus, expanded, dialogue, python
-    ├── reasoning/           math, thinking, traces, specs
-    ├── personality/         persona, patterns, memory rules
-    └── metadata/            pins, manifests, licenses, provenance
+└── dataset/                 local input corpus (gitignored)
 ```
 
-## Commands
+The legacy v1 headers (`include/qwan/`), runtime/compiler/bridge sources under
+`src/qwan_*` and `tools/`, old Python TUI studio under `cli/`, experimental
+`apps/qwan-llm/` app, and obsolete v1 docs were purged during the A20
+integration pass. Local ignored directories (dataset, models, third_party,
+compiled, build, caches) are intentionally left on disk and out of git.
+
+## Build targets
 
 ```sh
-make -j                 # libqwan.a + build/qwan-studio
-make install            # CLI + library + headers + pkg-config
-make qbin               # full dataset -> compiled/qwan.qbin
-make test               # smoke test + selftest when a model exists
-make example            # build/examples/embed.cpp
-make tree               # print the project tree
-make organize           # dry-run tree cleanup
-make organize-apply     # perform safe root-file moves
+make -j                 # libqwan.a + build/qwan-compile + build/qwan-run
+make lib                # static library only
+make compiler           # build/qwan-compile
+make run                # build/qwan-run
+make qbin               # dataset -> compiled/qwan.qbin
+make test               # runs tests/smoke.sh when present
+make example            # builds examples/embed.cpp when present
+make install-sys PREFIX="$HOME/.local"
+make uninstall-sys PREFIX="$HOME/.local"
+make clean
 ```
+
+CMake mirrors the same targets and install layout. The Makefile discovers
+sources with wildcards over the planned directories:
+
+- library: `src/qbin/**`, `src/tokenizer/**`, `src/compiler/{frontend,ir,backend}/**`,
+  `src/runtime/{dense,ops,attention,loader}/**`, `src/train/**` (excluding
+  `main.cpp` / `*_main.cpp`),
+- `qwan-compile`: compiler `main.cpp` / `*_main.cpp`,
+- `qwan-run`: runtime `main.cpp` / `*_main.cpp` or `src/runtime/{cli,bridge}/**`.
+
+Build requirements are a C++17 compiler, pthreads, and GNU make or CMake ≥ 3.16.
+The studio is plain TypeScript/HTML with no build dependency checked into the
+repository.
 
 ## Rules
 
-- `qwan-studio` is compile-side only. Querying belongs in `libqwan`.
-- `dataset/` is input data. The organizer never touches it.
-- New content goes under `dataset/data/`; reasoning data under
-  `dataset/reasoning/`; replies and tone under `dataset/personality/`;
-  manifests, pins, licenses, and provenance under `dataset/metadata/`.
-- Every manifest path is relative to `dataset/`.
-- `build/` and `compiled/` are generated. They are safe to delete.
-- New runtime code goes in `src/`, public headers in `include/qwan/`.
-- New command-line tools go in `tools/`.
-- New documentation goes in `docs/`.
-- `qwan-studio organize` only moves clearly misplaced root files, never
-  overwrites, and defaults to a dry run.
+- No external model or inference runtime may be added; implementation remains
+  self-based and in-repo.
+- Public headers belong under `include/qbin/`; implementation belongs under the
+  claimed `src/` module directories.
+- `dataset/`, `models/`, `third_party/`, `compiled/`, and `build/` are local or
+  generated and never committed.
+- Spec authority lives in `docs/spec/`; docs here describe layout, build, and
+  data flow without overriding the specs.
+- `docs/swarm/` is the coordination ledger for path ownership and handoffs.

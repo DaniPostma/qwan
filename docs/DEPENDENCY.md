@@ -1,37 +1,42 @@
-# Using `.qbin` as a dependency
+# Using QWAN as a dependency
 
-There are two separate pieces:
+QWAN is split into two parts:
 
 | Piece | What it is |
 | --- | --- |
-| `qwan-studio` | The compile-side CLI/app. Builds and validates `.qbin` files. |
-| `libqwan` + headers | The runtime dependency. Consumes `.qbin` from your own program. |
+| `qwan-compile` / `qwan-run` | Compiler-side CLI (declarative spec -> qbin v2) and runtime bridge/CLI. |
+| `libqwan` + `include/qbin/` | Runtime dependency. Loads and executes a qbin v2 bank inside your own C++17 program. |
 
-Nothing in the dependency requires the dataset, the compiler, or a network
-connection. You give it a `.qbin` path and it opens it with `mmap`.
+Nothing in the runtime dependency requires the original dataset, the compiler,
+a network connection, an external inference runtime, or downloaded model
+weights. You give `libqwan` a qbin v2 path and it maps/loads it locally.
 
 ## Install it anywhere
 
 ```sh
-make install PREFIX="$HOME/.local"
+make install-sys PREFIX="$HOME/.local"
 # or:
 cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
 cmake --build build -j
 cmake --install build
 ```
 
-This installs:
-
-```text
-$PREFIX/bin/qwan-studio
-$PREFIX/lib/libqwan.a
-$PREFIX/lib/pkgconfig/qwan.pc
-$PREFIX/include/qwan/qbin.hpp
-$PREFIX/include/qwan/qbin_c.h
-```
-
 `PREFIX` can be any directory — a project-local vendor folder, `~/.local`,
 `/usr/local`, a sysroot, etc. Use `DESTDIR` for packaging.
+
+The install layout is:
+
+```text
+$PREFIX/bin/qwan-compile
+$PREFIX/bin/qwan-run
+$PREFIX/lib/libqwan.a
+$PREFIX/lib/pkgconfig/qwan.pc
+$PREFIX/lib/cmake/qwan/qwanConfig.cmake
+$PREFIX/include/qbin/...
+```
+
+The install targets are wired for the new source tree; they require the
+compiler/runtime/library sources from the swarm build-out to be present.
 
 ## Use it (pkg-config)
 
@@ -52,41 +57,29 @@ If you installed to a non-standard prefix:
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$HOME/.local"
 ```
 
-An example consumer lives in `examples/consumer/`.
-
 ## Use it (no build system)
 
 ```sh
 g++ -std=c++17 -I"$HOME/.local/include" app.cpp \
-    "$HOME/.local/lib/libqwan.a" -lm -o app
+    "$HOME/.local/lib/libqwan.a" -pthread -o app
 ```
 
-## API sketch
+## API surface
 
-```cpp
-#include <qwan/qbin.hpp>
+The public headers live under `include/qbin/` as the format-core and runtime
+agents land them. The intended shape is:
 
-std::string error;
-auto model = qwan::Model::open("model.qbin", error);
-if (!model) { /* error */ }
+- open/load a qbin v2 bank from a path,
+- inspect metadata, sections, tokenizer, graph, and tensor summaries,
+- execute/query through the runtime executor and session state.
 
-std::cout << model->inspect();       // counts and sections
-std::cout << model->ask("prompt");   // retrieve/plan from the compiled bank
-```
-
-The C API is in `qwan/qbin_c.h` for other languages/bindings:
-
-```c
-void* m = qwan_open("model.qbin");
-char* answer = qwan_ask(m, "prompt");
-qwan_free(answer);
-qwan_close(m);
-```
+The C++ API, optional C bindings if provided, and binary layout are specified
+under `docs/spec/` (`qbin-v2.md` is the format authority). No legacy v1
+headers are installed or supported.
 
 ## Notes
 
-- The runtime is a compiled retrieval + symbolic planning engine, not a
-  transformer.
-- One `Model` per thread. Session memory is per instance (`reset()`,
-  `topic()`, `turns()`).
-- The `.qbin` format is documented in `docs/QBIN_FORMAT.md`.
+- Runtime requirements are standard C++17 and pthreads only.
+- A qbin v2 bank is self-contained; there is no server and no dataset path
+  needed at query time.
+- The design and data flow are described in `docs/ARCHITECTURE.md`.
