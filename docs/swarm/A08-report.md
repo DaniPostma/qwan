@@ -1,205 +1,136 @@
-# A08 Report — Design Glyphs / Icon Set (Run 2)
+# A08 Report — Kernel Fusion / SIMD / iGPU Offload (Run 3)
 
 ## Scope
 
-Delivered a self-contained Python glyph/icon package for the QWAN CLI under
-`cli/src/design/glyphs/`. It provides the custom glyph catalog, ASCII fallback
-for every glyph, opt-in nerd-font mappings, Unicode width tables, terminal
-capability detection, sanitization, rendering helpers with gradients, a QWAN
-brand mark, spinner frames, progress blocks and sparklines.
-
-Constraints respected: only files under `cli/src/design/glyphs/` and this report
-were written. No compile/build/run/test/check/lint or git commands were
-executed, and there are no TODO stubs.
+Implemented a self-contained C++17 kernel layer under `src/runtime/kernels/`
+using only the standard library and conditionally compiled portable SIMD
+intrinsics. No compile/build/run/test/lint or git commands were executed, and
+no files outside `src/runtime/kernels/` and this report were modified. There
+are no TODO stubs.
 
 ## Files
 
 | File | Contents |
-|------|----------|
-| `__init__.py` | Public API re-exports, `glyph()`/`icon()`/`get_glyphset()`/`all_glyphs()` convenience functions, `__version__`. |
-| `catalog.py` | `Glyph` dataclass and 284 catalog entries across 13 categories; `GLYPHS`, `ALIASES`, `get_glyph`, `glyph_names`, `glyphs_in_category`, `ascii_fallback_map`, `unicode_map`, `nerd_font_map`, `char_to_ascii_map`, `char_to_nerd_map`, `validate_catalog`. |
-| `unicode_width.py` | East Asian Wide/Fullwidth ranges, Ambiguous ranges (box drawing, blocks, arrows, geometric shapes, symbols), zero-width/combining ranges; `char_width`, `text_width`, `display_slice`, `truncate_text`, `truncate_ansi`, `pad_text`, `width_table`, `is_wide`, `is_ambiguous`, `is_private_use`. |
-| `capabilities.py` | `TerminalCapabilities`, `detect_capabilities`, `normalize_mode`, `color_mode`, `terminal_size`; env handling for `QWAN_GLYPH_MODE`/`QWAN_GLYPHS`, `QWAN_NERD_FONT`, `NO_COLOR`, `FORCE_COLOR`, `COLORTERM`, `TERM`, `LANG`/`LC_*`, `QWAN_AMBIGUOUS_WIDTH`. |
-| `glyphset.py` | `GlyphSet` mode-aware lookup, `BoxChars`, `box_chars`, `box()` renderer, horizontal/vertical separators, `progress_bar`, `sparkline`, `partial_block`, `block_bar`, `default_glyphset`. |
-| `gradient.py` | `parse_color` (hex/named/rgb), `rgb_to_256`, `rgb_to_16`, `color_at`, `sample_palette`, `gradient_text`, `gradient_blocks`, `to_rich_text`, `GRADIENT_PRESETS`, `fg_escape`, `RESET`. |
-| `logo.py` | QWAN 5-row block-letter wordmark, emblem, compact/tiny variants, ASCII equivalents, `render_logo`, `render_logo_mark`, `render_wordmark`, `logo_lines`, `logo_plain`. |
-| `spinners.py` | `SpinnerSpec`, `SPINNERS` (16 named spinners), `get_spinner`, `spinner_frames`, `spinner_frame`, `spinner_interval`, `spinner_sequence`. |
-| `progress.py` | Standalone `progress_bar`, `sparkline`, `sparkline_samples`, `density_ramp`, eighth blocks, quadrant blocks, shade/sparkline/ramp tables. |
-| `sanitizer.py` | `sanitize_text`, `sanitize`, `strip_unavailable`, `sanitize_glyph`, `sanitize_lines`, `to_ascii`, `strip_ansi`; preserves SGR when color is enabled, strips SGR when disabled. |
-| `render.py` | `render_glyph`, `render_label`, `render_status`, `render_spinner`, `render_progress`, `render_sparkline`, `render_box`, `render_separator`, `render_banner`, stateful `Renderer`, `STATUS_GLYPHS`. |
+|---|---|
+| `common.hpp` | `Status`, overflow/alignment helpers, activation functions + derivatives, element metadata, 64-byte `AlignedBuffer`. |
+| `simd.hpp` / `simd.cpp` | Runtime-dispatched SIMD abstraction: AVX2+FMA-capable path (x86 target attribute, `QWAN_NO_AVX2` opt-out), NEON path (`QWAN_NO_NEON` opt-out), always-available scalar fallback. Dot/AXPY/scale/sum/max-abs, row layer/RMS norm, activation + backward, softmax; `probe_simd`, `active_simd_level`, `force_simd_level` test override. |
+| `layout.hpp` / `layout.cpp` | Cache-line-aware tile-blocked matrix (`BlockedMatrix`, 64-byte aligned, zero-padded edge tiles), K-panel weight layout (`KPanelLayout`, pack/unpack f32 and i8), L2-budgeted GEMM tile selection, alignment helpers. |
+| `fused_kernels.hpp` / `fused_kernels.cpp` | Fused linear `Y = act/norm(A·Wᵀ + bias + residual)` supporting bias, residual, LayerNorm/RMSNorm (before or after activation), ReLU/GELU/SiLU/Tanh/Sigmoid, row-blocking so each weight row is shared by a row block, plus K-panel variant. Quantized fusion hooks (`QuantWeightDesc` int8/int4/int4-group, row dequantizer, per-row epilogue hook, `quant_fused_matmul`) and traffic estimator. |
+| `attention_fused.hpp` / `attention_fused.cpp` | Fused attention forward (online softmax, 64-key score tile, never materializes `[B,H,Tq,Tk]`), GQA/MQA, causal + `q_offset` cache offset + sliding window, additive mask broadcast. Fused backward recomputes softmax in passes and accumulates dQ/dK/dV deterministically without storing probabilities. |
+| `offload.hpp` / `offload.cpp` | iGPU offload abstraction: `OffloadBackend` interface, `OffloadCapabilities`, `ShaderDescriptor` + binding/access descriptors + push constants, backend registry/factories, `OffloadContext` buffer lifecycle/upload/download/dispatch, `CpuFallbackBackend` executing registered CPU shader callbacks, `decide_offload` bandwidth/FLOP/transfer model, fused-linear shader builder. |
+| `planner.hpp` / `planner.cpp` | Bandwidth-aware kernel planning: candidate comparison of scalar/unfused, SIMD-blocked, fused blocked, fused quantized and offload plans; memory vs compute time, tile selection from cache geometry, fusion bytes-saved accounting, attention tile planning with KV-bit compression accounting. |
+| `qbin_fused.hpp` / `qbin_fused.cpp` | qbin v3 section 156 (`FusedKernels`) metadata: exact 48-byte header + 128-byte `FusedKernelDesc` records, explicit little-endian encode/decode, validation (magic/version/size/alignment/enum ranges/unique IDs/hash), descriptor builders for fused linear and attention, FNV-1a descriptor hash, bandwidth-saved aggregation. |
+| `kernels.hpp` | Umbrella include. |
 
-## Glyph catalog
+## Bandwidth savings (analytical, not measured)
 
-Categories and representative entries (284 canonical entries, aliases resolved
-on lookup):
+The planner and metadata use the same byte accounting:
 
-- **box** — light, rounded corners, heavy, double, mixed light/heavy; all
-  corners, tees and crosses (`box_tl`, `box_rounded_tl`, `box_heavy_cross`, …).
-- **arrows** — cardinals, diagonals, fat/double, return/cycle/exchange,
-  chevrons, small triangles, prompt caret.
-- **status** — `check`, `cross`, `warn`, `info`, `question`, success/error
-  dots, pending/running/blocked, star/heart/fire/lightning/clock/lock/shield/
-  bell/eye/wifi/signal/battery/bug/flag, plus/minus/close/ellipsis.
-- **files** — file variants, folder/open folder, symlink, trash, save, copy,
-  edit, download/upload, link, attachment.
-- **git** — `git`, branch, merge, commit, pull/push, PR, diff, tag, stash,
-  compare, conflict.
-- **hardware** — chip, cpu, gpu, memory, disk, database, server, cloud,
-  terminal, keyboard, monitor, network, plug, temperature, fan.
-- **graph** — node/filled node, edge variants, graph, tensor, matrix, vector,
-  layer, branch/merge, input/output, weight, gradient, loss, optimizer,
-  checkpoint.
-- **control** — play/stop/pause/record, skip/seek, volume, refresh/sync.
-- **ui** — search, palette, settings/gear, menu, home, user/users, external,
-  filter/sort, list/grid/table, bookmark/tag, calendar/mail/message/chat,
-  help, history, command, QWAN mark.
-- **bullet** — filled/open/square/triangle/arrow/diamond/check/cross/star/
-  ring bullets.
-- **separator** — vertical, light/heavy/double/dashed/dotted/wave, arrow,
-  bullet, slash, diamond, dashed/dotted vertical.
-- **blocks** — eighth blocks, shades, half blocks, quadrants, sparkline levels
-  1–8, progress full/empty.
-- **spinner** — braille, line, arc, dots, circle, toggle, box, clock glyphs.
+- **Fused linear epilogue**: an unfused matmul→norm/activation chain writes the
+  `M×N` f32 intermediate and reads it back once (plus a separate activation/norm
+  pass). Fusing the epilogue removes `2·M·N·4` bytes (`unfused_epilogue_extra_bytes`).
+  For a single-token Model A FFN (`d=768, f=2048`), gate+up+down remove
+  `2·(2048+2048+768)·4 = 38,912 B` per token per layer; over 12 layers this is
+  ≈0.467 MB/token, roughly 0.75% of the 62.56 MB/token 5-bit weight+head traffic
+  (≈0.93% of the 50.05 MB/token raw int4 stream). It also removes full-tensor
+  intermediate/workspace allocation pressure.
+- **Fused attention**: forward avoids materializing `[B,H,Tq,Tk]` logits and
+  probabilities; accounting charges a conservative 16 B/score saved forward
+  (32 B/score backward). For Model A decode at `C=2048` (`H=12, Tq=1`):
+  `12·1·2048·16 = 393,216 B` per layer, ≈4.72 MB/token over 12 layers
+  (≈7.5% of the 62.56 MB/token 5-bit budget). At `C=128` the saving is
+  ≈0.295 MB/token. Backward for `B=1,H=8,Tq=128,Tk=512,D=64` avoids
+  `8·128·512·32 = 16.78 MB` of score/dS traffic per call relative to stored
+  probabilities.
+- **Quantized weight stream**: int4 group `g=64` with our metadata convention
+  (`8 B` per group = 1 extra bit/param) is 5.0 effective bits/param versus
+  32-bit f32. For a `768×768` projection: 2.359 MB f32 → 0.369 MB packed+meta
+  (−84.4%). On-the-fly dequantization never materializes the f32 matrix.
+- **Offload decision**: `plan_matmul` only selects an iGPU backend when the
+  estimated device time (compute/bandwidth + explicit transfer bytes over link
+  bandwidth) beats the CPU estimate by >10%, and the working set fits device
+  buffers.
 
-Every entry carries a non-empty printable-ASCII fallback; `validate_catalog()`
-checks this invariant plus PUA nerd-mapping shape and alias targets.
+## Key API contracts
 
-### Modes
-
-- **unicode** (default when UTF-8/locale and TERM are usable): Unicode glyphs.
-- **ascii** (fallback when not UTF-8, `TERM=dumb`, or explicit): pure ASCII
-  glyphs (`+ - |`, `->`, `[v]`, `[d]`, `#`, etc.).
-- **nerd** (opt-in only via `QWAN_NERD_FONT=1`, `QWAN_GLYPH_MODE=nerd`, or
-  explicit mode): private-use nerd glyphs where mapped, Unicode otherwise.
-
-`GlyphSet().glyph(name)`, `glyph(name, mode)`, and
-`render_label(name, text, mode)` all honor the resolved mode. Terminal
-capability detection and sanitization never turn on nerd fonts implicitly.
-
-## Key contracts / usage
-
-```python
-from design.glyphs import GlyphSet, Renderer, render_status, render_logo
-
-gs = GlyphSet()                          # auto-detect mode/capabilities
-gs.glyph("check")                        # ✓ / v / nerd
-gs.glyph("folder")                       # 📁 / [d] / nerd
-gs.separator(40, "double")               # ═════...
-gs.separator(40, "line", label="Sections")
-
-box = gs.box(["hello", "world"], style="rounded", title="QWAN", width=30)
-bar = gs.progress_bar(0.62, width=20, style="block", show_percent=True)
-spark = gs.sparkline([1, 4, 2, 8, 5], width=20, palette="qwan")
-
-r = Renderer(gs, palette="qwan")
-print(r.status("success", "compiled"))
-print(r.logo("full"))
-print(r.label("git_branch", "main"))
-print(render_logo(mode=gs.mode, palette="qwan", shade=False))
-
-# Sanitizer: downgrade/strip glyphs and ANSI per terminal capability
-from design.glyphs import sanitize_text, strip_unavailable, to_ascii
-plain = sanitize_text("✓ done \uf07b", mode="ascii")   # "v done [d]"
-clean = strip_unavailable("✓ \uf07b", mode="unicode")  # "✓ "
-ascii_only = to_ascii("→ ● ⚠")
-```
-
-### Boxes and separators
-
-`BOX_STYLES = ("light", "rounded", "heavy", "double", "mixed", "dashed",
-"ascii")`. `GlyphSet.box(lines, width=None, style="rounded", title=None,
-padding=1, align="left")` returns a list of border lines, fits/truncates
-content using cell widths, centers titles of the form `─ title ─`, and
-degrades to `+ - | =` in ASCII mode. `separator(width, style, label=None)`
-supports `line/heavy/double/dashed/dotted/wave/arrow/bullet/diamond/ascii/
-equals/dots/star/space`; multi-cell patterns (arrow/bullet/diamond) are
-truncated to the exact requested cell width.
-
-### Progress and sparklines
-
-- `progress_bar(ratio, width, style="block"|"shade"|"solid"|"line"|"ascii",
-  show_percent=False, palette=None)` — eighth-block partial fill in Unicode,
-  `#`/`.` or `=`/`-` in ASCII; optional gradient when capabilities allow color.
-- `sparkline(values, width=None, min_value=None, max_value=None,
-  palette=None)` — levels `▁▂▃▄▅▆▇█`, ASCII `_.-~+*#`, linear resampling.
-- `sparkline_samples(values, buckets)` and `density_ramp(text)` helpers in
-  `progress.py`; `block_bar(ratio, height)` vertical meters on `GlyphSet`.
-
-### Spinners
-
-16 spinners: `braille` (default), `dots`, `line`, `arc`, `circle`, `toggle`,
-`box`, `bounce`, `grow`, `pulse`, `arrow`, `clock`, `moon`, `weather`,
-`grow_ascii`, `pipe`. Each has `frames`, `ascii_frames`, `nerd_frames`
-(optional), `interval_ms`. `spinner_frame(name, tick, mode)` wraps by frame
-count; `render_spinner` applies optional gradient.
-
-### Brand mark and gradient
-
-- `QWAN_LOGO_BLOCK` / `QWAN_LOGO_ASCII`: 23×5 block/ASCII wordmark rows.
-- `QWAN_LOGO_MARK_BLOCK` / `_ASCII`: 6×4 emblem.
-- Variants: `full`, `mark`, `compact` (`◆ QWAN` / `* QWAN` / nerd glyph),
-  `tiny`.
-- `render_logo(mode, palette="qwan", color_mode=None, variant="full",
-  bold=True, shade=False, capabilities=None)` returns a plain string when
-  color is disabled or ANSI-styled gradient text otherwise; `shade=True`
-  replaces block fills with the ` ░▒▓█` density ramp.
-- Simple gradient helper: `gradient_text(text, palette, mode="truecolor"|
-  "256"|"16"|"none", bold=False, skip_spaces=True)` and alias
-  `render_gradient`; `gradient_blocks(text, palette, mode, ramp=...)`;
-  `to_rich_text(...)` returns `rich.text.Text` with per-character spans (or
-  ANSI text if Rich is unavailable).
-- Presets: `qwan`, `aurora`, `sunset`, `fire`, `ocean`, `forest`, `mono`,
-  `rainbow`; arbitrary palette = sequence of `#rgb`, `#rrggbb`, named colors,
-  RGB tuples or `rgb(r,g,b)` strings.
-
-### Width and sanitizer behavior
-
-- `char_width` returns 0 for combining/format/control characters, 2 for
-  Wide/Fullwidth, and 1 (or 2 when `ambiguous_width=2`) for Ambiguous chars.
-- `text_width`, `truncate_text`, `truncate_ansi`, `pad_text` and
-  `display_slice` use the same table; ANSI-aware truncation preserves SGR
-  sequences.
-- `sanitize_text(text, capabilities=None, mode=None, fallback="replace",
-  preserve_ansi=True, upgrade_nerd=False)`: maps known glyphs to ASCII when
-  Unicode is unavailable, removes PUA nerd glyphs when nerd fonts are off,
-  drops other control characters, strips ANSI when color is disabled. Unknown
-  non-ASCII fallback: `replace` (`?`), `remove`, `space`, or `keep`.
-- `strip_unavailable(...)` removes unsupported glyphs instead of replacing
-  them.
+- **SIMD dispatch**: `probe_simd()` reports compiled and best usable level;
+  `active_simd_level()` is cached and thread-safe, override with
+  `force_simd_level`/`clear_simd_override`. AVX2 functions use
+  `__attribute__((target("avx2")))` so the TU does not need `-mavx2`; results are
+  deterministic per level (accumulation order differs between scalar/NEON/AVX2).
+- **Fused linear**: `fused_linear_forward(p, cfg)` and
+  `fused_linear_forward_paneled(p, cfg, w_panels, layout)`. `row_block` shares
+  each weight row across rows; norm runs in-place on the row after accumulation
+  so the only full `M×N` output is the final tensor. Order: bias → residual →
+  (norm→act if `BeforeActivation`, else act→norm).
+- **Quantized fusion**: `QuantFusionHooks::dequantize_row` replaces the built-in
+  int8/int4/group dequantizer (e.g. SIMD unpack); `epilogue_row` can quantize
+  the fused output for the next layer. Built-in dequant is deterministic scalar.
+- **Fused attention**: tensors use `{data,sb,st,sh,sd}` element strides with
+  `sd==1`; forward/backward validate shapes, GQA divisibility, overflow-safe
+  ranges and zero all gradients before accumulation. Mask values ≤ −1e30, NaN,
+  or ±inf block a key; fully blocked rows produce zero output/gradients.
+- **Offload**: `OffloadContext::create_default()` selects
+  `$QWAN_OFFLOAD_BACKEND` or the first registered factory that constructs,
+  otherwise `CpuFallbackBackend`. CPU fallback executes shader descriptors by
+  name through `register_shader`; unknown shader names return
+  `StatusCode::Unsupported`. `ShaderDescriptor` validation enforces non-zero
+  workgroups/dispatch, ≤64 bindings, unique binding indices, ≤128 push-constant
+  bytes, and no offset+size overflow.
+- **qbin v3 metadata**: section 156 payload is `48 + 128·kernel_count` bytes;
+  `encode_fused_kernels` finalizes defaults/hashes and validates;
+  `decode_fused_kernels` rejects bad magic/version/size/count, unknown enums,
+  duplicate IDs, non-power-of-two alignment outside `[64, 2^20]`, bad tile
+  dimensions, reserved fields != 0, hash mismatch, and sorted-flag violations.
+  Attention descriptors overload `m=batch·heads`, `n=seq_q`, `k=seq_k`,
+  `group_size=head_dim`; matmul descriptors use `m,n,k` directly.
 
 ## Integration notes
 
-- Package import root is `cli/src`, so consumers import
-  `from design.glyphs import ...`. No imports from A02–A07 modules are
-  required, which keeps Wave 1 glyph work independent of token/theme names.
-  Palettes can be passed explicitly by shell components from theme tokens.
-- `design.glyphs` currently has no dependency on Textual; Rich is imported
-  lazily and only inside `to_rich_text` (and gracefully falls back).
-- `Renderer` accepts a shared `GlyphSet`; shell components should construct
-  one `GlyphSet()` per process and pass it down to keep capability decisions
-  consistent.
-- ANSI colors are only emitted when capabilities report color enabled; when
-  `NO_COLOR` or non-TTY without `FORCE_COLOR`, `color_mode` is `none` and all
-  render helpers return plain text.
+1. **Build wiring** (outside owned paths): root `CMakeLists.txt` currently globs
+   `src/runtime/dense/*.cpp`, `ops/*.cpp`, `attention/*.cpp`, `loader/*.cpp`.
+   Add `${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/kernels/*.cpp` to the runtime
+   source list; no third-party libraries or extra link flags are needed.
+2. **Existing runtime**: the kernels namespace is standalone (`qwan::kernels`)
+   to avoid conflicting with `qwan::dense` / `qwan::runtime::attention` types.
+   Adapters should copy/convert tensor views (`data`, strides) and map
+   `dense::Activation` to `ActivationKind`. `fused_linear_forward_paneled`
+   consumes weights packed with `pack_kpanels_f32` from the loader/mmap view;
+   quantized weights can be fed directly from qbin packed spans.
+3. **qbin writer/reader**: emit section 156 with `record_size=128`,
+   `payload_version=1`, 64-byte section alignment, `count=kernel_count` and set
+   header flag `FUSED_PLANS` (bit 7) when present. Use
+   `FusedKernelTable`/`encode_fused_kernels`; decoded tables feed planner hints
+   and `FusedKernelDesc::bandwidth_saved_bytes` for report accounting.
+4. **SIMD build controls**: default builds auto-detect AVX2/NEON at runtime; use
+   `-DQWAN_NO_AVX2` or `-DQWAN_NO_NEON` for baseline/portable builds. `probe_simd()`
+   populates `HardwareProfile::simd` in `make_hardware_profile`.
+5. **Offload backend plug-in**: register a factory with
+   `register_offload_backend_factory("igpu", factory)`; implement
+   `OffloadBackend` (create/destroy/write/read/dispatch/flush). For CPU-only
+   tests, register callback functions on `CpuFallbackBackend` for
+   `kShaderFusedLinear`, `kShaderFusedAttentionFwd`, `kShaderFusedAttentionBwd`,
+   `kShaderQuantMatMul`. `decide_offload` expects real capability numbers; do
+   not report offload unless a non-CPU backend reports `supports_compute_shaders`
+   with non-zero bandwidth/FLOPs.
+6. **Threading**: kernels are single-threaded deterministic building blocks;
+   parallelism belongs to the scheduler/planner (`HardwareProfile::threads`
+   affects compute-time estimates only). Attention gradients are accumulated in
+   a fixed `(b, head, q, k)` order.
 
-## Open items / caveats
+## Caveats
 
-- Width tables are a compact hand-maintained subset of UAX #11 (covering all
-  glyphs in this catalog, ASCII, common CJK/emoji ranges and combining marks),
-  not the full Unicode database. Unlisted symbols default to width 1.
-- Spinner/status palette defaults are generic brand gradients, not theme
-  tokens; A03/A07/shell components should pass theme-derived palettes where
-  strict token compliance is required.
-- Nerd-font codepoints follow common Nerd Fonts v3 mappings (Font Awesome /
-  Devicons / Octicons ranges) but cannot be visually verified in this
-  environment; because nerd mode falls back to Unicode for unmapped entries,
-  institutions without those fonts degrade safely.
-- Per swarm rules, no runtime execution or lint pass was performed; files were
-  verified by reading only. Integration QA (A44/A45) should import
-  `design.glyphs` and run `validate_catalog()` once the package is executed.
-
-## Run 1 note
-
-This file previously documented the Run 1 compiler frontend (A08). That work
-lives under `src/compiler/frontend/` and is unchanged by this Run 2 task; this
-report now describes the Run 2 design-glyphs deliverable claimed for A08.
+- Per task hard rules, nothing was compiled, executed, or benchmarked. Correctness
+  and performance numbers above are analytical from the implementation's byte
+  formulas, not measurements; QA must compile and run tolerance tests before
+  claims.
+- Fast paths are not hand-tuned assembly: AVX2/NEON vectorize dot/AXPY/scale/
+  sum/max-abs, while norm/activation/softmax outer loops remain scalar and are
+  auto-vectorization candidates. Attention forward/backward use SIMD dot/AXPY
+  per head row with scalar tiling.
+- The fused linear kernel's current `row_block` cap is 64; for prefill with
+  large `M`, set `cfg.row_block` near the planner's `block_m` (clamped) to
+  approach the planner's weight-read-once assumption.
+- `qbin-v3.md` does not specify field layouts inside sections 155–157; the
+  48/128-byte record sizes and field semantics defined here are this run's
+  proposal and must stay synchronized with the qbin writer/reader implementers.
