@@ -1,5 +1,7 @@
 qwan (2.0.0-1) unstable; urgency=medium
 
-  * Initial release of the qwan 2.0.0 CLI package.
+  * Release 2.0.0 with the global qwan-studio workbench command, qwan CLI,
+    shell completions, manual pages, desktop/AppStream metadata, and
+    architecture-specific prebuilt runtime bundles for amd64 and arm64.
 
  -- QWAN Maintainers <qwan@users.noreply.github.com>  Sat, 26 Dec 2026 00:00:00 +0000

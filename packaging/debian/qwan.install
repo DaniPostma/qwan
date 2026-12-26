@@ -1,7 +1,14 @@
 usr/bin/qwan
-usr/lib/python3/dist-packages/qwan_cli
-usr/lib/python3/dist-packages/qwan-*.dist-info
-usr/share/man/man1/qwan.1 usr/share/man/man1
-usr/share/bash-completion/completions/qwan usr/share/bash-completion/completions
-usr/share/zsh/vendor-completions/_qwan usr/share/zsh/vendor-completions
-usr/share/fish/vendor_completions.d/qwan.fish usr/share/fish/vendor_completions.d
+usr/bin/qwan-studio
+usr/lib/qwan
+usr/share/man/man1/qwan.1
+usr/share/man/man1/qwan-studio.1
+usr/share/bash-completion/completions/qwan
+usr/share/bash-completion/completions/qwan-studio
+usr/share/zsh/site-functions/_qwan
+usr/share/zsh/site-functions/_qwan-studio
+usr/share/fish/vendor_completions.d/qwan.fish
+usr/share/fish/vendor_completions.d/qwan-studio.fish
+usr/share/applications/qwan-studio.desktop
+usr/share/icons/hicolor/scalable/apps/qwan-studio.svg
+usr/share/metainfo/io.qwan.Studio.metainfo.xml

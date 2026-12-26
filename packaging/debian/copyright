@@ -2,6 +2,8 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: qwan
 Upstream-Contact: QWAN Maintainers <qwan@users.noreply.github.com>
 Source: https://github.com/DaniPostma/qwan
+Comment: The repository declares MIT packaging metadata; keep this file in
+ sync with the root LICENSE once the project adds one.
 
 Files: *
 Copyright: 2026 QWAN contributors

@@ -1,22 +1,60 @@
 #!/usr/bin/make -f
-# debian/rules for the qwan Python CLI package.
+# Debian package rules for QWAN.
+#
+# No-compile rule: these rules never invoke a compiler, make, cmake, Python
+# wheel builder, or language toolchain. They verify and unpack the prebuilt
+# release bundle staged in PREBUILT_DIR (default: dist/prebuilt) and let
+# debhelper install its files.
 
-export PYBUILD_NAME = qwan
-export PYBUILD_DESTDIR = debian/tmp
+export DH_VERBOSE = 1
+
+VERSION := $(shell cat VERSION 2>/dev/null || echo 2.0.0)
+PREBUILT_DIR ?= dist/prebuilt
+DEB_HOST_ARCH := $(shell dpkg-architecture -qDEB_HOST_ARCH)
+
+ifeq ($(DEB_HOST_ARCH),amd64)
+QWAN_TRIPLE := x86_64
+else ifeq ($(DEB_HOST_ARCH),arm64)
+QWAN_TRIPLE := aarch64
+else
+$(error unsupported Debian architecture: $(DEB_HOST_ARCH); supported: amd64 arm64)
+endif
+
+QWAN_BUNDLE := qwan-$(VERSION)-linux-$(QWAN_TRIPLE).tar.gz
 
 %:
-	dh $@ --with python3 --buildsystem=pybuild
+	dh $@
+
+override_dh_auto_configure:
+	@true
+
+override_dh_auto_build:
+	@true
 
 override_dh_auto_test:
-	@echo "Skipping upstream test suite; run pytest with dev extras in CI."
+	@true
 
 override_dh_auto_install:
-	dh_auto_install
-	install -Dm644 packaging/man/qwan.1 \
-		debian/tmp/usr/share/man/man1/qwan.1
-	install -Dm644 packaging/completions/qwan.bash \
-		debian/tmp/usr/share/bash-completion/completions/qwan
-	install -Dm644 packaging/completions/qwan.zsh \
-		debian/tmp/usr/share/zsh/vendor-completions/_qwan
-	install -Dm644 packaging/completions/qwan.fish \
-		debian/tmp/usr/share/fish/vendor_completions.d/qwan.fish
+	(cd "$(PREBUILT_DIR)" && grep -F "  $(QWAN_BUNDLE)" SHA256SUMS | sha256sum -c -)
+	rm -rf debian/tmp
+	install -d debian/tmp
+	tar -xzf "$(PREBUILT_DIR)/$(QWAN_BUNDLE)" -C debian/tmp
+	install -d debian/tmp/usr
+	mv debian/tmp/bin debian/tmp/usr/bin
+	mv debian/tmp/share debian/tmp/usr/share
+	install -d debian/tmp/usr/lib
+	mv debian/tmp/lib/qwan debian/tmp/usr/lib/qwan
+	rmdir debian/tmp/lib
+	chmod 0755 debian/tmp/usr/bin/qwan debian/tmp/usr/bin/qwan-studio
+	for helper in qwan-compile qwan-run; do \
+		if [ -f "debian/tmp/usr/bin/$$helper" ]; then \
+			chmod 0755 "debian/tmp/usr/bin/$$helper"; \
+			install -Dm0755 "debian/tmp/usr/bin/$$helper" "debian/qwan/usr/bin/$$helper"; \
+			rm -f "debian/tmp/usr/bin/$$helper"; \
+		fi; \
+	done
+	if [ -d debian/tmp/usr/share/doc/qwan ]; then \
+		install -d debian/qwan/usr/share/doc/qwan; \
+		cp -a debian/tmp/usr/share/doc/qwan/. debian/qwan/usr/share/doc/qwan/; \
+		rm -rf debian/tmp/usr/share/doc/qwan; \
+	fi
