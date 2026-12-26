@@ -70,7 +70,6 @@ KNOWN_COMMANDS = (
 _MARKER_PAIRS = (
     ("# >>> qwan initialize >>>", "# <<< qwan initialize <<<"),
     ("# >>> qwan >>>", "# <<< qwan <<<"),
-    ("# >>> qwan initialize >>>", "# <<< qwan initialize <<<"),
 )
 
 
@@ -81,12 +80,23 @@ def _marker_pattern(pair: tuple[str, str]) -> re.Pattern[str]:
     )
 
 
-def strip_qwan_blocks(text: str) -> tuple[str, int]:
+def strip_qwan_blocks(
+    text: str,
+    *,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+) -> tuple[str, int]:
     """Remove only QWAN marker-delimited blocks, preserving all other text."""
 
     updated = text
     removed = 0
+    pairs: list[tuple[str, str]] = []
+    if start and end:
+        pairs.append((start, end))
     for pair in _MARKER_PAIRS:
+        if pair not in pairs:
+            pairs.append(pair)
+    for pair in pairs:
         pattern = _marker_pattern(pair)
         updated, count = pattern.subn("", updated)
         removed += count
@@ -527,7 +537,11 @@ def execute_uninstall_plan(
         try:
             if action.kind == ActionKind.SHELL_RC:
                 text = path.read_text(encoding="utf-8", errors="replace")
-                updated, removed = strip_qwan_blocks(text)
+                updated, removed = strip_qwan_blocks(
+                    text,
+                    start=str(action.details.get("start") or "") or None,
+                    end=str(action.details.get("end") or "") or None,
+                )
                 if removed <= 0:
                     action.status = ActionStatus.SKIPPED.value
                     action.error = "no QWAN marker block found"
@@ -582,6 +596,7 @@ def execute_uninstall_plan(
 class UninstallOptions:
     dry_run: bool = False
     yes: bool = False
+    no_input: bool = False
     force: bool = False
     keep_config: bool = True
     keep_data: bool = False
@@ -659,7 +674,14 @@ def uninstall(
             package_hint="Nothing to remove. The Python package is not removed by this command.",
         )
         return plan, result
-    if not confirm_uninstall(plan, yes=opts.yes, stdin=stdin, stdout=stdout, stderr=stderr):
+    if not confirm_uninstall(
+        plan,
+        yes=bool(opts.yes or opts.force),
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        interactive_ok=not opts.no_input,
+    ):
         raise LifecycleError(
             "uninstall cancelled",
             code="E_CANCELLED",

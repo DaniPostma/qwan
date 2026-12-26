@@ -59,15 +59,8 @@ SPEC_CHECK_ALIASES: dict[str, str] = {
     "serve.port": "config.env",
     "plugins.load": "config.files",
     "plugins.trust": "config.files",
-    # Our own grouped ids are accepted verbatim as aliases.
-    "installer": "installer.manifest",
-    "runtime": "runtime.executables",
-    "studio": "studio.assets",
-    "config": "config.files",
-    "completions": "completions.files",
-    "path": "path.environment",
-    "models": "models.directories",
-    "indexes": "indexes.files",
+    # Group names are passed through unchanged so the doctor registry selects
+    # every check in the group.
 }
 
 
