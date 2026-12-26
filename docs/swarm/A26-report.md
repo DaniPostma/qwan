@@ -1,201 +1,114 @@
-# A26 Report — Command: Bench
+# A26 Report — Compiler Frontend v2 (Run 3)
 
-Owner: A26 (`cli/src/commands/bench/`, Run 2 Wave 4). No compile, build, run,
-test, check, lint, or git command was executed in this pass; verification was
-by source inspection only. All writes stayed inside
-`cli/src/commands/bench/` and this report.
+Owner: A26 (`src/compiler/frontend/`). Run 3 delivers the complete C++17
+(stdlib only) `.qms` model-spec language v2 parser/frontend: lexer, AST,
+recursive-descent/Pratt parser, import driver, semantic analyzer with types /
+shapes / symbols / graph elaboration / training validation, diagnostics,
+AST dump/serialization, and schema-aware `qwan.json` settings resolution.
 
-## What shipped
+**Verification limitation:** per swarm rules no compile, build, run, test,
+lint, or git command was executed. All verification was manual source
+inspection; the files have not been compiler-checked or executed.
+
+## Files
 
 | File | Purpose |
 |------|---------|
-| `cli/src/commands/bench/__init__.py` | Public package exports and version (`0.1.0`). |
-| `cli/src/commands/bench/models.py` | Dependency-free serialisable models: `BenchmarkConfig`, `LatencyStats` (p50/p90/p95/p99, min/max/mean/median/stdev), `MemoryStats`, `TargetCheck`, `CaseResult`, `RunResult`, percentile helper, synthetic-labelling constants, schema version. |
-| `cli/src/commands/bench/harness.py` | Deterministic harness abstraction: `WorkloadContext` (seeded per-invocation RNG), callable-runner normalisation (`as_runner`), warmup/target/iteration measurement, `SteppingClock`/`SequenceClock` deterministic clocks, `MeasurementHarness` (alias `Harness`/`BenchmarkHarness`), RSS + dedicated `tracemalloc` memory probe. |
-| `cli/src/commands/bench/suites.py` | Built-in suite/workload registry: `compile`, `load`, `tokenize`, `matmul`, `generate`, `retrieval`; six deterministic pure-Python synthetic workloads, all labelled `demo-local-synthetic`; `Workload`, `SuiteInfo`, `WORKLOADS`, `CASES`, `SUITES`, `select_workloads`, `suite_workloads`, `list_suites`. |
-| `cli/src/commands/bench/runner.py` | `BenchmarkRunner`, `run_benchmark`, `run_callable_benchmark` (arbitrary callable runner), progress callback, deterministic per-case seed derivation, environment metadata, backend/synthetic labelling, `BenchmarkError`/`WorkloadExecutionError`. |
-| `cli/src/commands/bench/compare.py` | Baseline/candidate comparison: `ComparisonThresholds`, `MetricDelta`, `CaseComparison`, `RunComparison`, `compare_runs`; per-case latency/throughput/memory deltas with improvement/regression classification, new/removed case handling, summary counts and regression verdict. |
-| `cli/src/commands/bench/history.py` | Persistent JSON history (`HistoryStore`) at `.qwan/bench/history.json` by default; atomic write via temp file + `os.replace`; append/replace, newest-first listing, prefix/exact/`latest`/`previous` resolution, delete, clear, prune, `HistoryError`. |
-| `cli/src/commands/bench/export.py` | JSON, CSV and Markdown export for runs, histories and comparisons; format inference by extension; file and string APIs. |
-| `cli/src/commands/bench/render.py` | Rich renderers with plain-text fallbacks; results/history/comparison/suites tables; Unicode `sparkline`, `render_graph` point/line graph, per-case trend sparklines, target result formatting. Rich is imported lazily and never hardcoded with colors. |
-| `cli/src/commands/bench/tui.py` | `BenchTUIApp` Textual live results `DataTable` (background worker thread streams case results, shows p50/p95/p99, throughput, memory, per-case sparkline, completion summary and synthetic warning); `run_tui` degrades to synchronous Rich/plain output when Textual is absent or `QWAN_BENCH_PLAIN` is set. |
-| `cli/src/commands/bench/cli.py` | Argparse surface `run`, `compare`, `history`, `export`, `suites`; `register(subparsers)`, `configure_parser`, `build_parser`, `handle_args`, `main(argv) -> int`. |
-| `cli/src/commands/bench/util.py` | Formatting/alignment helpers (ms, bytes, rates, percents, plain tables). |
+| `source.hpp` | `Position`/`Span`, `Diagnostic`, `DiagnosticBag`, human and JSONL formatters, deterministic sorting (`QMS` codes). |
+| `lexer.hpp`, `lexer.cpp` | v2 lexer: UTF-8/BOM handling, comments, string escapes, numeric literals, keywords/operators, source spans, lexical diagnostics (`QMS0001`–`QMS0004`, `QMS0201`/`QMS0213` where lexical). |
+| `ast.hpp` | Full v2 AST with spans: `Program`, `ModelDecl`, `MetaEntry`, `Tokenizer`, `TensorDecl`/`TensorInit`/quant clauses, `OpDecl`/statements, `GraphDecl`/`GraphNode`/IO, `TrainDecl`, declarative `ConfigBlock` (`MoE`, `Sparse`, `Adapter`/`Adapters`, `Reasoning`, `QuantizationPlan`, `FastWeights`, `Training`, `Settings`, `Other`) and expression/type nodes. |
+| `parser.hpp`, `parser.cpp` | Recursive-descent + Pratt parser for all v2 constructs; expression precedence; top-level `op` (configurable); config/extension blocks; parse error recovery and depth/node limits. |
+| `semantic/sema.hpp`, `sema.cpp` | Public type/value/shape/symbol model, `SemanticOptions`, `ImportedModule`, `CheckedModule`, `OpSignature`; full semantic analyzer: declarations, imports/namespaces/aliases, constant evaluation, tensor/quant/initializer validation, composite ops and recursion detection, graph elaboration/type inference/cycle/forward-reference checks, train plan validation, settings/config validation, symbol table and warnings. |
+| `settings.hpp`, `settings.cpp` | Minimal JSON parser/serializer (`JsonValue`), schema loader (`SettingsSchema`), project settings store (`SettingsStore`), schema-aware `SettingsResolver`, alias/default/range/enum validation, `exprToJsonLiteral`, upward discovery of `qwan.json` and `schema/qwan.schema.json`. |
+| `ast_dump.hpp`, `ast_dump.cpp` | Deterministic human-readable AST dump and JSON AST serialization helpers (`dumpSpan`, `dumpExpr`, `dumpTypeExpr`, `dumpProgramAst`, `dumpAst`, `astToJson`, `programToJson`, `exprToJson`). |
+| `driver.hpp`, `driver.cpp` | Public driver API: `parse_string`, `parse_file`, `analyze_module`, `formatModuleDiagnostics`, path helpers; recursive import resolution, canonical cache/cycle/depth/file-count/absolute/URL checks, parse+semantic diagnostic merge. |
+| `docs/swarm/A26-report.md` | This Run 3 report. |
 
-## Behaviour and contracts
+## Grammar / language coverage
 
-### Built-in synthetic suites (clearly labelled)
+- Version directive (`qms 2.0;`) and top-level `import` (`"path"` optionally
+  `as alias;`) followed by zero or more `model` declarations; top-level
+  composite `op` declarations accepted when `allowTopLevelOps` is enabled.
+- Model sections: `meta`, `tokenizer`, `tensor` declarations with dtype/rank
+  types, initializers (`zeros`, `ones`, `const`, `file`, inline), optional
+  `quant` plan clauses (`per_tensor`, `per_channel`, `per_group`) with scale /
+  zero-point data, attributes; composite `op` declarations with typed params,
+  `let`/expression/`return` statements; `graph` declarations with typed
+  `input`, `node` bindings (including multi-output binding), and `output`
+  references; `train` blocks (`dataset`, `loss`, `optimizer` `sgd`/`adamw`,
+  epochs, batch size, seed, shuffle, checkpoint, grad accumulation, max
+  steps); declarative extension blocks for MoE, sparse, adapters, reasoning,
+  quantization plans, fast weights, training and settings, including nested
+  groups.
+- Expressions: literals, identifiers, member/qualified names, calls with
+  positional/named args and attribute blocks, unary/binary/conditional
+  operators, indexing, tuples/lists/shapes, wildcard `?` dimensions.
+- Error recovery across top-level/model statements and blocks; source spans
+  preserved on AST nodes/attributes.
 
-All built-in workloads are deterministic, seeded, pure-Python in-process
-simulations for harness/CLI validation. They are **not** real model or hardware
-measurements and every surface labels them (`synthetic: true`,
-`backend_label: demo-local-synthetic`, `SYNTHETIC_NOTICE` banner in plain,
-Rich, TUI, JSON, CSV, Markdown, and JSON schema includes `synthetic_notice`).
+## Public APIs
 
-| Suite | Case ID | Unit | Synthetic workload |
-|-------|---------|------|--------------------|
-| `compile` | `compile.small` | ops | Lex/parse/IR/fold/bytecode pipeline over 48 seeded statements. |
-| `load` | `load.64k` | MB | Seeded 64 KiB payload generation, header parse, block decode. |
-| `tokenize` | `tokenize.batch` | tokens | Seeded vocab encode + pair features over 192 tokens. |
-| `matmul` | `matmul.24x24` | FLOPs | Seeded pure-Python 24×24 float matrix multiplication. |
-| `generate` | `generate.decode` | tokens | Seeded 32-step autoregressive-style decode loop. |
-| `retrieval` | `retrieval.topk` | queries | Seeded 64-doc × 24-dim cosine scan + top-5 sort. |
+- Parsing: `parse_string(source, fileName, ParseOptions)`,
+  `parse_file(path, ParseOptions)`; `ParseOptions` controls include dirs,
+  import resolution, absolute-path permission, import-depth/file limits,
+  top-level-op allowance, custom `fileReader`, schema/settings paths,
+  settings loading, required schema, model selection and model requirement.
+- Driver: `ParsedModule::{ok, hasParseErrors, imports, diagnostics, program,
+  readOk}`, `analyze_module(module)` and
+  `analyze_module(module, ParseOptions)`, `formatModuleDiagnostics`,
+  `normalizePath`, `directoryOf`, `joinPaths`, `isAbsolutePath`.
+- Semantics: `analyze(Program, SemanticOptions)` returning `CheckedModule`
+  (diagnostics, symbols, tensors, ops, graphs, model/meta/tokenizer/train
+  configs, resolved settings, schema/store load flags, selected model/graph);
+  `builtinOpRegistry()`, `builtinFunctionRegistry()`, `SymbolTable`,
+  `OpSignature`, `Dim`, `ShapeInfo`, `Value`, `TypeInfo`.
+- AST dump: `dumpProgramAst`/`dumpAst`, `dumpExpr`, `dumpTypeExpr`,
+  `dumpSpan`, `astToJson`/`programToJson`, `exprToJson`.
+- Settings: `parseJson`/`parseJsonChecked`, `SettingsSchema`,
+  `SettingsStore`, `SettingsResolver`, `discoverSettingsFile`,
+  `exprToJsonLiteral`, `jsonEscapeString`.
 
-### Configuration
+## Diagnostics
 
-`BenchmarkConfig` exposes:
+Structured diagnostics carry severity, stable `QMS` code, message, optional
+hint/detail/notes, file, 1-based line/column, end position and caret length.
+Human excerpts and JSONL records are provided; `DiagnosticBag` supports
+deterministic sort by file/line/column/code/message.
 
-- `iterations` (measured iterations, minimum), `warmup` (untimed warmup runs);
-- `target_seconds` (`--target`): when > 0, repeats measured iterations until the
-  target measured wall time is reached, capped by `max_iterations`;
-- `seed` (deterministic per-case seeds via BLAKE2b), suite/case filters,
-  `measure_memory`, optional `target_p95_ms` / `target_throughput` SLO checks
-  (`TargetCheck` results, `targets_passed` on case/run).
+Covered families: lexical/syntax/version (`QMS0001`–`QMS0004`), imports and
+duplicates/unresolved names (`QMS0101`–`QMS0105`), type/shape/attribute/
+op/arity/cycle/graph/tensor/quant/constant errors (`QMS0201`–`QMS0213`),
+training/model-selection/unsupported/limits (`QMS0301`–`QMS0303`), compile-time
+file IO (`QMS0401`), unused/inefficiency/settings warnings (`QMS1001`–`QMS1006`).
 
-### Harness and callable runners
+Import driver rules: relative resolution from the importing file directory
+(plus include dirs), lexical path normalization, cached canonical files,
+missing/unreadable `QMS0101`, cycles `QMS0102`, empty/NUL/URL/absolute-
+disallowed/depth violations `QMS0103`, file-count overflow `QMS0303`, entry
+read failure `QMS0401`. Parse errors from the whole import tree are gathered;
+semantic analysis is skipped when parse errors exist, otherwise parse and
+semantic diagnostics are merged and deterministically sorted.
 
-- `Workload` carries a callable runner `(WorkloadContext) -> Any`; plain
-  callables and objects with `.run(ctx)`/`.invoke(ctx)` are accepted.
-- `WorkloadContext.rng()` gives deterministic per-iteration RNG; warmup and
-  memory probe reuse deterministic iteration indices with distinct phases.
-- `MeasurementHarness(clock_ns=...)` defaults to `time.perf_counter_ns`.
-  `SteppingClock`/`SequenceClock` supply deterministic synthetic clocks and are
-  recorded in case metadata (`clock`, `synthetic_clock`).
-- Latency samples are collected per measured iteration. Throughput is
-  `iterations / sum(latency)` and `units_per_second = iterations_per_second *
-  units_per_iteration`.
-- Memory is measured with a dedicated probe invocation under `tracemalloc`
-  after timing (so tracing overhead never pollutes latency), plus best-effort
-  process RSS readings. Memory probing can be disabled with `--no-memory`.
-- `run_callable_benchmark(...)` benchmarks a user callable and marks it
-  non-synthetic (`custom-callable`).
+## Settings integration
 
-### Results
+- `qwan.json` and `schema/qwan.schema.json` are discovered upward from the
+  source path; explicit `schemaPath`/`settingsPath` override discovery.
+- Schema defaults, project store values, and model/config-block overrides
+  resolve through section/group/leaf paths; unknown keys, type mismatches,
+  range/enum violations, missing required schema, and malformed explicit
+  settings emit diagnostics; malformed discovered settings emit warning
+  `QMS1006`.
+- Resolved settings and raw config block values are exposed on
+  `CheckedModule::settings` / `CheckedModule::configs`.
 
-- `LatencyStats`: `count`, `min_ms`, `max_ms`, `mean_ms`, `median_ms`,
-  `p50_ms`, `p90_ms`, `p95_ms`, `p99_ms`, `stdev_ms`, `total_ms` (linear
-  interpolation percentiles, no NumPy dependency).
-- `CaseResult`: identifiers/titles, synthetic/backend labels, units, latency
-  stats, throughput, memory stats, timing durations, target checks and raw
-  latency samples.
-- `RunResult`: schema version, run id/label/timestamps/duration, config,
-  backend/synthetic flags, case results, environment/selection metadata.
+## Verification limitations / handoff
 
-### Comparison
-
-`compare_runs(baseline, candidate, thresholds)` matches cases by `case_id` and
-emits `MetricDelta` rows for p50/p95/p99/mean latency, iteration/unit
-throughput, traced peak memory and RSS delta. Default thresholds: regression
-and improvement both 5%; configurable via API and CLI
-(`--regression-pct`, `--improvement-pct`). Case verdicts are
-`improved`/`regressed`/`unchanged`/`new`/`removed`; `RunComparison.is_regression`
-drives `--fail-on-regression`. `run --baseline` renders a diff after a run;
-`bench compare` compares stored runs; `bench export --baseline` exports a
-comparison.
-
-### History
-
-Default path: `<cwd>/.qwan/bench/history.json` (override `--history`).
-`HistoryStore` uses atomic temp-file + `os.replace` persistence, prunes to
-`max_runs` (default 100), resolves `latest`, `previous` (chronologically before
-the excluded candidate), exact run ids and unique prefixes. Corrupt/ambiguous
-history raises `HistoryError` with a clear message.
-
-### Exports
-
-- JSON: full structured run/comparison/history (`to_json`, `format_run`,
-  `format_comparison`).
-- CSV: one row per case for runs; one row per case/metric for comparisons;
-  combined history CSV (`to_csv`, `runs_to_csv`, `comparison_to_csv`).
-- Markdown: self-contained report with config, results table, latency
-  sparkline/graph, target checks, environment, synthetic warning
-  (`to_markdown`, `comparison_to_markdown`, `runs_to_markdown`).
-- `export_run`/`export_comparison` write files (creating parent dirs) and infer
-  format from `.json`/`.csv`/`.md` when not given.
-
-### Renderers and TUI
-
-- `render_run`, `render_comparison`, `render_history_*`, `render_suites_*`
-  prefer Rich tables/panels and fall back to plain aligned tables when Rich is
-  unavailable. Status is text-based (`improved`, `regressed`, `PASS`, `MISS`)
-  with no hardcoded colors.
-- `sparkline(values, width=...)` renders Unicode block sparklines; `render_graph`
-  renders a labelled point/line graph; per-case latency sample sparklines appear
-  in plain, Rich and Markdown outputs and in the TUI.
-- `BenchTUIApp` is a Textual `App` with a `DataTable` of pending→done cases,
-  banner/config summary, background worker thread and `q`/`Ctrl+C` quit.
-  `run_tui` falls back to synchronous run + Rich/plain when Textual is missing
-  or `QWAN_BENCH_PLAIN` is set.
-
-## CLI surface
-
-Standalone: `python -m ...`/`qwan bench` integration via:
-
-```python
-from commands.bench import register
-register(subparsers)          # adds `bench` with nested subcommands
-# or standalone:
-from commands.bench import build_parser, handle_args
-parser = build_parser("qwan bench")
-args = parser.parse_args(argv)
-exit_code = handle_args(args)
-```
-
-Subcommands:
-
-- `bench run [--suite SUITE]... [--case CASE_ID]... [--iterations N]
-  [--warmup N] [--target SECONDS] [--max-iterations N] [--seed N]
-  [--no-memory] [--target-p95-ms MS] [--target-throughput UNITS_PER_S]
-  [--label LABEL] [--history PATH] [--no-history] [--tui]
-  [--format table|plain|json|csv|markdown|md] [--baseline REF]
-  [--regression-pct P] [--improvement-pct P]`
-- `bench compare [--baseline previous] [--candidate latest]
-  [--regression-pct P] [--improvement-pct P]
-  [--format table|plain|json|csv|markdown|md] [--fail-on-regression]`
-- `bench history [--limit N] [--format ...] [--clear] [--prune KEEP]`
-- `bench export [--run REF] [--baseline REF] [--format json|csv|md]
-  [--output PATH]`
-- `bench suites [--format table|plain|json|md]`
-
-## Requirements mapping
-
-- Suite definitions (compile, load, tokenize, matmul, generate, retrieval):
-  `suites.py` (`SUITES`, `WORKLOADS`, `select_workloads`).
-- Configurable iterations/warmup/target: `BenchmarkConfig` + harness loop +
-  CLI flags + SLO target checks.
-- Deterministic harness abstraction (callable runner; clearly labelled demo/
-  local synthetic timing): `harness.py`, `Workload` callables,
-  `SteppingClock`/`SequenceClock`, `SYNTHETIC_NOTICE`, `demo-local-synthetic`.
-- Latency percentiles p50/p95/p99, throughput, memory: `models.py` +
-  `harness.py`.
-- Comparison across runs with baseline/diff: `compare.py` + `bench compare` +
-  history resolution.
-- JSON/CSV/Markdown export: `export.py` + `bench export`.
-- Live results table TUI + Rich renderer: `tui.py` + `render.py`.
-- Sparkline/graph: `sparkline`, `render_graph`, per-case trends.
-- History storage: `history.py`.
-- Report: this file.
-
-## Verification notes / open items
-
-- **No runtime verification by swarm rule.** Syntax, imports and behaviour were
-  checked by manual source reading only. Human/CI should run `pytest`/ruff/mypy
-  and a smoke invocation (`bench suites`, `bench run --iterations 2 --warmup 0`,
-  `bench compare`, `bench export`, `bench run --tui`) once dependencies/textual
-  are installed.
-- **Stack/import integration:** `docs/spec/cli-stack.md` was not present at time
-  of writing; the package uses package-relative imports and assumes it is
-  imported from the `cli/src` root as `commands.bench`. Integrator should wire
-  `register(subparsers)` or `build_parser()` into the `qwan` dispatcher in
-  `cli/src/qwan_cli/main.py` and reconcile import layout with the final A01
-  stack spec.
-- **Synthetic labels:** built-in suite results are synthetic demo/local
-  timings only; the harness does not execute compiled model artifacts. Custom
-  callable runners via `run_callable_benchmark`/`Workload(... synthetic=False)`
-  are labelled `custom-callable`.
-- **Textual API:** implemented against current Textual `App`/`DataTable` APIs
-  with lazy import and synchronous fallback; needs a live smoke test in the
-  integrator environment.
-- **Memory probe:** `tracemalloc` probe adds one extra workload invocation per
-  case and is excluded from latency/throughput; RSS readings are best-effort
-  and platform dependent.
+- **No compile/build/run/test/lint/git** was performed in this pass. Manual
+  inspection cannot guarantee C++17 compilation or runtime behavior; an
+  integrator/CI must compile with C++17 and run frontend tests/examples.
+- Import resolution uses lexical normalization only (no filesystem symlink
+  canonicalization), and `fileReader` is tried before disk I/O.
+- The analyzer records symbols/types/settings for the selected model while
+  validating declaration diagnostics across all loaded models.
+- AST dump/serialization and JSON settings helpers are deterministic string
+  producers; no parser/sema changes outside `src/compiler/frontend/` were made.
