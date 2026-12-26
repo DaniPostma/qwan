@@ -627,3 +627,293 @@ layout budget accounts for the resolved glyph width. Every screen MUST pass a
 Tier and glyph selection are resolved once at startup and re-resolved on
 terminal resize/configuration change; widgets never probe env directly.
 
+---
+
+## 4. Layout, responsive behavior, focus, and input parity
+
+### 4.1 Chrome anatomy (top to bottom)
+
+1. **Top bar** — 2 rows at ≥72 cols (brand `◆ QWAN`, workspace/project slug,
+   profile chip when active, centered screen title only in single-pane modes,
+   right cluster `[Ctrl-K] Commands` and optional theme/density chips) + 1-row
+   rule (gradient only while a job/ingest runs on truecolor; else
+   `border.subtle`). 1 row without rule at <72 cols. No logo art.
+2. **Retrieval spine** — optional 1-row persistent network strip below the
+   breadcrumb (or integrated into context panel at narrow widths): station
+   labels and live counts, e.g. `INGEST 3 queued · INDEX 1,240 chunks (fresh) ·
+   QUERY 4 recent · CANDIDATES 8 · RAG ✓ grounded`. At <100 cols it compresses
+   to `◈ index 1,240 · ⌕ query · ◇ 8 · ✦ grounded`; at <72 it collapses into
+   the status bar context and is reachable via palette/focus (`r`/`g e`).
+   It is mandatory on Home, Retrieval/Query, Chat, Run, and Inspect; optional
+   but recommended elsewhere (Section 9 defines the full matrix).
+3. **Breadcrumbs** — 1 row at ≥72 cols, `Workspace › Project › Model › Screen`,
+   middle-elided, last segment bold; hidden <72.
+4. **Body** — sidebar/rail, main pane (may contain tabs + split panes), context
+   panel. Panes are separated by 1-cell dividers; content scrolls inside panes.
+5. **Key-hint row** — 1 row docked above status bar; hints derived from the
+   live keymap, most useful 3–5 actions, never wrapping; hidden in modals
+   (modal footer replaces it). At <72 only `? help` and `Ctrl-K commands`,
+   or the current modal's cancel/confirm keys.
+6. **Status bar** — 1 row docked bottom: left state glyph+word (`● running`,
+   `✓ ready`, `! warning`, `✕ error`, `○ idle`, `… loading`, `- cancelled`),
+   context summary (e.g. `index 1,240 chunks · query 42 ms`), transient
+   messages (4 s, errors sticky until resolved), right cluster profile/theme
+   and `? help · Ctrl-K`; drop order: theme → profile → help label → context
+   detail; never drop state word or Ctrl-K. No live clock. Elapsed timers 1 Hz
+   while running only.
+
+All screen layout is computed by a pure layout function from
+`(cols, rows, breakpoint, density, sidebar_state, context_state, pane_state)`;
+renderers consume the geometry. Widgets MUST NOT perform ad hoc absolute
+positioning outside their allocated rectangle. Overlays are positioned by the
+overlay layer, not by child widgets.
+
+### 4.2 Responsive layout rules
+
+| Breakpoint | Width / height | Sidebar | Context panel | Main | Retrieval spine | Chrome |
+|---|---|---|---|---|---|---|
+| **Wide** | ≥140 cols | Expanded 26 (20–32), resizable; collapsed rail 4 retained | Docked 34 (28–40), resizable | ≥40, remaining | Full station labels + counts | All chrome; 2-cell gutter |
+| **Comfortable** | 100–139 | Expanded 26 unless user collapsed | Docked 34 if width ≥110 and main stays ≥40, else overlay | ≥40 | Full until <120, then compact labels | All chrome; 2-cell gutter |
+| **Standard** | 80–99 | Expanded ≤26 (or rail if user collapsed) | Overlay drawer (not docked); first to collapse | ≥40 | Compact counts | 1-cell gutter, tabs visible, hints full |
+| **Compact** | 60–79 | Icon rail 4 (labels on focus/tooltip/palette) | Overlay only | ≥40 | Compressed into status/context or hidden (available via palette) | 1-cell gutter, breadcrumbs hidden, hints ≥ `? help` + palette |
+| **Narrow** | 48–59 | Hidden; palette/sidebar overlay via `Ctrl-B` | Overlay only | full width | Represented by status context chip only; full view via palette | Full-bleed, title + status; key hints collapse |
+| **Too small** | <48 cols or <16 rows | Hidden | Hidden | Centered `Terminal too small (W×H). Resize to at least 48×16.` | Hidden | No broken chrome; resize message only |
+
+Collapse order as width shrinks: (1) context panel → overlay, (2) sidebar →
+rail, (3) breadcrumbs hidden, (4) sidebar hidden, (5) retrieval spine
+compressed then moved to status/palette, (6) gutter 2→1→0, (7) top-bar rule
+removed at <72, (8) key hints reduced. The **primary task pane never collapses
+or hides**; secondary panes become drawers/tabs. On width increase, reverse
+order restores persisted user state, not forced defaults. Height shrinks:
+stacked panes collapse below 8 rows in reverse priority order (secondary log →
+checkpoints → context; primary run/query/table stays); retrieval spine
+drops first, then breadcrumbs, then key hints (keep status row). Resize never
+drops focus, discards input, or closes a modal; if the focused pane collapses,
+focus moves to the primary pane's first focusable widget or header and the
+persisted focus target is remembered for re-expand.
+
+### 4.3 Screen layout templates
+
+| Screen | Primary pane | Secondary panes | Context panel content | Minimum content retained at narrow |
+|---|---|---|---|---|
+| **Home / Workspace** | Retrieval network hero + next actions | Project card, pipeline/activity card | Selected station detail / index health | Hero headline + primary action + status |
+| **Retrieval / Query** (new) | Query composer/result answer | Candidates table, score breakdown, explain trace | Selected candidate document/citation | Answer + top candidate + rerun |
+| **Ingest / Corpus** (new or Retrieval tab) | Ingest queue / source list | Corpus stats + chunk preview | Source config/errors/retry | Queue state + add source |
+| **Index** (Retrieval tab/Inspect) | Index health + sections | Document/chunk browser | Index build log/rebuild controls | Health + rebuild |
+| **Compiler** | Pipeline stages + diagnostics | Spec/source summary, build log | Selected diagnostic | Stage status + error lead |
+| **Train** | Run summary/metrics + loss chart | Checkpoints, logs, config | Selected metric/checkpoint detail | Run status + cancel |
+| **Inspect / Explorer** | Area tabs (Overview, Sections, Tensors, Graph, Tokenizer, Index) + table/tree | Detail pane | Selection actions/preview | Area label + table + detail drawer |
+| **Graph** | Node/edge canvas | Node inspector + edge list | Selected node properties | Node list + inspector drawer |
+| **Run** | Prompt composer + output stream | Parameters/model summary | Retrieval context/citations | Composer + output |
+| **Chat** | Conversation stream + composer | Session list (collapses to header <100) | Retrieval/citations/grounding | Conversation + composer |
+| **Doctor** | Checks list/table | Detail + safe fix | Check evidence/hint | Check summary + retry |
+| **Settings** | Section/group tree + search | Knob result list + detail | Impact/layers/live preview | Search + knob detail |
+| **Plugins** | Plugin list + trust state | Detail/permissions | Manifest/digest/actions | List + detail drawer |
+| **Onboarding** | Step card (narrow single column) | Step rail / preview | Contextual help, presets | Current step + primary action |
+
+Every screen declares its panes, collapse priorities, default split ratio,
+minimum sizes, persistence key, focus order, key hints, and retrieval spine
+mode in its `ViewSpec`/layout metadata. Screen implementations MUST NOT
+hardcode widths that bypass the layout plan.
+
+### 4.4 Split panes
+
+- Dividers are 1 cell (`border.subtle`, focused/hovered/dragged `accent`),
+  full-height/full-width between adjacent panes. Horizontal splits (stacked
+  rows) use a 1-row `─` divider; vertical splits use `│`/`|`.
+- Every split is declarative: `SplitPane` children with weights, min width/row
+  constraints, collapse policy, persistence key. The layout engine allocates
+  integer cells using largest-remainder rounding; no child may drop below its
+  min (sidebar 20, context 28, main 40; stacked panes ≥8 rows) — instead the
+  lowest-priority pane collapses to a tab/rail/overlay.
+- Resize by keyboard: focus divider via `Tab`/`Shift-Tab` or palette
+  `Pane: Focus divider`, then `←/→` or `↑/↓` moves the divider 2 cells (Shift
+  = 8 cells), `Home/End` snaps to min/max, `Enter` toggles collapse when
+  collapsible, `Esc` returns focus to the pane. Resize by mouse: hover shows
+  resize cursor/border accent; drag moves live and commits on release;
+  double-click resets to the screen's default ratio; minimums enforced during
+  drag. A divider is a focusable control with `aria_label` ("Resize sidebar,
+  width 26 cells, range 20 to 32") and announces new width/collapse changes.
+- Split ratios, collapsed state, and active pane persist per screen/user
+  profile (with `--no-state` disabling persistence). Resizing never drops
+  focus; if a focused child collapses, focus moves to the pane header/expand
+  affordance, and restoring re-focuses the remembered child if still present.
+- Nested split panes are allowed at most depth 2 (main split into primary +
+  secondary; secondary may stack two panes). No three-level nested boxes.
+- Scrolling: only the focused pane scrolls with PageUp/PageDown/Space; wheel
+  scrolls the pane under the pointer (unless `ui.mouse=false`). Scrollbars show
+  position and support thumb drag/track page; content never traps both axes
+  without keyboard escape. Each pane preserves independent scroll offset.
+
+### 4.5 Focus model
+
+- **One focus owner** at a time. Focus stack, highest first: `modal` (scrim
+  overlay, palette, help, notifications, confirm, input, onboarding overlay) →
+  `search/filter bar` → `active widget` → `pane` → `region`. Only the top owner
+  receives key input; background updates may change data/toasts but never steal
+  focus or open a modal.
+- **Regions** per screen in tab order: Topbar (palette trigger; only
+  controls that exist) → Retrieval spine (when interactive; station nodes
+  focusable by Left/Right, Enter opens station) → Sidebar → Primary pane →
+  Secondary pane(s) in layout order → Context panel (if visible) →
+  Key-hints/status (not focusable). `Tab`/`Shift-Tab` traverse focusable
+  widgets screen-wide in that order and wrap; `F6`/`Shift-F6` jump region to
+  region with per-region focus memory. Within multi-widget panes, `Tab` cycles
+  pane controls then exits to the next pane/region.
+- **Focus-visible**: every focused control renders `focus.ring` (1-cell border
+  or underline) plus a non-color cue (bold label and/or `▸` marker); pure
+  color change is insufficient. `focus.ring` MUST be visible on selected rows
+  and active button fills. Focus indication MUST NOT be removed.
+- **Click focus**: clicking a pane focuses it and the clicked widget/row;
+  clicking empty pane background focuses the pane's primary list/table/header,
+  never nothing. Hover never moves focus (except palette rows, where hover sets
+  selection by spec).
+- **Modal trap**: opening a modal saves the exact focus owner; Tab/Down/Up
+  wrap inside; mouse and keys outside the modal (including scrim) are blocked
+  for confirm/input and cancel palette/help/notifications; closing restores the
+  saved focus owner if mounted, else the owning pane's first focusable control,
+  else main. Destructive confirm defaults focus to Cancel.
+- **Screen switch**: saves focus + selections + scroll per screen; returning
+  restores them if the item still exists, else nearest surviving row, else
+  pane header. Transient search bars close and pending chords cancel on
+  navigation. Navigation is ignored while a modal is open; no modal survives a
+  screen switch.
+- **Disabled widgets** are skipped by Tab and never retain focus; their help
+  text explains why (`disabled: index rebuild in progress`). Read-only widgets
+  remain focusable for copying but do not accept edits.
+- **Focus when content unmounts**: fall back to nearest sibling, then pane
+  header, then main; emit a status change only if the fallback is non-obvious.
+- **Vim focus**: focus movement is independent of vim mode; clicking/Tabbing
+  into a text field enters Insert; leaving to a non-text widget returns to
+  Normal (ending Visual). Focus ring/selection remain visible in every mode.
+
+### 4.6 Keyboard model and default/vim parity
+
+Studio follows `docs/spec/cli-keybinds.md` for key notation, resolution
+layers, protected keys, chords, and mode rules; the Studio additions and
+clarifications below are normative for Studio.
+
+**Resolution order**: modal scope → text-entry capture (printable/editing keys
+go to field; only `Ctrl-K`, `F1`, `Ctrl-Q`, `Ctrl-C`, `Esc` reserved) → screen
+scope → mode scope (`default` or `vim.normal`/`vim.visual`; insert is text
+entry) → global scope → built-in defaults. `?` opens help outside text inputs;
+`: ` opens command palette in command mode outside inputs; `Ctrl-K` is
+protected and always opens/toggles the command palette even in text entry and
+all vim modes. No action is vim-only; every binding maps to a default-mode key
+or palette action.
+
+**Global Studio bindings** (both modes unless noted):
+
+| Action | Keys | Behavior |
+|---|---|---|
+| Command palette | `Ctrl-K` | Search palette; closes if already open; disabled behind another modal |
+| Command mode | `:` | Palette prefixed `:`; literal colon inside inputs |
+| Help | `?`, `F1` | `/` focus, `1..5`-style tabs via sidebar; closes and restores focus |
+| Quit / close | `Ctrl-Q`, `q` (outside inputs) | Confirm if job/ingest/training active; default Cancel |
+| Interrupt/cancel | `Ctrl-C` | Modal → close; running job/ingest/query/generation → graceful cancel (training: checkpoint-and-stop, second press force-terminates); idle → arm quit (`Press Ctrl-C again to quit`, 1.5 s) |
+| Cancel/back | `Esc` | Close overlay/search, leave Visual/Insert, return focus from detail to list; never quits |
+| Focus next/prev | `Tab` / `Shift-Tab` | Widget focus order |
+| Focus region next/prev | `F6` / `Shift-F6` | Region jumps with focus memory |
+| Sidebar toggle | `Ctrl-B` | Expand/collapse/hidden overlay; focus moves to main if hidden |
+| Context toggle | `Ctrl-\` | Show/hide context panel; overlay at compact |
+| Theme cycle | `F2` | Session-only cycle through built-in + trusted themes; toast/status names theme |
+| Density cycle | `Ctrl-Y` (new, non-destructive) | Cycle comfortable/compact/dense; status names density; ignored if config-locked; palette `View: Density` also works |
+| Notifications | `F8` | History overlay (errors/warnings/toasts) |
+| Refresh | `Ctrl-R` | Re-query current screen service; preserves selection/focus; no discard unsaved |
+| Redraw | `Ctrl-L` | Repaint only (corruption recovery) |
+| Search next/prev | `n` / `N` | When a pane search is active outside input |
+| Tabs prev/next | `[` / `]`, `Ctrl-PageUp/Down` | Active tabbed pane only |
+| Pane divider focus | palette `Pane: Focus divider` + Tab traversal | Divider focusable; arrows resize (2 cells; Shift 8), Enter collapse |
+| Retrieval stations | `g r` etc. / palette | See below; station strip focusable via F6 |
+
+**Screen navigation**: `Alt-1..9` top row digits and `g` chords, plus palette
+`Go: <screen>`. Studio maps `Alt-1` Home, `Alt-2` Compiler, `Alt-3` Train,
+`Alt-4` Inspect, `Alt-5` Run, `Alt-6` Chat, `Alt-7` Plugins, `Alt-8` Retrieval,
+`Alt-9` Settings, plus `g d` Doctor, `g i` Ingest, `g q` Query, `g x` Index
+(available from palette where Alt digits are intercepted). `g` is a chord
+prefix in both modes with 800 ms timeout, cancel on Esc, invalid second key
+does not execute. `g g` = Home in default; `list.top` in vim Normal. Studio
+extends `[keys.screens.<screen>]` names with `home`, `compiler`, `train`,
+`inspect`, `run`, `chat`, `plugins`, `doctor`, `retrieval`, `ingest`, `index`,
+`settings` (validated through the same keymap schema).
+
+**Default mode (non-vim)**: arrows/PageUp/PageDown/Home/End move lists/tables;
+Enter activates; Space toggles selection/checkbox; Left/Right collapse/expand
+trees; `/` opens pane search; Esc clears/returns focus; Tab focuses tabs/buttons;
+text fields use standard line editing (`Ctrl-A/E/U/W`, arrows, Home/End); split
+dividers resize with arrows; `j/k/h/l` are NOT bound in default mode.
+
+**Vim mode** (`ui.keymap=vim`/`QWAN_KEYMAP=vim`, session-fixed): Normal mode
+`j/k` move, `h/l` tree collapse/expand-open, arrows mirror, `Ctrl-D/U` half page,
+`Ctrl-F` page down, `gg/G` top/bottom, `0/$` row home/end, `/` search, `n/N`
+matches, `v` Visual, `Space` selection, `y` copy selected rows to internal
+clipboard, `Enter`/`l` open, `i/a` enter nearest input, `:` command palette,
+`q` quit-or-close, Esc cancel. `Ctrl-B` remains sidebar toggle (documented
+conflict; page-up via `PageUp`/`Ctrl-U`/palette). Insert mode is auto-entered on
+text focus, shows an `INSERT` status badge, and Esc returns to Normal preserving
+field focus. Visual mode supports range extension and copy only — no destructive
+verbs (`d`, `x`, `dd`, `D`, `c`, `C`, `p`, `P`, undo/macros/marks/counts are
+intentionally unbound; `Ctrl-R` is refresh, not redo). Copying uses the internal
+clipboard with a toast (`Copied N rows`); terminal-native selection remains
+available with Shift+drag.
+
+**Default-mode fallback for every vim binding**: `j/k`→`↓/↑`, `h/l`→`←/→`,
+`gg/G`→`Home/End`, half-page→`PageDown/PageUp`, `/`→`/`, `n/N`→`n/N`, Visual
+copy→`Space` selection + palette `Copy: Selected rows`, `i/a`→Tab/click field,
+`:`→`:`/`Ctrl-K`, open→Enter, quit→`q`/`Ctrl-Q`. Help and key hints are
+computed from the effective keymap and never hardcode labels that contradict a
+remap.
+
+### 4.7 Mouse model (parity with keyboard)
+
+Mouse capture is on by default when the terminal supports it and
+`ui.mouse=true`; `ui.mouse=false` ignores all mouse events and leaves
+keyboard/palette fully complete and terminal-native selection intact.
+
+| Event | Target | Behavior (keyboard-equivalent in parentheses) |
+|---|---|---|
+| Left click | Button/checkbox/switch/tab/link/strip station | Focus + activate/toggle exactly like Enter/Space on that control |
+| Left click | Row/list/tree item | Focus region/widget + select row; does not navigate or destroy (arrows) |
+| Double-click (≤400 ms) | Row/tree item | Activate primary action like Enter; tree twisty single-click toggles expand only |
+| Left click | Tree twisty | Toggle expand/collapse |
+| Left click + drag | Split divider | Live resize adjacent panes; release commits; double-click resets default; min sizes enforced (divider arrows) |
+| Left click + drag | Scrollbar thumb/track | Drag thumb / page toward click; keyboard PageUp/Down equivalent |
+| Wheel (1 notch = 3 rows) | Pane under pointer | Scroll hovered pane without moving focus from text input; outside panes scrolls active pane |
+| Hover | Any interactive control/row | Visual hover state only; never mutates data, opens menus, or steals focus; palette rows are the documented exception (hover selects row for fast click) |
+| Left click | Palette result | Select + run, close palette, restore/forward focus per command |
+| Left click | Toast | Trigger action if present; otherwise dismiss info/success (not errors unless explicit dismiss) |
+| Left click | Scrim outside modal | Cancel for palette/help/notifications; ignored for confirm/input |
+| Left click | Modal button | Focus + activate; destructive button still requires its own deliberate click |
+| Right/middle/back/forward click | Anywhere | Unbound/ignored in v1 (never conflicts with terminal paste or context menus) |
+| Shift+drag | Anywhere | Pass to terminal native selection where supported; internal copy via keys/palette |
+| Drag on data rows | Tables/lists | Not range-select in v1; selection uses Space/vim `v`/Shift+click where explicitly supported, avoiding scrollbar conflict |
+
+Every pointer action MUST have a keyboard route and palette entry. Hover-only
+tooltips are supplementary: appear after 500 ms near a control without covering
+its focus ring, never contain sole instructions, and never open for disabled
+controls without explaining the disabled reason. Click targets are the full
+row/control (at least 3 cells tall for standalone buttons); no tiny 1-cell hit
+areas. Mouse events are blocked outside an open modal.
+
+### 4.8 Studio screen shortcuts (defaults, derived into hints/help)
+
+| Screen/context | Keys (default; vim Normal where different noted) | Action |
+|---|---|---|
+| Retrieval / Query | `/` focus query, `Ctrl-Enter` run query (also `Enter` in single-line query), `e` explain selected candidate, `c` toggle citations, `o` open source doc, `r` rerun, `d` toggle debug scores | Query/explain/citation controls (vim: same keys outside text; `/` opens query) |
+| Ingest | `a` add source, `p` pause/resume queue, `Enter` inspect item, `x` cancel selected queued item (with confirm if destructive), `r` retry failed | Queue controls; destructive always confirmed |
+| Index | `b` rebuild index (confirm), `v` verify integrity, `s` toggle stale-only filter, `/` filter | Index controls |
+| Train | `Ctrl-C` checkpoint-and-stop, `l` focus logs, `c` focus checkpoints, `Tab` panes | Matches existing Train spec |
+| Doctor | `Ctrl-R`/`r` recheck, `p` toggle watch, `f` safe fix (confirm if mutation), `/` filter | Matches Doctor spec |
+| Settings | `/` search, `Enter` edit/select, `s` save, `d` diff, `u` revert, `Tab` panes, `Esc` discard guard | Unsaved-change guard mandatory |
+| Plugins | `Enter` detail, `e` enable/disable (confirm), `d` doctor/recheck, `/` filter | Trust/digest confirmations |
+| Any table | `s` sort cycle (where columns sortable), `f` filter, `Space` select, `y` copy (vim) / palette copy | Sort/filter indicated in headers |
+| Any pane | `Ctrl-R` refresh, `Ctrl-L` redraw, `F6` region | Global |
+
+Conflicts between a screen key and text entry always resolve to text entry;
+screen hints reflect this. Every screen-specific action MUST also be a palette
+command with a stable action id and appear in help. Destructive screen actions
+(cancel queued ingest, delete plugin, reset index, discard changes) always use
+a confirm modal defaulting to Cancel, except where a documented non-destructive
+toggle is reversible with undo/toast.
+
+
