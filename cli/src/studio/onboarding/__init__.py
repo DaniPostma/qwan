@@ -1,0 +1,311 @@
+"""QWAN Studio onboarding / first-run flow package.
+
+Public integration surface
+--------------------------
+
+* Models and validation (pure stdlib):
+  :class:`KnobSpec`, :class:`KnobChange`, :class:`Preset`,
+  :class:`ProjectDraft`, :class:`OnboardingProfile`, :class:`OnboardingState`,
+  :class:`CreationOutcome`, :class:`QuickAction`, :class:`OnboardingResult`,
+  :class:`DocLink`, :class:`HelpSection`, :data:`FLOW_STEPS`,
+  :func:`normalize_template`, :func:`slugify`, :func:`diff_knobs`.
+* Catalogue, presets, and explainer content:
+  :func:`list_presets`, :func:`get_preset`, :func:`get_knob_specs`,
+  :func:`resolve_knob_path`, :func:`why_1000_knobs`, :func:`qwan_json_example`,
+  :func:`docs_links`, :func:`catalog_stats`.
+* Persistence and project handoff:
+  :class:`OnboardingPaths`, :class:`OnboardingStore`, :func:`write_qwan_json`,
+  :func:`nest_knobs`, :class:`InitAdapter`, :func:`create_project`.
+* Headless controller: :class:`OnboardingFlow`.
+* Plain/Rich rendering: :func:`render_plain`, :func:`print_screen`,
+  :data:`RICH_AVAILABLE`, and per-screen renderers.
+* Textual UI (resolved lazily so importing the package works without Textual):
+  :class:`OnboardingApp`, :class:`OnboardingScreen`,
+  :class:`OnboardingWorkspace`, :class:`OnboardingView`, :class:`StudioView`,
+  step widgets, :func:`create_view`, :func:`build_view`, :func:`make_view`,
+  :func:`create_studio_view`, :func:`mount`.
+* Standalone CLI: :func:`studio.onboarding.app.main` and
+  ``python -m studio.onboarding``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .adapters import InitAdapter, create_project, init_adapter_status
+from .app import (
+    EXIT_CANCELLED,
+    EXIT_FAILURE,
+    EXIT_OK,
+    EXIT_USAGE,
+    PROG,
+    __version__,
+    build_examples_snapshot,
+    build_help_snapshot,
+    build_initial_draft,
+    build_knob_overrides,
+    build_parser,
+    build_presets_snapshot,
+    main,
+)
+from .catalog import (
+    DOC_LINKS,
+    DOCUMENTED_KNOB_TOTAL,
+    DOCUMENTED_SECTION_TOTAL,
+    catalog_stats,
+    describe_docs_links,
+    docs_links,
+    get_knob_spec,
+    get_knob_specs,
+    get_preset,
+    grouped_paths,
+    knob_count,
+    knob_ordered_paths,
+    list_presets,
+    preset_ids,
+    preset_template,
+    qwan_json_example,
+    resolve_knob_path,
+    resolve_preset_id,
+    section_count,
+    why_1000_knobs,
+)
+from .models import (
+    FLOW_STEPS,
+    STEP_DESCRIPTIONS,
+    STEP_EYEBROWS,
+    STEP_TITLES,
+    TEMPLATE_ALIASES,
+    TEMPLATE_CHOICES,
+    TEMPLATE_IDS,
+    CreationOutcome,
+    DocLink,
+    HelpSection,
+    KnobChange,
+    KnobSpec,
+    KnobValidationError,
+    OnboardingError,
+    OnboardingProfile,
+    OnboardingResult,
+    OnboardingState,
+    OnboardingValidationError,
+    Preset,
+    ProjectDraft,
+    QuickAction,
+    derive_model_name,
+    diff_knobs,
+    normalize_template,
+    slugify,
+    validate_description,
+    validate_directory,
+    validate_knobs,
+    validate_model_name,
+    validate_project_name,
+    validate_relative_path,
+)
+from .render import (
+    RICH_AVAILABLE,
+    print_screen,
+    render_examples_plain,
+    render_help_1000_plain,
+    render_help_rich,
+    render_knobs_plain,
+    render_knobs_rich,
+    render_plain,
+    render_preset_plain,
+    render_preset_rich,
+    render_presets_plain,
+    render_project_plain,
+    render_project_rich,
+    render_ready_plain,
+    render_ready_rich,
+    render_screen_rich,
+    render_splash_plain,
+    render_splash_rich,
+    render_status_plain,
+    rich_step_rail,
+)
+from .state import (
+    OnboardingPaths,
+    OnboardingStore,
+    default_marker_path,
+    nest_knobs,
+    write_qwan_json,
+)
+from .theme import (
+    ANSI,
+    DARK,
+    LIGHT,
+    MONO,
+    OnboardingPalette,
+    resolve_palette,
+)
+from .workflow import OnboardingFlow
+
+#: Symbols served from :mod:`studio.onboarding.ui` on first access.
+_UI_EXPORTS = frozenset(
+    {
+        "ONBOARDING_CSS",
+        "TEXTUAL_AVAILABLE",
+        "KnobsStep",
+        "OnboardingApp",
+        "OnboardingScreen",
+        "OnboardingView",
+        "OnboardingWorkspace",
+        "PresetStep",
+        "ProjectStep",
+        "ReadyStep",
+        "SplashStep",
+        "StudioView",
+        "WhyKnobsScreen",
+        "build_view",
+        "create_studio_view",
+        "create_view",
+        "make_view",
+        "mount",
+        "onboarding_view",
+        "show_plain",
+        "show_rich_screen",
+        "show_screen",
+        "studio_view",
+        "ui_status",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _UI_EXPORTS:
+        from . import ui as _ui
+
+        value = getattr(_ui, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_UI_EXPORTS))
+
+
+__all__ = [
+    "ANSI",
+    "DARK",
+    "DOCUMENTED_KNOB_TOTAL",
+    "DOCUMENTED_SECTION_TOTAL",
+    "DOC_LINKS",
+    "EXIT_CANCELLED",
+    "EXIT_FAILURE",
+    "EXIT_OK",
+    "EXIT_USAGE",
+    "FLOW_STEPS",
+    "KnobsStep",
+    "KnobChange",
+    "KnobSpec",
+    "KnobValidationError",
+    "LIGHT",
+    "MONO",
+    "ONBOARDING_CSS",
+    "OnboardingApp",
+    "OnboardingError",
+    "OnboardingFlow",
+    "OnboardingPalette",
+    "OnboardingPaths",
+    "OnboardingProfile",
+    "OnboardingResult",
+    "OnboardingScreen",
+    "OnboardingState",
+    "OnboardingStore",
+    "OnboardingValidationError",
+    "OnboardingView",
+    "OnboardingWorkspace",
+    "PROG",
+    "Preset",
+    "PresetStep",
+    "ProjectDraft",
+    "ProjectStep",
+    "QuickAction",
+    "RICH_AVAILABLE",
+    "ReadyStep",
+    "STEP_DESCRIPTIONS",
+    "STEP_EYEBROWS",
+    "STEP_TITLES",
+    "SplashStep",
+    "StudioView",
+    "TEMPLATE_ALIASES",
+    "TEMPLATE_CHOICES",
+    "TEMPLATE_IDS",
+    "TEXTUAL_AVAILABLE",
+    "WhyKnobsScreen",
+    "__version__",
+    "build_examples_snapshot",
+    "build_help_snapshot",
+    "build_initial_draft",
+    "build_knob_overrides",
+    "build_parser",
+    "build_presets_snapshot",
+    "build_view",
+    "catalog_stats",
+    "create_project",
+    "create_studio_view",
+    "create_view",
+    "default_marker_path",
+    "derive_model_name",
+    "describe_docs_links",
+    "diff_knobs",
+    "docs_links",
+    "get_knob_spec",
+    "get_knob_specs",
+    "get_preset",
+    "grouped_paths",
+    "init_adapter_status",
+    "InitAdapter",
+    "knob_count",
+    "knob_ordered_paths",
+    "list_presets",
+    "main",
+    "make_view",
+    "mount",
+    "nest_knobs",
+    "normalize_template",
+    "onboarding_view",
+    "preset_ids",
+    "preset_template",
+    "print_screen",
+    "qwan_json_example",
+    "render_examples_plain",
+    "render_help_1000_plain",
+    "render_help_rich",
+    "render_knobs_plain",
+    "render_knobs_rich",
+    "render_plain",
+    "render_preset_plain",
+    "render_preset_rich",
+    "render_presets_plain",
+    "render_project_plain",
+    "render_project_rich",
+    "render_ready_plain",
+    "render_ready_rich",
+    "render_screen_rich",
+    "render_splash_plain",
+    "render_splash_rich",
+    "render_status_plain",
+    "resolve_knob_path",
+    "resolve_palette",
+    "resolve_preset_id",
+    "rich_step_rail",
+    "section_count",
+    "show_plain",
+    "show_rich_screen",
+    "show_screen",
+    "slugify",
+    "studio_view",
+    "ui_status",
+    "validate_description",
+    "validate_directory",
+    "validate_knobs",
+    "validate_model_name",
+    "validate_project_name",
+    "validate_relative_path",
+    "why_1000_knobs",
+    "write_qwan_json",
+]
