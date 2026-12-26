@@ -2560,4 +2560,259 @@ plan_dry_run() {
     return 0
 }
 
-# __QWAN_APPEND_9__
+# ---------------------------------------------------------------------------
+# Uninstall flow
+# ---------------------------------------------------------------------------
+
+manifest_collect_roots() {
+    # manifest_collect_roots MANIFEST OUT_FILE
+    _mcr_manifest="$1"
+    _mcr_out="$2"
+    : > "$_mcr_out"
+    while IFS="$TAB" read -r _mcr_key _mcr_val; do
+        case "$_mcr_key" in
+            bin_dir|data_dir|config_dir|completion_dir)
+                [ -n "${_mcr_val:-}" ] && printf '%s\n' "$_mcr_val" >> "$_mcr_out"
+                ;;
+        esac
+    done < "$_mcr_manifest"
+}
+
+uninstall_qwan() {
+    stage "Uninstalling QWAN"
+
+    if [ ! -f "$MANIFEST" ]; then
+        if [ "$DRY_RUN" -eq 1 ]; then
+            info "no install manifest at $MANIFEST"
+            info "would remove known launchers from $BIN_DIR: qwan, qwan-studio, qwan-compile, qwan-run"
+            info "would remove QWAN PATH blocks and known completion files"
+            return 0
+        fi
+        if [ "$FORCE" -ne 1 ]; then
+            die "no install manifest found at $MANIFEST; rerun with --force to remove known QWAN launchers, completions, and rc blocks"
+        fi
+        warn "no install manifest found at $MANIFEST; removing known QWAN launchers only"
+        for _un_known in qwan qwan-studio qwan-compile qwan-run; do
+            _un_file="$BIN_DIR/$_un_known"
+            if [ -e "$_un_file" ] || [ -L "$_un_file" ]; then
+                rm -f -- "$_un_file" && verbose "removed $_un_file"
+            fi
+        done
+        if [ "$NO_COMPLETIONS" -eq 0 ]; then
+            for _un_cf in "$COMP_BASH_FILE" "$COMP_ZSH_FILE" "$COMP_FISH_FILE"; do
+                if [ -e "$_un_cf" ] || [ -L "$_un_cf" ]; then
+                    rm -f -- "$_un_cf" && verbose "removed $_un_cf"
+                fi
+            done
+        fi
+        for _un_rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshrc" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
+            if [ -f "$_un_rc" ] && rc_file_has_marker "$_un_rc"; then
+                remove_rc_path_block "$_un_rc"
+            fi
+        done
+        log "Removed known QWAN launchers, completions, and PATH blocks (no manifest was present)."
+        log "Left $DATA_DIR and $CONFIG_DIR untouched because no manifest recorded them."
+        return 0
+    fi
+
+    _un_manifest_copy="$TMP_DIR/uninstall-manifest"
+    cp "$MANIFEST" "$_un_manifest_copy" || die "failed to read manifest: $MANIFEST"
+    _un_roots="$TMP_DIR/uninstall-roots"
+    manifest_collect_roots "$_un_manifest_copy" "$_un_roots"
+
+    UN_BIN_DIR="$BIN_DIR"
+    UN_DATA_DIR="$DATA_DIR"
+    UN_CONFIG_DIR="$CONFIG_DIR"
+    UN_CONFIG_CREATED="0"
+    UN_VERSION=""
+    while IFS="$TAB" read -r _un_key _un_val; do
+        [ -n "${_un_key:-}" ] || continue
+        case "$_un_key" in
+            \#*) continue ;;
+            version) UN_VERSION="$_un_val" ;;
+            bin_dir) UN_BIN_DIR="${_un_val:-$UN_BIN_DIR}" ;;
+            data_dir) UN_DATA_DIR="${_un_val:-$UN_DATA_DIR}" ;;
+            config_dir) UN_CONFIG_DIR="${_un_val:-$UN_CONFIG_DIR}" ;;
+            created_config_dir) UN_CONFIG_CREATED="${_un_val:-0}" ;;
+        esac
+    done < "$_un_manifest_copy"
+
+    info "manifest: $MANIFEST"
+    info "version:  ${UN_VERSION:-unknown}"
+
+    while IFS="$TAB" read -r _un_kind _un_path; do
+        [ -n "${_un_kind:-}" ] || continue
+        case "$_un_kind" in
+            file|tree) ;;
+            *) continue ;;
+        esac
+        [ -n "${_un_path:-}" ] || continue
+        _un_allowed=0
+        while IFS= read -r _un_root; do
+            [ -n "$_un_root" ] || continue
+            if is_within "$_un_path" "$_un_root"; then
+                _un_allowed=1
+                break
+            fi
+        done < "$_un_roots"
+        if [ "$_un_allowed" -ne 1 ]; then
+            warn "skipping manifest path outside managed directories: $_un_path"
+            continue
+        fi
+        if [ "$_un_path" = "$UN_BIN_DIR" ] || [ "$_un_path" = "$UN_DATA_DIR" ] || [ "$_un_path" = "$UN_CONFIG_DIR" ]; then
+            warn "skipping directory path in manifest: $_un_path"
+            continue
+        fi
+        if [ "$DRY_RUN" -eq 1 ]; then
+            info "would remove $_un_kind: $_un_path"
+        else
+            if [ "$_un_kind" = "tree" ]; then
+                if [ -e "$_un_path" ] || [ -L "$_un_path" ]; then
+                    rm -rf -- "$_un_path" || warn "could not remove tree: $_un_path"
+                    verbose "removed tree $_un_path"
+                fi
+            else
+                if [ -e "$_un_path" ] || [ -L "$_un_path" ]; then
+                    rm -f -- "$_un_path" || warn "could not remove file: $_un_path"
+                    verbose "removed file $_un_path"
+                fi
+            fi
+        fi
+    done < "$_un_manifest_copy"
+
+    while IFS="$TAB" read -r _un_kind _un_rc; do
+        [ "$_un_kind" = "rc" ] || continue
+        [ -n "${_un_rc:-}" ] || continue
+        if [ "$DRY_RUN" -eq 1 ]; then
+            if [ -f "$_un_rc" ] && rc_file_has_marker "$_un_rc"; then
+                info "would remove PATH block from $_un_rc"
+            fi
+        else
+            remove_rc_path_block "$_un_rc"
+        fi
+    done < "$_un_manifest_copy"
+    for _un_rc in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.zshrc" "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; do
+        [ -f "$_un_rc" ] || continue
+        if [ "$DRY_RUN" -eq 1 ]; then
+            if rc_file_has_marker "$_un_rc"; then
+                info "would remove PATH block from $_un_rc"
+            fi
+        elif rc_file_has_marker "$_un_rc"; then
+            remove_rc_path_block "$_un_rc"
+        fi
+    done
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        info "would remove manifest: $MANIFEST"
+        info "would prune empty install directories"
+        info "dry run complete"
+        return 0
+    fi
+
+    while IFS="$TAB" read -r _un_kind _un_rc; do
+        [ "$_un_kind" = "rc_created" ] || continue
+        [ -n "${_un_rc:-}" ] || continue
+        if [ -f "$_un_rc" ] && [ ! -s "$_un_rc" ]; then
+            rm -f -- "$_un_rc" 2>/dev/null || true
+            verbose "removed empty installer-created rc file $_un_rc"
+        fi
+    done < "$_un_manifest_copy"
+
+    if [ -f "$MANIFEST" ]; then
+        rm -f -- "$MANIFEST" || warn "could not remove manifest: $MANIFEST"
+    fi
+
+    while IFS="$TAB" read -r _un_kind _un_dir; do
+        [ "$_un_kind" = "completion_dir" ] || continue
+        [ -n "${_un_dir:-}" ] || continue
+        rmdir "$_un_dir" 2>/dev/null || true
+        _un_parent="${_un_dir%/*}"
+        case "$_un_parent" in
+            */bash-completion|*/fish|*/zsh) rmdir "$_un_parent" 2>/dev/null || true ;;
+        esac
+    done < "$_un_manifest_copy"
+    rmdir "$UN_DATA_DIR/libexec" 2>/dev/null || true
+    rmdir "$UN_DATA_DIR" 2>/dev/null || true
+    rmdir "$UN_CONFIG_DIR" 2>/dev/null || true
+    rmdir "$UN_BIN_DIR" 2>/dev/null || true
+
+    log ""
+    ok "QWAN ${UN_VERSION:-} uninstalled."
+    if [ -d "$UN_DATA_DIR" ]; then
+        info "kept non-empty data directory: $UN_DATA_DIR"
+    fi
+    if [ -d "$UN_CONFIG_DIR" ]; then
+        info "kept non-empty config directory: $UN_CONFIG_DIR"
+    fi
+    log "Restart your shell (or run 'hash -r') to refresh command lookup."
+}
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+main() {
+    parse_args "$@"
+    setup_palette
+
+    [ -n "${HOME:-}" ] || die "HOME is not set; cannot determine install directories"
+
+    detect_platform
+    resolve_config
+
+    if [ "$ACTION" = "install" ]; then
+        if [ -n "$EXPECTED_SHA" ]; then
+            debug "expected SHA-256 supplied directly"
+        else
+            [ -n "$CHECKSUM_URL" ] || die_checksum "no checksum source available; pass --sha256 or --checksum-url"
+        fi
+        case "$ARTIFACT_URL" in
+            http://*|https://*)
+                if [ "$DRY_RUN" -ne 1 ]; then
+                    select_downloader
+                fi
+                ;;
+            *)
+                if [ "$DRY_RUN" -ne 1 ]; then
+                    _pre_local="${ARTIFACT_URL#file://}"
+                    [ -f "$_pre_local" ] || die "release archive not found: $ARTIFACT_URL"
+                fi
+                ;;
+        esac
+        if [ "$DRY_RUN" -ne 1 ]; then
+            preflight_install_targets
+        fi
+    fi
+
+    init_temp
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        plan_dry_run
+        return 0
+    fi
+
+    banner
+
+    if [ "$ACTION" = "uninstall" ]; then
+        uninstall_qwan
+        return 0
+    fi
+
+    read_existing_manifest
+    if [ "$OLD_PRESENT" -eq 1 ]; then
+        if [ -n "$OLD_VERSION" ]; then
+            verbose "existing QWAN $OLD_VERSION installation detected"
+        else
+            verbose "existing installation manifest detected"
+        fi
+        if [ "$UPGRADE_FLAG" -eq 1 ]; then
+            verbose "upgrade/reinstall mode requested"
+        fi
+    elif [ "$UPGRADE_FLAG" -eq 1 ]; then
+        verbose "no existing install found; performing a fresh install"
+    fi
+
+    install_from_archive
+}
+
+main "$@"
