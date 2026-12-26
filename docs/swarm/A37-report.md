@@ -1,196 +1,257 @@
-# A37 Report — Cross-Platform Layer
+# A37 Report — Studio Shell Redesign (Run 3)
 
-Status: implementation complete (code only). Per swarm rules no compile,
-build, run, test, check, lint, or git command was executed; verification was
-by file inspection only. Files written are confined to `cli/src/platform/` and
-this report.
+Owner: A37. Wrote only inside `cli/src/studio/shell/` and this report.
+No compile, build, run, test, check, lint, or git command was executed; all
+verification was manual source inspection. Python floor is 3.10+; the package
+uses the standard library only at import time and loads Rich/Textual lazily.
 
-Python floor: 3.10+ (`from __future__ import annotations`, stdlib only, no
-third-party dependencies, no external AI/network features).
+## What shipped
 
-## Files delivered
+A complete, standalone Studio terminal shell package with a Textual
+front-end, a Rich snapshot renderer, a plain-text fallback, a headless
+controller, and a standalone CLI (`python -m studio.shell`).
 
 | File | Purpose |
 |---|---|
-| `cli/src/platform/os_detect.py` | Linux / macOS / Windows / WSL / BSD detection, distro + WSL version + container metadata |
-| `cli/src/platform/arch.py` | CPU architecture normalisation, pointer width, endianness, target triples |
-| `cli/src/platform/terminal.py` | TTY, colour depth (none/16/256/truecolor), unicode/emoji, dimensions, CI/SSH/tmux/screen, `NO_COLOR`/`FORCE_COLOR` |
-| `cli/src/platform/paths.py` | XDG / macOS Application Support / Windows AppData directories, path safety/normalisation, line endings |
-| `cli/src/platform/shell.py` | Shell detection, shell-specific quoting, executable/PATH lookup with Windows `PATHEXT`, PATH mutators |
-| `cli/src/platform/proc.py` | Signal helpers, process existence/termination, safe subprocess wrapper with timeout/cancel/output caps |
-| `cli/src/platform/env.py` | Secret redaction/sanitization, environment merge, child-env builder, boolean flags |
-| `cli/src/platform/__init__.py` | Curated public re-exports and package documentation |
+| `models.py` | Pure value models: `Breakpoint`, `Tone`, `StatusState`, `Region`, `ScreenKind`, `Rect`, `BreadcrumbSegment`, `TabSpec`, `ViewSpec`, `ActionSpec`, `RecentProject`, `OnboardingStep`/`DEFAULT_ONBOARDING_STEPS`, `LayoutState`, `SessionState`, `ShellStatus`, `TopBarState`, `SidebarItem`/`SidebarState`, `KeyHint`, `ShellSnapshot`. All models support dict round-trips where persisted. |
+| `glyphs.py` | Cell-width helpers (`char_width`, `text_width`, `truncate`, `truncate_middle`, `truncate_left`, `wrap`, `pad`), Unicode/ASCII box drawing (`BoxChars`, `ShellGlyphs`), glyph vocabulary, gradient rules, progress bars, spinner, keycap and hint formatting. |
+| `theme.py` | Built-in themes (`qwan-dark`, `qwan-light`, `qwan-high-contrast`, `qwan-mono`), optional shared `design.tokens` blending with standalone fallbacks, `ShellTheme`, `ThemeManager`, `StyleResolver`, `ShellStyle`, `ColorTier`, ANSI-16 mapping, colour-tier detection, motion policy (`MotionConfig`, `resolve_motion`, `resolve_reduced_motion`) and ASCII glyph detection (`resolve_glyph_mode`). All colour literals live here. |
+| `state.py` | Defensive JSON persistence at `$XDG_STATE_HOME/qwan/studio/shell.json` (or `QWAN_STUDIO_STATE_DIR`/`~/.local/state/...`), atomic temp-file + `os.replace` writes, layout/tab/theme/keymap preferences, recents (pin/remove/limit/sidebar slice), onboarding progress, reset helpers. |
+| `registry.py` | `ViewRegistry` (built-in Home/Compiler/Train/Inspect/Run/Chat/Plugins/Doctor views, plugin namespacing, resolution, ordering), `CommandRegistry` (palette actions, command registration, plugin unregistration, view-navigation actions, fallback search), and `ShellViewContext` — the callback/state bridge for screens, widgets, plugins, and headless use. |
+| `layout.py` | Responsive `LayoutPlan` geometry for wide/comfortable/standard/compact/narrow/too-small terminals, gutters, top bar, breadcrumbs, sidebar/rail, main pane, tabs (2 rows), context panel, key hints, status bar, and overlay rectangles (`palette_geometry`, `modal_geometry`, `modal_body_geometry`, `toast_rect`, `toast_width`). |
+| `canvas.py` | Fixed-size cell `Canvas` with wide-character accounting, clipping, fills, styled lines/segments, boxes, scrim, plain output and lazy Rich `Text` output. |
+| `palette.py` | `PaletteEntry`/`PaletteMatch`/`PaletteGroup`/`PaletteState`, `PaletteModel` (fuzzy filtering, grouped display order, recents, selection, group jumps, Tab completion), `PaletteController` (registry sync, command aliases, execution, error containment), `PaletteHook`, and optional legacy `shell.palette` adapter (`palette_commands_from_legacy`). |
+| `notifications.py` | `Toast`/`ToastConfig`/`ToastManager`: stack limit, dedupe, sticky errors, warning/info dwell, injectable monotonic clock, modal pause/resume, history, progress updates, plain fallback, optional legacy bridge. |
+| `modals.py` | `ModalButton`/`ModalSpec`/`ModalState`/`ModalOutcome`, `ModalManager` (single active modal, queue, focus trap, input cursor editing, validation, scrolling), and spec builders for confirm, input, help, notifications, onboarding, and error dialogs. Destructive confirms focus Cancel by default. |
+| `help.py` | Canonical keybinding table from `docs/spec/cli-keybinds.md`, `HelpModel` merging registry actions with canonical bindings, grouped searchable sections, and `HelpController` with filter, selection, and detail pane. |
+| `components.py` | Canvas renderers for top bar, breadcrumbs, sidebar/rail, tabs, key hints, status bar, toasts, modal (confirm/input/error/onboarding), palette, help, notification history, main content, context panel, resize message, and `render_snapshot`/`RenderKit`. |
+| `screens.py` | Headless `ShellEngine` (state, registries, theme, layout, palette, help, modals, toasts, key dispatch, status, recent projects, onboarding, quit confirmation, snapshot/render helpers) plus workspace view templates and recent-projects screen content. |
+| `app.py` | Optional Textual front-end (`ShellFrame`, `ShellScreen`, `ShellApp`, `create_app`, `run_textual`, `normalize_key`). Textual imports are guarded; without Textual the module still imports and placeholders raise a clear error. |
+| `cli.py` | Standalone `argparse` CLI: `--theme`, `--list-themes`, `--plain`, `--rich`, `--ascii`, `--no-color`, `--color`, `--no-motion`, `--width`, `--height`, `--project`, `--model`, `--profile`, `--state-path`, `--no-state`, `--reset-state`, `--reset-onboarding`, `--no-onboarding`, `--screen`, `--keys`, `--version`. Auto mode launches Textual only for an interactive TTY; otherwise it prints one Rich/plain frame. |
+| `__main__.py` | `python -m studio.shell` entry point. |
+| `__init__.py` | Public exports, `__version__ = "3.0.0"`, `create_engine`, and lazy `__getattr__` resolution for Textual/CLI symbols so importing the package never requires Textual or Rich. |
 
-## Shadowing guard
+## Public API and integration contracts
 
-The package is named `platform` by the claim path. No module in this package
-imports the stdlib `platform` module; OS and CPU detection use `os`, `sys`,
-`struct`, `/proc`, `/etc/os-release`, and environment variables directly.
-Submodules are named `os_detect`, `arch`, `terminal`, `paths`, `shell`, `proc`,
-`env` and are imported relatively from `__init__.py`.
+### Engine and rendering
 
-Integration note for A44/A45: if any consumer puts `cli/src` ahead of the
-stdlib on `sys.path` and later imports stdlib `platform` (directly or via a
-third-party package), Python will resolve to this package. The package itself
-is import-safe; the CLI bootstrap should avoid or order around that shadowing
-if it relies on stdlib `platform` elsewhere.
+```python
+from studio.shell import ShellEngine, render_snapshot
 
-## Public contracts
+engine = ShellEngine(
+    theme_name=None,          # falls back to persisted state, QWAN_THEME, qwan-dark
+    ascii_mode=None,          # None auto-detects from env/TERM/encoding
+    no_color=False,
+    force_color=None,         # auto | truecolor | 256 | 16 | none
+    no_motion=None,
+    store=None,               # StateStore or custom compatible store
+    width=100, height=30,
+    project_name="", project_path="", model_target="",
+    profile="dev", version="", health_warning="",
+    auto_onboarding=True,
+    env=None,
+)
 
-All detectors accept injected inputs (`env` mapping, `os_info`, streams,
-`size`, `sys_platform`, `/proc`/`os-release` text) so doctor/tests can simulate
-platforms without mutating the host. Results are frozen dataclasses with
-`to_dict()` for JSON/diagnostics (`OSInfo`, `ArchInfo`, `TerminalCapabilities`,
-`ShellInfo`, `AppPaths`, `CommandResult`).
+snapshot = engine.build_snapshot(width, height)   # ShellSnapshot (headless)
+canvas = engine.render_canvas(width, height)      # Canvas
+plain = engine.render_plain(width, height)        # str
+rich = engine.render_rich(width, height)          # rich.text.Text (lazy import)
+handled = engine.handle_key("Ctrl-K")             # bool: needs redraw
+engine.tick(now=monotonic_seconds)                # advances toast timers
+```
 
-### OS / arch (`os_detect`, `arch`)
+- `render_snapshot(snapshot, theme=..., resolver=..., glyphs=..., plan=...)`
+  renders any `ShellSnapshot` without an engine or Textual.
+- `Canvas.to_plain()` and `Canvas.to_rich()` share the same cell buffer.
+- `ShellSnapshot` carries top bar, breadcrumbs, sidebar, tabs, main/context
+  lines, key hints, status, toasts, modal, overlay, focus region, theme, and
+  screen kind; consumers may build snapshots directly.
 
-- `detect_os(env=None, sys_platform=None, ...)` -> `OSInfo` with `OSFamily`
-  (`LINUX`, `MACOS`, `WINDOWS`, `WSL`, BSDs, `UNIX`, `UNKNOWN`), `is_posix`,
-  `is_windows`, `is_macos`, `is_linux`, `is_wsl`, `is_bsd`, `is_cygwin`,
-  `is_msys`, `is_container`, `wsl_version`, `wsl_distro_name`, distro fields.
-- WSL detection: `WSL_DISTRO_NAME`/`WSL_INTEROP`/`WSLENV`, `/proc/version`,
-  `/proc/sys/kernel/osrelease`; WSL2 identified by `microsoft-standard`/`WSL2`.
-- Container detection: `/.dockerenv`, `/run/.containerenv`, cgroup markers,
-  env markers.
-- Cached host helpers: `current_os()`, `is_windows()`, `is_macos()`,
-  `is_linux()`, `is_wsl_platform()`, `is_posix()`.
-- `parse_os_release`, `is_wsl`, `is_container`, `normalize_platform_name`.
-- `detect_architecture(machine=None, env=None, pointer_size=None,
-  byteorder=None)` -> `ArchInfo`; aliases normalised to x86_64/x86/arm64/arm/
-  ppc*/s390x/riscv*/loong64/mips*/wasm*/unknown; `host_triple()` emits
-  e.g. `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
-  `x86_64-pc-windows-msvc`.
+### Registries and context (A38/A39/A40 and launcher)
 
-### Terminal (`terminal`)
+```python
+from studio.shell import (
+    ViewRegistry, CommandRegistry, ShellViewContext,
+    ViewSpec, ActionSpec, Tone, RecentProject,
+)
 
-- `detect_terminal(env=None, stdin=None, stdout=None, stderr=None, size=None,
-  encoding=None, is_ci=None, is_windows=None, fallback_size=(80, 24))`
-  -> `TerminalCapabilities`.
-- Colour precedence: truthy `FORCE_COLOR` (2 -> >=256, 3 -> truecolor) forces
-  colour even over `NO_COLOR`/CI/non-TTY/`TERM=dumb`; `FORCE_COLOR=0/false/
-  no/off`, non-empty `NO_COLOR`, or `CLICOLOR=0` disable colour; otherwise
-  colour requires TTY stdout, non-`dumb` TERM and non-CI. Depth is derived from
-  `COLORTERM`, `TERM`, `TERM_PROGRAM`, Windows Terminal/ConEmu/VTE hints, then
-  16-colour ANSI fallback.
-- Also reports unicode/emoji/hyperlinks, width/height (`COLUMNS`/`LINES` then
-  `os.get_terminal_size` then fallback), CI provider, SSH (`SSH_CONNECTION`/
-  `SSH_CLIENT`/`SSH_TTY`), tmux/screen, Windows Terminal, VS Code.
-- Helpers: `terminal_size`, `detect_ci`, `detect_multiplexer`, `is_ssh_session`,
-  `color_enabled`, `strip_ansi`.
-- `ColorDepth` is `IntEnum`: `NONE=0`, `ANSI16=1`, `ANSI256=2`, `TRUECOLOR=3`
-  with `.color_count` and `.label`.
+views = ViewRegistry()                     # built-ins included by default
+views.register(
+    ViewSpec(
+        id="workspace",
+        title="Workspace",
+        icon="project",
+        group="Project",
+        description="Project workspace",
+        order=15,
+        keywords=("project", "files"),
+        factory=lambda ctx: ["your lines here"],   # or a renderer owned by the view
+    ),
+    plugin="a38",
+)
 
-### Paths and line endings (`paths`)
+commands = CommandRegistry(views)
+commands.register_command(
+    "project.open",
+    "Open project",
+    callback=lambda ctx: ...,
+    group="Project",
+    keys=("Ctrl-O",),
+    plugin="a38",
+)
 
-- Directory rules (`config_dir`, `data_dir`, `cache_dir`, `state_dir`,
-  `log_dir`, `runtime_dir`, plus `app_paths()` -> `AppPaths`):
-  - Linux/WSL: `$XDG_CONFIG_HOME/qwan` (`~/.config/qwan`), `$XDG_DATA_HOME/qwan`
-    (`~/.local/share/qwan`), `$XDG_CACHE_HOME/qwan` (`~/.cache/qwan`),
-    `$XDG_STATE_HOME/qwan` (`~/.local/state/qwan`), logs under state, runtime
-    under `$XDG_RUNTIME_DIR/qwan` (or per-user temp fallback).
-  - macOS: `~/Library/Application Support/QWAN` (config/data; state under
-    `State/`), `~/Library/Caches/QWAN`, `~/Library/Logs/QWAN`.
-  - Windows: `%APPDATA%\QWAN` (config), `%LOCALAPPDATA%\QWAN` and subfolders
-    `Cache`, `State`, `Logs`, `Run`; fallbacks derive from the home directory.
-  - XDG variables are ignored when relative, per the XDG spec.
-- `app_paths(..., config_filename="config.toml", state_filename="state.json",
-  cache_filename="cache.json", log_filename="qwan.log")`; `AppPaths.ensure()`
-  creates directories with `0o700` defaults.
-- Path helpers: `expand_vars` (`$VAR`, `${VAR}`, `%VAR%`, `$$`; unknown vars
-  preserved), `expand_path` (`~`), `home_dir`, `normalize_path`,
-  `normalize_path_string`, `to_posix_path`/`from_posix_path`,
-  `paths_equal`, `is_subpath`, `relative_path`, `is_absolute_path`,
-  `looks_windows_path`, `safe_join` (rejects absolute components, drive/UNC
-  prefixes, `..` in either separator style, NUL, and base escapes),
-  `sanitize_filename` (Windows reserved names, invalid chars, truncation
-  preserving extension), `safe_relative_path`.
-- PATH string utilities: `split_path_list` (strips surrounding Windows
-  quotes), `join_path_list`, `dedupe_path_list`, `normalize_path_list`.
-- Line endings: `LineEnding`, `detect_line_ending`, `detect_newline`,
-  `normalize_newlines`/`convert_line_endings`, `to_lf`/`to_crlf`/`to_cr`,
-  `platform_line_ending`, `normalize_text_for_platform`,
-  `ensure_trailing_newline`, `strip_trailing_newlines`.
+ctx = ShellViewContext(
+    store=engine.store,
+    views=views,
+    commands=commands,
+    themes=engine.themes,
+    motion=engine.motion,
+    style=engine.resolver,
+)
+```
 
-### Shell / executables (`shell`)
+Key contracts:
 
-- `detect_shell(env=None, os_info=None, shell_path=None,
-  parent_process=None)` -> `ShellInfo(kind, name, path, family)`. Priority:
-  explicit path, `SHELL`, parent hint, Windows `COMSPEC`, `/proc/<ppid>/comm`,
-  then `/bin/sh` / `cmd.exe`. `ShellKind` covers sh/bash/zsh/fish/dash/ksh/csh/
-  tcsh/nu/powershell/pwsh/cmd/xonsh/unknown.
-- Quoting: `quote_posix` (`shlex.quote`), `quote_fish`, `quote_powershell`,
-  `quote_cmd` (Windows backslash/quote rules; rejects `%`, `!`, CR/LF/NUL—use
-  `shell=False` argv for such input), `quote_nu`, `quote_arg`, `join_command`.
-- Executable lookup: `find_executable`/`which`, `find_all_executables`/
-  `which_all`, `require_executable` (`ExecutableNotFoundError`),
-  `is_executable`, `path_entries`, `default_pathext`, `executable_name`.
-  Current directory is never implicitly searched; names with separators are
-  resolved directly; Windows lookup honours `PATHEXT` case-insensitively.
-- PATH mutators return new env dicts without mutating the input:
-  `prepend_path`, `append_path`, `remove_from_path`; sanitizers
-  `sanitize_path_entries`, `sanitize_path_value` (drop empty/relative by
-  default and dedupe, preserving order).
+- **Views** are identified by `qualified_id` (`id` or `plugin.id`). Register
+  with `ViewRegistry.register` / `register_view`; remove with `unregister` /
+  `unregister_plugin`. `factory(ctx)` may return a string or iterable of lines
+  (rendered by `build_view_lines`), or consumers can render custom content by
+  keying off `view.id` in their own screen layer.
+- **Actions** registered via `CommandRegistry.register` /
+  `register_command` appear in the command palette and help overlay. Callbacks
+  may accept zero arguments or one `ShellViewContext`; exceptions raised by
+  callbacks are contained by `PaletteController` and surfaced as error toasts.
+  Built-in actions (`palette.open`, `help.open`, `theme.cycle`, `sidebar.toggle`,
+  `context.toggle`, `notifications.toggle`, `screen.refresh`, `screen.redraw`,
+  `app.quit`, `onboarding.restart`) work without callbacks.
+- **`ShellViewContext`** exposes `navigate(view_id)`, `set_status(...)`,
+  `notify(title, body, tone=..., dwell_ms=..., action_label=...)`,
+  `open_palette(prefix=...)`, `open_help()`, `open_modal(kind, **kwargs)`,
+  `confirm(...)`, `prompt(...)`, `cycle_theme()`, `toggle_sidebar()`,
+  `toggle_context()`, `invoke(action_id)`, `breadcrumbs()`, and `quit()`.
+  Integration callbacks (`on_navigate`, `on_status`, `on_toast`, `on_modal`,
+  `on_palette`, `on_help`, `on_quit`, `on_theme_change`, `on_redraw`) are all
+  optional, so plugins and headless tests can construct a context without a
+  running Textual app.
+- **Status**: `engine.set_status(state=..., context=..., transient=...,
+  progress=..., elapsed_seconds=..., tone=...)`; `StatusState` is
+  `ready|running|warning|error|idle|loading|cancelled` and always pairs a
+  glyph/word with colour.
+- **Notifications**: `engine.toasts.push/info/success/warning/error(...)`,
+  `dismiss`, `clear`, `history`, `activate`, `pause`/`resume`, `tick`.
+- **Modals**: `engine.confirm(...)`, `engine.prompt(...)`,
+  `engine.open_modal("error"|"onboarding"|"confirm"|"input"|ModalSpec, ...)`;
+  outcomes are returned by `ModalManager` and dispatched by the engine.
+- **Themes**: `engine.themes.register(ShellTheme(...), select=False)`,
+  `select(name)`, `cycle(step)`, `THEMES`, `list_themes()`, `resolve_theme()`.
+  `ShellTheme.tokens` is the complete semantic palette; `with_overrides(**kw)`
+  supports plugin palettes. `ShellTheme.textual_variables()` yields
+  `qwan-*` CSS variables.
+- **Persistence**: `StateStore(path=None, env=None, autosave=False)` with
+  `load/save/maybe_save/reset`, `record_recent/remove_recent/clear_recents/
+  toggle_pin_recent/recent_projects/sidebar_recents`, onboarding helpers,
+  layout/tab/theme setters. `StateStore.state` is a `SessionState`; writes are
+  atomic and corrupt files fall back to defaults with `last_error` set.
+- **State location**: `$QWAN_STUDIO_STATE_DIR/shell.json` if set, else
+  `$XDG_STATE_HOME/qwan/studio/shell.json`, else
+  `~/.local/state/qwan/studio/shell.json`. `--no-state` uses an in-memory
+  store that never touches disk.
 
-### Processes and subprocess (`proc`)
+### Integration notes for A38 / A39 / A40
 
-- Signals: `SignalName`, `signal_number("TERM"|"SIGTERM"|...)`, `signal_name`,
-  `available_signals`, `send_signal(pid, sig, group=False)` (returns False for
-  missing target; rejects non-positive PIDs), `signal_process_group`.
-- Process helpers: `process_exists`/`pid_alive`, `process_group_exists`,
-  `current_pid`, `parent_pid`, `process_group_id`, `parent_process_name`
-  (`/proc/<pid>/comm` on Linux, otherwise `None`), `terminate_process`
-  (SIGTERM then SIGKILL after timeout), `kill_process`.
-- `run_command(args, *, timeout=None, cancel=None, cwd=None, env=None,
-  input=None, encoding="utf-8", errors="replace", shell=False, check=False,
-  new_process_group=True, max_output_bytes=16 MiB, grace_period=0.5,
-  poll_interval=0.02)` -> `CommandResult`.
-  - Safe default `shell=False`, argv-only; `shell=True` requires a single
-    string explicitly.
-  - `stdin` is `DEVNULL` unless `input` is supplied; stdout/stderr are drained
-    on daemon threads with per-stream output caps (`truncated` flag).
-  - Timeout/cancellation starts the child in a new session/process group
-    (POSIX `start_new_session`, Windows `CREATE_NEW_PROCESS_GROUP`), sends
-    polite termination, waits `grace_period`, then escalates to SIGKILL /
-    `taskkill /T /F` fallback. Cancellation token may be a `threading.Event`
-    or zero-argument callable; cancellation before spawn returns immediately
-    without spawning.
-  - `CommandResult` fields: `argv`, `returncode`, `stdout`, `stderr`,
-    `duration_s`, `timed_out`, `cancelled`, `truncated`, `signal`; properties
-    `ok`, `output`, `combined_output`; `check()` raises `CommandError` when
-    not ok.
-  - Spawn errors propagate as `OSError`; decoding uses the requested
-    encoding/errors after validating the codec name up front.
+- **A38 (project/workspace layer)**: register project/workspace views and
+  project actions on the shared registries; use `RecentProject` +
+  `StateStore.record_recent` for recents and `ShellViewContext.navigate` for
+  transitions. Supply `project_name`, `project_path`, and `model_target` to
+  `ShellEngine` so top bar, breadcrumbs, sidebar, status bar, and context
+  panel populate automatically. Open the recent-projects launcher with
+  `engine.show_recent()` (or `--screen recent`).
+- **A39 (runtime/training/chat layer)**: register runtime views/actions and
+  drive status with `StatusState.RUNNING`/`progress`/`elapsed_seconds`; running
+  state changes the top-bar rule and status cluster, and quitting prompts for
+  confirmation while `StatusState.RUNNING`. Use `ToastManager` for
+  progress/error feedback (`update_progress`, sticky errors) and `engine.prompt`
+  / `engine.confirm` for destructive or input flows. `PaletteController` and
+  `HelpModel` automatically include newly registered actions.
+- **A40 (inspect/plugins layer)**: register inspect/plugin views with
+  `plugin="..."` namespacing and clean up with `unregister_plugin`; plugin
+  failures are contained to their view/action. Register plugin themes via
+  `ThemeManager.register`. Use `ViewSpec.factory` for lightweight line output
+  or render through `Canvas`/`render_snapshot` for full custom content.
+- **Main launcher**: embed with `ShellEngine` + `render_plain`/`render_rich`
+  for one-shot output, or call `studio.shell.cli.main(argv)` /
+  `python -m studio.shell`; for Textual use
+  `from studio.shell import create_app, run_textual` (lazy, guarded). Pass
+  `env`, `store`, `project_name`, `project_path`, `model_target`, `profile`,
+  `version`, and `health_warning` to reflect launcher context. For a custom
+  loop, call `engine.handle_key(key)` and redraw when it returns `True`.
+- **Textual fallback**: `studio.shell.app.TEXTUAL_AVAILABLE` reports whether
+  Textual imported; `run_textual` returns `False` when unavailable and the CLI
+  then falls back to Rich (if importable) or plain text. `--plain` guarantees
+  ANSI-free output; `--no-color` / `NO_COLOR` / `TERM=dumb` select monochrome
+  styling while retaining glyphs/words.
 
-### Environment (`env`)
+## Visual and UX rationale
 
-- `is_sensitive_env_name(name)` uses token/substring/exact heuristics;
-  preserves non-secrets such as `PWD`, `AUTHOR`, `SSH_AUTH_SOCK`, and
-  `GIT_AUTHOR_NAME`; flags tokens like `*_TOKEN`, `*_SECRET`, `*_PASSWORD`,
-  `*_KEY`, `API_KEY`, `AWS_ACCESS_KEY_ID`, `NPM_CONFIG_..._AUTH`, etc.
-- `redact_env`/`redact_environment` mask secret values for logs;
-  `describe_env` returns count, keys, sensitive key names, and redacted map.
-- `sanitize_environment`/`sanitize_env` supports `allow`, `deny` (names or
-  globs), `keep` (exempt from heuristics, not from explicit deny),
-  `strip_sensitive=True`, `strip_dangerous=False` (`DANGEROUS_ENV_VARS`
-  loader/interpreter injection variables), `extra_sensitive` (names/globs or
-  predicate), `drop_empty`, `case_insensitive` (default true on Windows).
-  Never mutates the source mapping.
-- `build_child_env` sanitizes then applies `overrides`/`unset`; `merge_env`
-  handles case-insensitive key collisions on Windows; `env_flag` and
-  `env_value` parse flags/values with Windows case-insensitive fallback.
+- **Calm lab identity**: deep blue-black surfaces, mint-teal accent, semantic
+  signal colours, and a single accent rule under the top bar. The dark theme
+  is the default; light, high-contrast, and monochrome themes preserve the
+  same semantic roles and hierarchy.
+- **Meaning is never colour-only**: status states pair glyph + word; toasts
+  and modal errors use icons/text; active navigation uses a left bar plus
+  weight/background; focus uses border/accent and text; disabled items use
+  dimming and the `unavailable` wording in palette errors. Monochrome tier
+  removes colour while retaining bold/dim/underline and glyph cues.
+- **Responsive density**: layout follows `docs/spec/cli-theme.md` breakpoints
+  (wide/comfortable/standard/compact/narrow/too-small). The context panel is
+  the first to collapse (overlay on narrower widths), the sidebar drops to an
+  icon rail and then hides, tabs reserve two rows (labels + underline), and
+  below 48×16 the shell shows a centered resize message instead of broken
+  chrome. Wide-character cells are width-accounted in the canvas.
+- **Keyboard-first with palette reachability**: global bindings follow
+  `docs/spec/cli-keybinds.md` (`Ctrl-K`, `:`, `?`/`F1`, `F2`, `Ctrl-B`,
+  `Ctrl-\`, `F8`, `Ctrl-R`, `Ctrl-L`, `Ctrl-Q`, `[`/`]`, `Alt-1..7`,
+  `g` chords, recent-list `p`/`x`/`n`). The palette groups Recent first then
+  follows the canonical group order; selection indexes the flattened rendered
+  order; Tab completes; command mode supports aliases and `go <view>`.
+- **Modals and toasts**: one modal at a time with a focus trap and queue.
+  Destructive confirms focus Cancel; input modals validate before submit and
+  show errors in text; onboarding is a four-step modal with skip/next and
+  persists completion. Toasts stack top-right below chrome, pause while a
+  modal is open, never auto-dismiss errors, and retain session history
+  (`F8`).
+- **Motion and accessibility**: reduced motion is resolved from flags,
+  `QWAN_REDUCED_MOTION`/related env vars, CI, and `TERM=dumb`; durations
+  collapse to zero while content dwell remains. ASCII glyph mode has a
+  complete fallback table; colour tiers down-map to ANSI-16 or monochrome.
+- **Persistence and first run**: theme, keymap, motion, layout (sidebar/
+  context visibility and widths, active view/tab, split ratio), tabs, recents,
+  and onboarding state survive restarts; corrupt state is ignored safely.
+  First-run onboarding appears automatically only in interactive launches or
+  explicit `--screen onboarding`, not in scripted one-shot output.
 
-## Integration notes / open items
+## Standalone CLI quick reference
 
-- Callers using `run_command` should pass `env=build_child_env(...)` (or
-  `sanitize_environment(...)`) explicitly when spawning untrusted tools; the
-  wrapper does not automatically strip environment variables so callers can
-  pass the inherited environment unchanged when required.
-- For arguments containing Windows `%`/`!` or line breaks, avoid
-  `quote_cmd`/`shell=True`; use `run_command([...], shell=False)`.
-- `parent_process_name` only uses `/proc`; on macOS/Windows shell detection
-  relies on `SHELL`/`COMSPEC`/parent hints or platform defaults.
-- No tests/build/lint were run per swarm rules; A45 QA should exercise the
-  injected detectors and wrapper edge cases (timeouts, cancel-before-start,
-  cancel-mid-run, truncated output, Windows path simulation) during the QA
-  phase.
+```sh
+python -m studio.shell --list-themes
+python -m studio.shell --plain --width 100 --height 30
+python -m studio.shell --rich --theme qwan-light --screen home
+python -m studio.shell --screen palette --keys "Ctrl-K,t,r"
+python -m studio.shell --screen recent --no-state
+python -m studio.shell --screen help --ascii --no-color
+python -m studio.shell --project ./workspace --model model.qms --profile dev
+```
+
+`--plain`/`--rich`, `--screen`, `--keys`, or non-TTY stdio always render a
+single frame; only an interactive TTY with no one-shot flag attempts Textual.
+
+## Verification limitations
+
+Per the run rules, no compile, build, run, test, check, lint, or git command
+was executed. Verification was limited to manual inspection of the authored
+files, cross-checking imports and `__all__` entries, reviewing layout/overlay
+math and key dispatch paths, and comparing tokens/bindings against the
+read-only specs (`docs/spec/cli-theme.md`, `cli-keybinds.md`, `cli-layout.md`)
+and existing `design`/`shell` APIs. Runtime behaviour in a real terminal, with
+and without Rich/Textual installed, and actual Textual CSS/event-loop
+integration remain unverified until a permitted execution pass.
