@@ -942,8 +942,130 @@ and/or `$BIN_DIR/qwan` pointing to installed files without the v2
 - A second signal during rollback forces immediate exit without claiming
   success; the journal remains for next-run recovery. Never print success
   after an interrupted commit unless the commit marker was durably written.
-- Child processes spawned for verification are waited on or killed; no
+- Child processes spawned for verification are waited on and killed; no
   background daemon is left behind by the installer.
+
+---
+
+## 9. Uninstall and reversibility
+
+### 9.1 Entry points
+
+Uninstall is available through:
+
+```sh
+sh install.sh --uninstall [--yes] [--dry-run]
+qwan uninstall [--yes] ...            # product CLI; managed toolchains/state
+qwan-studio update --uninstall        # convenience alias for the installer removal flow
+scripts/uninstall/uninstall.sh ...
+```
+
+The shell `--uninstall` flow and `qwan-studio update --uninstall` MUST share
+the ownership manifest and removal rules in this section. `qwan uninstall`
+remains the CLI command for managed toolchain/model components; its `--purge`
+extension removes QWAN-owned user config/state/cache per its CLI contract but
+MUST still never remove project files. Package-manager installs are removed by
+the package manager, not by a bundled uninstaller; their post-remove scripts
+must not delete user config/data/models.
+
+### 9.2 Default removal semantics
+
+Default uninstall removes only installer-owned artifacts:
+
+- `$LIB_DIR/versions/<all managed versions>` and `$LIB_DIR/current`;
+- stable launchers in `$BIN_DIR` that are recorded as managed and still point
+  to the managed `current/bin/...` target;
+- installer-created completion assets and completion blocks;
+- the managed `qwan initialize` PATH block in recorded rc files (plus common
+  rc locations where the exact managed block marker is present); remove an
+  rc file only if it was created by the installer and is now empty;
+- transaction staging/backups and lock files belonging to the installer;
+- `$LIB_DIR/install-manifest.json` and `$LIB_DIR/state.json` last;
+- empty installer-created directories (`$LIB_DIR`, `$SHARE_DIR/qwan`, and
+  their parents only if they were recorded as created and are empty). Never
+  `rmdir` a non-empty directory and never remove `$HOME`, `$HOME/.local`, or a
+  user prefix root.
+
+Default uninstall **preserves**:
+
+- `$CONFIG_DIR` and all user configuration;
+- `$DATA_DIR` including models, registry, adapters, datasets, toolchains, and
+  user artifacts;
+- `$STATE_DIR`/`$CACHE_DIR` unless explicitly purged (session state and
+  downloaded caches may be removed only with flags);
+- all project directories, `.qwan/` project state, and arbitrary user files;
+- unrelated binaries, completions, and rc content.
+
+Explicit purge flags:
+
+- `--purge-config` removes the installer-known config dir contents only if it
+  is inside the recorded QWAN config location and not a symlink escape;
+  default keeps config.
+- `--purge-cache` removes the installer-known QWAN cache directory.
+- `--purge-data` is the only way to remove user models/registry/data and
+  requires explicit confirmation plus a warning; it MUST never remove
+  project files outside the QWAN data dir.
+- `--purge` is accepted as the CLI compatibility alias where documented; for
+  the shell installer define its exact scope in `--help` and never let it
+  imply project deletion. If ambiguous, require the specific purge flags.
+
+### 9.3 Manifest-driven safety
+
+- The ownership manifest is the source of truth. Every path to remove MUST be
+  within a recorded managed root (`bin`, `lib`, `share`, recorded rc files,
+  or explicitly purged config/cache/data dirs), MUST be recorded with its
+  kind, and MUST not be a directory itself unless recorded as an
+  installer-created empty directory.
+- Before removal, re-check symlinks: if a recorded launcher path no longer
+  points to the managed target (the user replaced it with their own file or a
+  different tool), skip it with a warning and preserve the user file. If a
+  recorded tree contains symlinks, refuse to follow them; remove the link
+  itself only if installed by the installer and recorded.
+- Path traversal (`..`), relative paths in the manifest, duplicate entries,
+  or paths outside the recorded roots are rejected as integrity errors
+  (exit `8`) and nothing is removed. The manifest parser MUST not execute
+  shell code; JSON only for v2.
+- If no valid manifest exists:
+  - `--dry-run` reports what could be detected;
+  - without `--yes`/confirmation behave as non-interactive failure;
+  - with explicit `--yes --force` remove only known launcher paths that are
+    exact symlinks to `$LIB_DIR/current/bin/...`, known completion files
+    created by this installer under canonical completion dirs, and exact
+    managed rc blocks; never delete version trees found without a manifest,
+    and list leftover paths for manual removal. Without `--force`, exit `4`
+    or `5` with explanation rather than guessing.
+- A missing/unreadable rc file on removal is a warning (continue with rest);
+  a file that is unreadable due to permissions is reported, not silently
+  overwritten.
+
+### 9.4 Confirmation, dry-run, and reporting
+
+- Uninstall is destructive and requires confirmation. On a TTY the prompt
+  lists the install root/version, rc files to edit, and states that config,
+  models, projects, and user data are preserved. Default answer is No.
+- In non-interactive mode (`stdin` not a TTY, `--json`, or `--no-input`),
+  `--yes` (or `--force` where documented) is REQUIRED; otherwise exit `2`
+  with `E_CONFIRMATION_REQUIRED` and a hint to use `--dry-run` or `--yes`.
+- `--dry-run` prints every path/block that would be removed, sizes when
+  available, and preserved categories; it performs zero writes and requires no
+  confirmation.
+- On success print removed version(s) and preserved directories, and remind
+  the user to restart their shell/hash table. With `--json`, emit a stable
+  result object `{ok, command:"uninstall", data:{removed:[{path,kind}],
+  preserved:[...], rc_updated:[...], dry_run, package_hint}}` and keep prompts
+  on stderr.
+- Removal is performed in reverse activation order with a journal: first
+  managed rc/completion blocks (so shells stop loading removed assets), then
+  stable launchers, then `current`, then version directories, then
+  manifest/state last. Any failure before manifest removal attempts to restore
+  removed user-edited rc files/launchers from transaction backup when safe;
+  integrity invariants win over restoration if a path was linked to external
+  data.
+- Reversibility after successful uninstall is by reinstalling the same pinned
+  artifact (same version/digest); user data/config/models survive and are
+  rediscovered by the new installation. No hidden backup of removed payload
+  remains outside private temp cleanup.
+
 
 
 
