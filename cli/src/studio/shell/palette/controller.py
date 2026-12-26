@@ -861,6 +861,12 @@ class PaletteController:
         recent = getattr(state, "recent_commands", None)
         if isinstance(recent, list):
             recent[:] = [command_id] + [cid for cid in recent if cid != command_id][:4]
+        save = getattr(store, "save", None)
+        if callable(save):
+            try:
+                save()
+            except Exception:
+                pass
 
     def confirm_pending(self, accepted: bool) -> bool:
         """Accept or cancel a pending destructive confirmation."""

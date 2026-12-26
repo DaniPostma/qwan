@@ -449,7 +449,7 @@ def build_builtin_commands(
             f"Open the {route_title} screen.",
             keys=route_keys.get(route_id, ()),
             keywords=(route_id, "go", "open", "screen") + tuple(route_keywords.get(route_id, ())),
-            aliases=aliases,
+            aliases=tuple(aliases) + (f"view.{route_id}",),
             route=route_id,
             execute=_nav(route_id),
             icon="palette" if route_id == "home" else "",
