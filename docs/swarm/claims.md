@@ -137,3 +137,28 @@ agent for the duration of Run 2.
   A18 owns `cli/src/commands/train/tui/` exclusively.
 - Shared/root files not listed above are coordinated through A44 and recorded
   in the conflict queue in `docs/swarm/coordination.md`.
+
+## Run 4 — Installer Specification
+
+Run 4 defines the normative installer contract for shipping the QWAN
+workbench as a prebuilt, verifiable global `qwan-studio` command.
+
+| Agent | Role | Owned paths | Wave | Status |
+|-------|------|-------------|------|--------|
+| A01 | Installer Architect / Spec | `docs/spec/installer-*.md`, `docs/swarm/A01-report.md`, claims entry in `docs/swarm/claims.md` | 0 | in progress — `installer-spec.md` published first |
+
+### Run 4 shared conventions
+
+- `docs/spec/installer-spec.md` is the authority; `installer-platforms.md`,
+  `installer-artifacts.md`, and `installer-testing.md` elaborate it and must
+  not contradict it.
+- Installer and update paths never compile, build, run package managers, or
+  fetch source code. They install prebuilt, checksum- and signature-verified
+  artifacts only.
+- No external AI/model/inference dependency, hosted API, telemetry, or
+  network-fetched model is permitted.
+- The installer-facing command is `qwan-studio`; with no arguments on an
+  interactive TTY it opens the full-screen Studio TUI. Subcommands include
+  `--help`, `doctor`, `update`, and `project`.
+- Swarm agents do not compile, build, run, test, check, or lint during this
+  specification pass; verification is by inspection only.
