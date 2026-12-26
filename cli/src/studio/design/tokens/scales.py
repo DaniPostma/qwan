@@ -144,21 +144,29 @@ def _spacing_key(token: Union[int, str]) -> str:
         "space-8": "8",
     }
     key = aliases.get(key, key)
-    if key.startswith("space"):
-        key = key[5:]
-    if key not in SPACING_PX:
+    if key.startswith("space-"):
+        key = key[6:]
+    if key not in SPACING_PX and key not in SPACING_NAMED:
         raise KeyError(f"Unknown spacing token {token!r}; expected one of {', '.join(SPACING_SCALE)}")
     return key
 
 
+def _resolve_spacing_px(token: Union[int, str]) -> int:
+    key = _spacing_key(token)
+    if key in SPACING_PX:
+        return SPACING_PX[key]
+    return SPACING_NAMED[key]
+
+
 def spacing_px(token: Union[int, str]) -> int:
     """Spacing in CSS pixels, e.g. ``spacing_px('md') == 16``."""
-    return SPACING_PX[_spacing_key(token)]
+    return _resolve_spacing_px(token)
 
 
 def spacing_rem(token: Union[int, str]) -> str:
     """Spacing as a CSS rem string, e.g. ``spacing_rem('lg') == '1.5rem'``."""
-    return SPACING_REM[_spacing_key(token)]
+    px = _resolve_spacing_px(token)
+    return "0" if px == 0 else f"{px / 16:g}rem"
 
 
 def spacing_css(token: Union[int, str]) -> str:

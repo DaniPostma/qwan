@@ -97,9 +97,11 @@ __all__ = [
     "TokenDescriptor",
     "detect_density",
     "detect_theme",
+    "detect_tier",
     "get_theme",
     "list_themes",
     "token_catalog",
+    "token_catalog_map",
     "token_value",
     "theme_from_env",
 ]

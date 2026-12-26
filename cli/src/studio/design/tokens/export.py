@@ -839,6 +839,9 @@ def textual_variables(
         "modal_padding", "modal_padding_x", "modal_padding_y",
     ):
         variables[f"{p}-{key.replace('_', '-')}"] = str(getattr(metrics, key))
+    variables[f"{p}-pad-x"] = str(metrics.padding_x)
+    variables[f"{p}-pad-y"] = str(metrics.padding_y)
+    variables[f"{p}-control-height"] = str(metrics.control_height)
     variables[f"{p}-density"] = density_value.value
     variables[f"{p}-sidebar-width"] = str(LAYOUT.sidebar_cols)
     variables[f"{p}-sidebar-rail-width"] = str(LAYOUT.sidebar_rail_cols)

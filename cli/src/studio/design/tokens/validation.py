@@ -492,7 +492,7 @@ def check_motion() -> ValidationReport:
         if name is EasingName.SPRING and token.terminal_recommended:
             _err(report, "motion.spring_terminal", "Spring easing must not be recommended for terminals", token=name.value)
     for required in ("standard", "out", "in", "linear"):
-        if required not in EASINGS:
+        if EasingName.parse(required) not in EASINGS:
             _err(report, "motion.missing_easing", f"Missing easing {required!r}", token=required)
     # Monotonic progress for non-spring curves.
     for name in ("standard", "out", "in", "linear"):
