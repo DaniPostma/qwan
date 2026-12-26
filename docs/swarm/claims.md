@@ -248,3 +248,23 @@ workbench as a prebuilt, verifiable global `qwan-studio` command.
   edits.
 - No agent compiles, builds, runs, tests, checks, or lints during this pass;
   verification is by inspection only.
+
+## Run 4 — Error / Diagnostics UX
+
+| Agent | Role | Owned paths | Status |
+|-------|------|-------------|--------|
+| A18 | Error / Diagnostics UX | `cli/src/studio/shell/errors/`, `docs/swarm/A18-report.md` | claimed — implementing structured error model, error codes/registry, pretty error boxes, stack frames, did-you-mean suggestions, local docs links, diagnostic export/redaction, per-view error boundary, error/diagnostics center states, keyboard/mouse, plain/16-color fallback |
+
+### Run 4 A18 conventions
+
+- `cli/src/studio/shell/errors/` is self-contained: standard library only at
+  import time; Rich/Textual remain lazy optional layers. It may import the
+  existing Run 3 shell theme/glyph/canvas/models/layout modules read-only but
+  MUST NOT edit them.
+- This Run 4 report supersedes the Run 3 A18 report that previously occupied
+  `docs/swarm/A18-report.md`; other Run 3 files remain owned by their agents
+  and are not modified.
+- No external AI, network help URLs, telemetry, or remote model calls; docs
+  links resolve to local repository docs paths and `qwan help` topics.
+- No agent compiles, builds, runs, tests, checks, or lints during this pass;
+  verification is by inspection only.
