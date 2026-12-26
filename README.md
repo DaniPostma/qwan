@@ -1,290 +1,353 @@
 # QWAN
 
-### One file. One native runtime. Your model — fully local.
+### The neural retrieval engine for the post-cloud era.
 
-**QWAN** compiles a readable model spec, tokenizer, retrieval index, and training data into a single **`qbin` v2** bank, then runs it through a small C++17 runtime and a local-first `qwan` CLI and TUI. No hosted API, no downloaded model weights, and no external AI/inference dependencies.
+**One file. Your machine. A model that learns your world in seconds.**
 
-![Version](https://img.shields.io/badge/version-2.0.0-blue)
-![Status](https://img.shields.io/badge/status-swarm--built%20%C2%B7%20verification%20pending-orange)
+QWAN is a new kind of AI system: a local-first neural retrieval engine that compiles language, knowledge, reasoning, adaptation, and tools into a single `qbin` artifact and runs it directly on hardware you already own.
+
+No rented intelligence. No third-party AI stack. No model trapped behind someone else's API. Just a file, a native runtime, and a machine sitting in front of you.
+
+We believe the next generation of AI will not be a tab in someone else's cloud. It will be a file you own.
+
+![Version](https://img.shields.io/badge/version-3.0--dev-blue)
+![Status](https://img.shields.io/badge/status-architecture%20landed%20%C2%B7%20verification%20pending-orange)
 ![Core](https://img.shields.io/badge/core-C%2B%2B17%20%2B%20pthreads-informational)
-![CLI](https://img.shields.io/badge/CLI-Python%203.11%2B%20%C2%B7%20Textual%20%2B%20Rich-informational)
-![External AI deps](https://img.shields.io/badge/external%20AI%2Finference%20deps-none-success)
+![CLI](https://img.shields.io/badge/CLI-Python%203.10%2B%20%C2%B7%20Textual%20%2B%20Rich-informational)
+![External AI deps](https://img.shields.io/badge/external%20AI%20%2F%20inference%20deps-none-success)
 
-> **Status — preview, built in swarm waves.** The `qbin` v2 specification and the Run 1 C++17 engine source tree are in the repository; the Run 2 Python CLI, TUI, installer/packaging, examples, product docs, and site are landing in waves. The swarm did **not** compile, build, run, test, lint, or benchmark anything. End-to-end verification is a human/CI release gate. No published package or installer URL is claimed yet.
+> **Build status — Run 3 architecture is in the tree; compiled verification is still ahead.**
+> The QWAN swarm has landed the qbin v3 format, compiler v2, performance stack, instant-training stack, reasoning engine, scraping and retrieval pipeline, 1,110-knob settings schema, and rebuilt Studio. The swarm intentionally did **not** compile, build, run, test, lint, or benchmark anything. This is a deep engineering preview — not a production release, and not a claim of measured performance or model quality yet.
 
-## Why QWAN
+---
 
-- **Single-artifact deployment.** Vocabulary, tokenizer tables, tensors, graph, BM25 index, and optional pattern/reasoning sections all live in one `.qbin` v2 file. A query needs the bank and the runtime — not the original dataset.
-- **Native and inspectable.** The core is C++17 + pthreads only. File layout, checksums, IR ops, tokenizer rules, and the `.qms` language are specified down to the byte or algorithm in [`docs/spec/`](docs/spec/).
-- **Local-first CLI.** One `qwan` command surface for scaffolding, compiling, training, querying, inspecting, benchmarking, packaging, and studio views — with a Textual/Rich TUI and plain-console fallbacks.
-- **Deterministic by design.** Fixed section IDs, sorted tables, zero-padded alignment, explicit checksums, and canonical op semantics make builds reproducible modulo informational timestamps.
-- **No external AI/inference dependencies.** No hosted model calls, no telemetry, no network-backed AI features, and no external inference runtime in the engine or CLI design.
+## The thesis
 
-## Status at a glance
+The AI industry has spent years making models bigger and putting them farther away from the people who use them.
 
-| Surface | State in this snapshot | What it means |
-| --- | --- | --- |
-| `qbin` v2 format | Normative v2.0 spec + `include/qbin/`, `src/qbin/` sources | Inspectable; end-to-end build/validation is unverified |
-| Tokenizer, compiler, runtime, training | C++17 sources under `src/` | Source landed in Run 1; swarm did not compile or test |
-| `qwan` CLI, TUI, CLI studio | Preview, landing under `cli/src/` | Treat as product preview until installed and verified |
-| Static studio | TypeScript/HTML under `studio/` | No checked-in build dependency; not browser-tested by swarm |
-| Installers and packaging | Landing under `scripts/`, `packaging/`, root metadata | No Homebrew, Docker, Nix, PyPI, or public `curl` URL yet |
-| CI/release workflows | Authored YAML in `.github/workflows/` | Not executed by the swarm; release gate remains open |
+We think the opposite direction is more interesting.
 
-If a Run 2 directory is absent in your checkout, that wave has not landed yet. Exact CLI syntax and module contracts belong to the `cli-*.md` specifications in [`docs/spec/`](docs/spec/).
+### 1. Intelligence should run on a $100 laptop.
 
-## 30-second quickstart
+The wall is not compute. It is memory bandwidth.
 
-A human-run preview of the intended path. The C++ core commands come from the checked-in `Makefile`; CLI syntax follows the Run 2 command plan and should be confirmed with `qwan <command> --help` once the CLI lands.
-
-```sh
-# 1) Build the native core (C++17 compiler + pthreads; human-run)
-make -j
-./build/qwan-compile --help
-
-# 2) Preview the qwan CLI workflow once CLI sources and packaging land
-qwan init
-qwan doctor
-qwan compile model.qms --out model.qbin
-qwan inspect model model.qbin
-qwan chat --model model.qbin
+```text
+tok/s = bandwidth / (active_params × bits_per_param / 8)
 ```
 
-New to the format? Start with the [qbin v2 specification](docs/spec/qbin-v2.md), then the [one-page architecture](docs/spec/architecture.md). Looking for copyable projects when they land? See [`examples/`](examples/) and the website source in [`site/`](site/).
+At **40 GB/s** and **4 bits per parameter**, a model can read about **40 MB of active weights per token**. That is the entire budget for **1,000 tokens per second** on a cheap 2019 laptop.
 
-## Install
+QWAN is built around that constraint:
 
-**Channel status.** Packaging is a Run 2 deliverable. Until the corresponding files and public URLs are published by maintainers, the commands below describe the intended channels rather than claiming a downloadable release.
+- active parameters capped around **≤80M at 4-bit** (or fewer active parameters with sparse/MoE routing)
+- mixed int2/int3/int4/int8/block-fp quantization
+- paged, compressed, prefix-shared KV cache
+- speculative decoding and early-exit heads
+- continuous batching for **30k tokens/second aggregate**
+- fused kernels, AVX2/NEON paths, and an iGPU offload path with CPU fallback
+- retrieval that keeps knowledge in an index instead of forcing it into weights
 
-| Channel | Status | Notes |
-| --- | --- | --- |
-| **POSIX installer (`curl \| sh`)** | Landing in `scripts/install/` | No public installer URL is present in this snapshot. Once published, download and inspect the script before running it. |
-| **Homebrew** | Planned, not published | Formula/tap metadata lands in packaging; no `brew install` target is claimed. |
-| **Docker** | Planned, not published | No container image is claimed; packaging assets live under `packaging/`. |
-| **Nix** | Planned, not published | No flake/derivation is checked in yet. |
-| **pip / wheel** | Planned, not published | Root `pyproject.toml` is not present in this snapshot; after it lands, install from a checkout with `python -m pip install -e ".[dev]"`. |
-| **From source** | Core build files present | Human-run: `make -j`, then `make install-sys PREFIX="$HOME/.local"`. |
+The target is not a smaller imitation of a cloud model. It is a different machine.
 
-The CLI targets **Python 3.11+** with **Textual** (interactive TUI) and **Rich** (console output and fallback). The engine requires only a **C++17 compiler and pthreads**. See [`docs/DEPENDENCY.md`](docs/DEPENDENCY.md) for embedding `libqwan` with pkg-config, CMake, or a direct linker line.
+### 2. Knowledge should be retrieved, not frozen.
 
-## Command tour
+A model should not need hours of retraining to learn a document, a codebase, or your company's world.
 
-The `qwan` surface is organized around one local workflow. The table lists 25 command/view entries from the Run 2 plan; **preview status applies**, and the authoritative flags and exact subcommand spelling are in the CLI specs under [`docs/spec/`](docs/spec/).
+QWAN combines:
 
-| Entry | What it does |
+- **a small base model** that understands language and structure
+- **retrieval** that stores knowledge in a qbin-backed hybrid lexical + neural index
+- **seconds-scale adaptation** — adapters, fast weights, one-pass knowledge compilation, online learning, few-shot steps, and tiny-model distillation
+- **a scraping → corpus → index → adaptation pipeline** that turns raw files and pages into usable local knowledge
+
+And we are honest about the boundary: whether every workload reaches "LLM quality" through seconds-scale adaptation is a **research question**, not a marketing promise. Our job is to build the infrastructure that makes the answer testable.
+
+### 3. Models should think, not just autocomplete.
+
+A local model still deserves a mind.
+
+QWAN ships architecture for:
+
+- **latent reasoning** — thinking in vector space, not just emitting more tokens
+- **scratchpad / chain-of-thought modes** — fast, think, agentic, creative
+- **personality** — traits, tone, voice, verbosity, and style conditioning
+- **tool use** — file, shell, HTTP, and local corpus tools with policy and validation
+- **trace caching** — reuse, replay, distill, and turn reasoning traces into training data
+
+We are building a **neural retrieval engine**: part model, part memory, part reasoning system, part personal computer for intelligence.
+
+---
+
+## What is in the repository
+
+Run 3 added the full system blueprint and implementation layers:
+
+| Layer | What landed |
 | --- | --- |
-| `qwan init` | Scaffold a local workspace, config, and starter model layout. |
-| `qwan compile` | Compile a declarative `.qms` model into a `qbin` v2 bank. |
-| `qwan train` | Run the local, non-TUI training loop and emit checkpoints/model data. |
-| `qwan train` (TUI mode) | Drive and monitor local training in the interactive Textual dashboard. |
-| `qwan chat` | Start a local query/chat session against a compiled bank. |
-| `qwan inspect` | Summarize an artifact from the outside in. |
-| `qwan inspect tensors` | Inspect tensor names, shapes, dtypes, layouts, and quantization metadata. |
-| `qwan inspect model` | Inspect metadata, tokenizer fingerprint, graph, and retrieval index. |
-| `qwan doctor` | Diagnose environment, toolchain, config, and artifact problems. |
-| `qwan install` | Register/install local CLI assets and entry points. |
-| `qwan update` | Update a local installation through the documented local/package path. |
-| `qwan uninstall` | Remove installed assets without touching user model data. |
-| `qwan serve` | Start the local runtime/bridge service for local apps and studio use. |
-| `qwan bench` | Run local benchmarks and report only measured results. |
-| `qwan config` | Read and write local CLI configuration. |
-| `qwan models` | Inventory and manage locally available model banks. |
-| `qwan pack` | Package a bank and related artifacts for transfer or release. |
-| `qwan studio` | Open the CLI studio workbench. |
-| `qwan studio graph` | View the executable graph and tensor relationships. |
-| `qwan studio explorer` | Explore model, tokenizer, index, and artifact structure. |
-| `qwan studio train` | Inspect and control local training from the studio. |
-| `qwan studio settings` | Manage studio and CLI preferences and themes. |
-| `qwan help` / `qwan --help` | Read shell help and per-command guidance; plain-text fallback included. |
-| `qwan --version` | Print version and build information. |
-| `qwan completions` | Generate or expose shell completion definitions. |
+| **Performance stack** | Budget math for the $100 laptop, technique composition matrix, measurement spec, quantization, MoE routing, KV cache engine, speculative decoding, early exit, continuous batching scheduler, fused SIMD kernels, iGPU offload abstraction, C++ performance contracts |
+| **Instant training** | Training thesis and methods spec, fast weights / test-time training, LoRA-style adapters, one-pass knowledge compilation, online adaptation, sub-second optimizers, few-shot / one-shot learning, distillation, instant-train orchestrator |
+| **Reasoning** | Latent reasoning engine, CoT scratchpad and modes, personality engine, tool-use registry and planner, reasoning trace cache and training pipeline |
+| **qbin v3 + compiler** | qbin v3 binary spec, tensor store v3, graph/kernel store, adapter and checkpoint format, compiler frontend v2, graph IR + passes, deterministic qbin v3 backend and budget report |
+| **Data engine** | Source-agnostic crawling framework, HTTP/HTML/PDF/DOCX fetching and cleaning, corpus pipeline, hybrid retrieval index, RAG wiring, incremental ingestion |
+| **Settings + Studio** | 1,110-knob JSON Schema and `qwan.json` spec, project wizard, searchable settings browser, rebuilt Studio shell, project home view, settings view, first-run onboarding |
+| **CLI product layer** | `qwan` composition root, packaging metadata, all command modules, Textual/Rich UI with plain fallbacks, installer and uninstaller scripts |
 
-### TUI feature grid
+The current tree is the most complete expression of the thesis: **qbin v3 + compiler v2 + runtime performance stack + instant adaptation + reasoning + retrieval + Studio.**
 
-The interactive layer is built around a shared design system rather than one-off screens. **Preview surface — source lands in Run 2 waves.**
+---
 
-| Area | What the TUI is designed to provide |
-| --- | --- |
-| **Design system** | Token-driven color, spacing, typography, widgets, layout, motion, input, themes, and glyph sets. |
-| **Command shell** | Command palette, splash, contextual help, toasts, and structured error panels. |
-| **Themes and glyphs** | Selectable themes plus capability-aware Unicode/ASCII glyph handling. |
-| **Training view** | Live local training controls, progress, metrics, and logs without a hosted dashboard. |
-| **Studio views** | Graph, explorer, train, and settings workspaces over the same local artifacts. |
-| **Inspection** | Readable tensor/model/index views backed by the loader and inspector contracts. |
-| **Graceful fallback** | Rich/plain console modes for CI, redirected output, and terminals without full TUI support. |
-| **Completion and help** | Shell completion and contextual help tied to the real command registry. |
-| **Local-only behavior** | No telemetry, no hosted model calls, and no network-backed AI features. |
+## The math behind the machine
 
-### ASCII layout previews
+The target hardware is a **~$100 2019 laptop**:
 
-These are **illustrative layouts, not captured output from a run**.
+- dual-core i3 / Ryzen 3, AVX2, no AVX-512
+- Intel UHD 620 / AMD Vega 8 integrated graphics
+- 4–8 GB shared RAM
+- 30–40 GB/s memory bandwidth — the wall
+- thermal throttling, battery limits, no dedicated VRAM
 
 ```text
-$ qwan doctor
-┌─ QWAN doctor ────────────────────────────────────────────┐
-│ runtime       native core          ·  checked by inspection
-│ compiler      build/qwan-compile   ·  human build step
-│ artifact      model.qbin           ·  qbin v2
-│ tokenizer     bank-provided        ·  no external vocab
-│ network       not required         ·  local-only design
-└──────────────────────────────────────────────────────────┘
+40 GB/s ÷ 40 MB per token  = 1,000 tokens/second
+40 MB at 4 bits/param      ≈ 80M active parameters
 ```
 
-```text
-$ qwan train
-┌─ QWAN · train ── model.qms ─────────────── step 120 / 400 ─┐
-│ loss   ▁▂▃▄▅▆▇  3.184 → …                                  │
-│ [Overview] [Tensors] [Graph] [Logs]                        │
-│                                                            │
-│  local loop   ·  checkpoint written  ·  qbin emit next      │
-└────────────────────────────────────────────────────────────┘
-```
+Everything in QWAN is designed around spending that **40 MB/token** budget deliberately:
 
 ```text
-$ qwan studio graph
-┌─ QWAN studio · graph ──────────────────────────────────────┐
-│  input ──▶ embedding ──▶ rmsnorm ──▶ linear ──▶ output     │
-│              │                         ▲                   │
-│              └──── tensor [vocab, dim] ┘                   │
-│  inspect node · attributes · tensor shape · index link      │
-└────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────┐
+│                     ONE TOKEN FORWARD PASS                   │
+├──────────────────────────────────────────────────────────────┤
+│ small active weights  +  compressed KV cache                 │
+│ + router-selected experts  +  early-exit depth               │
+│ + speculative verification batch  +  fused kernels           │
+└──────────────────────────────────────────────────────────────┘
 ```
+
+Full budget, composition rules, measurement methodology, and acceptance gates live in [`docs/spec/perf-budget.md`](docs/spec/perf-budget.md), [`docs/spec/perf-stack.md`](docs/spec/perf-stack.md), and [`docs/spec/perf-measure.md`](docs/spec/perf-measure.md).
+
+---
 
 ## Architecture at a glance
 
 ```text
-  .qms model spec        dataset + tokenizer config        patterns / reasoning
-          │                          │                              │
-          ▼                          ▼                              ▼
-  frontend: parse/check ──▶ neural IR + passes ──▶ backend + qbin writer
-                                                        │
-                                                        ▼
-                                        ┌───────────────────────────────┐
-                                        │        model.qbin (v2)        │
-                                        │ header · directory · strings   │
-                                        │ tokenizer · tensors · graph    │
-                                        │ BM25 index · optional layers   │
-                                        │ footer + checksums             │
-                                        └───────────────┬───────────────┘
-                                                        │ mmap, zero-copy views
-                                                        ▼
-                     qwan-compile / qwan-run / libqwan / qwan CLI / studio bridge
-                                                        │
-                              tokenizer ─▶ retrieval ─▶ graph executor ─▶ output
-                                                        │
-                              local train loop ─▶ checkpoints ─▶ compiler
+        model spec · settings · corpus · traces
+                         │
+                         ▼
+              ┌─────────────────────┐
+              │   compiler v2       │
+              │ parse · IR · passes │
+              │ MoE · sparsity      │
+              │ fusion · quant plan │
+              └──────────┬──────────┘
+                         ▼
+              ┌─────────────────────┐
+              │      qbin v3        │
+              │ tensors · graph     │
+              │ adapters · caches   │
+              │ kernels · traces    │
+              │ retrieval index     │
+              └──────────┬──────────┘
+                         ▼
+     ┌───────────────────────────────────────────────┐
+     │            local runtime + reasoning          │
+     │ quant · MoE · KV · spec decode · early exit   │
+     │ scheduler · fused kernels · latent reasoning  │
+     │ personality · tools · retrieval · adaptation  │
+     └───────────────────┬───────────────────────────┘
+                         ▼
+              qwan CLI · Studio · local API
 ```
 
-- **Compiler:** declarative `.qms` frontend → typed neural IR and deterministic passes → backend that lays out tensors, graph, and metadata into `qbin` v2.
-- **Runtime:** validates and maps the bank, resolves dynamic shapes, runs dense/ops/attention kernels, and exposes read-only spans rather than copying the model.
-- **Retrieval:** BM25 over block-encoded posting lists with skip lists and a doc-ID map; query tokens come from the model's own tokenizer.
-- **Training:** a local training loop emits model data that re-enters the same compiler/writer path; it never mutates a loaded bank.
-- **Interfaces:** `qwan-compile`, `qwan-run`, `libqwan`, the `qwan` CLI/TUI, and the static studio all work from the same artifacts.
+Read the full architecture in [`docs/architecture/overview.md`](docs/architecture/overview.md) and the product docs in [`docs/index.md`](docs/index.md).
 
-Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the data flow and [`docs/spec/architecture.md`](docs/spec/architecture.md) for the one-page cross-agent contract.
+---
 
-## qbin v2 highlights
+## qbin v3: one file, the whole system
 
-One model, one file, explicitly versioned and checksummed.
+`qbin` v3 is the native container for a QWAN brain. It extends the v2 format with sections for:
 
-```text
-[ 128-byte header ] [ section directory ] [ 64-byte aligned section payloads ] [ 64-byte footer ]
-  magic QWBIN2         id, kind, offset,     Meta / Strings / Tokenizer /        magic QWFTR2
-  flags, CRCs          size, checksums,      Tensors / Graph / Index /           end magic QEND2
-                       alignment             Patterns / Reasoning                file CRC32C
-```
+- int2 / int3 / int4 / int8 / block-fp tensors with per-group scales
+- sparse tensor blocks and MoE expert tables
+- adapters, fast weights, and instant-train checkpoints
+- KV cache snapshots and prefix sharing
+- reasoning traces and replay data
+- fused-kernel descriptors, op registry, and iGPU offload metadata
+- retrieval indexes and corpus metadata
+- integrity checksums, signing hooks, and deterministic layout
 
-- **Integrity everywhere:** header, directory, footer, whole-file, per-section CRC32C + CRC32, and per-tensor data checksums; bounds and overflow checks happen before dereferencing mapped memory.
-- **Zero-copy reads:** strings, tensor payloads/scales/zero points, graph tables, and posting blocks are exposed as mapped spans; dequantization happens in kernels.
-- **Rich tensors:** `f32`, `f16`, `i8`, `i4`, `i32`, and `u8`; per-tensor, per-channel, or per-group quantization with f32 scales and i32 zero points.
-- **Explicit graph:** 23 canonical op codes with typed attributes and a topologically sorted, acyclic dataflow graph.
-- **Self-contained tokenizer:** fixed specials, all 256 byte tokens, learned tokens, BPE merge ranks, and unigram Q16.16 scores in one shared vocabulary.
-- **Built-in retrieval:** BM25 configuration, document table, content blob, sorted terms, block postings, skip lists, and external-ID map.
-- **Optional semantic layers:** pattern tables, aliases, pins, cues, symbols, rules, evidence links, type schemas, and intent seeds.
-- **Deterministic and strict:** sorted/unique tables, zero padding, explicit endianness, strict v2.0 validation, and a clear rejection path for legacy v1/v1.1 files pointing to the [migration guide](docs/spec/migration-v1-to-v2.md).
+The file is designed for **mmap-first, zero-copy, streaming reads** — the runtime should never need to load the whole model into RAM just to run a token.
 
-## Developer workflow
+Normative spec: [`docs/spec/qbin-v3.md`](docs/spec/qbin-v3.md). Previous format: [`docs/spec/qbin-v2.md`](docs/spec/qbin-v2.md).
 
-**Swarm rule:** agents do not compile, build, run, test, check, or lint during swarm passes. The following commands are documented for **humans and CI** once the corresponding sources, tests, and packaging metadata are present. None are claimed as executed here.
+---
+
+## Instant training: seconds, not weeks
+
+We are not trying to pretrain a giant model on a laptop.
+
+We are building the stack for **seconds-scale adaptation**:
+
+- **Fast weights** — ephemeral weights updated during inference
+- **Adapters** — low-rank deltas trained in seconds and stacked or merged
+- **One-pass compilation** — train on a document or corpus in one pass
+- **Online adaptation** — replay, EWC-lite, snapshots, rollback
+- **Few-shot / one-shot** — prototype memory and fast adaptation steps
+- **Distillation** — compress traces and teacher signals into tiny active models
+- **Orchestration** — choose adapter vs fast-weight vs retrieval vs distill under a time budget
+
+The honest framing is in [`docs/spec/training-thesis.md`](docs/spec/training-thesis.md): base language + retrieval + adaptation + reasoning, with infrastructure shipped and research hypotheses clearly marked.
+
+---
+
+## The product surface
+
+QWAN is not just a library. It is a local AI workbench.
 
 ```sh
-# Native core (human-run)
-make -j                      # libqwan + qwan-compile + qwan-run
-make test                    # tests/smoke.sh when present
-make qbin                    # compile dataset -> compiled/qwan.qbin
-make example                 # examples/embed.cpp when present
-make install-sys PREFIX="$HOME/.local"
-make uninstall-sys PREFIX="$HOME/.local"
-
-# CMake alternative
-cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
-cmake --build build -j
-cmake --install build
-
-# CLI checks (after root pyproject.toml lands)
-python -m pip install -e ".[dev]"
-ruff check cli/src
-mypy cli/src
-pytest -q
+qwan init                 # create a project filetree and qwan.json
+qwan compile model.qms    # compile a model spec into qbin v3
+qwan inspect model.qbin   # inspect graph, tensors, metadata, indexes
+qwan train                # run or monitor local adaptation
+qwan chat                 # talk to a local model
+qwan serve                # local HTTP API for apps and Studio
+qwan bench                # measure on your hardware
+qwan config               # read/write the 1,110-knob settings file
+qwan studio               # open the Studio workbench
+qwan studio settings      # browse, search, and edit settings
+qwan studio train         # live training and adaptation view
+qwan studio explorer      # inspect model and graph internals
 ```
 
-CI and release workflows are authored in [`.github/workflows/`](.github/workflows/) but were not executed by the swarm. Record actual commands and results in pull requests; do not turn expectations into performance or accuracy claims.
+The CLI has a shared design system, command palette, themes, keybindings, structured errors, help/completions, and plain-console fallbacks for CI and redirected output.
+
+### 1,110 knobs. Because serious systems are configurable.
+
+A first-open QWAN project is a real filetree:
+
+```text
+my-project/
+├── qwan.json        # 1,110 schema-defined knobs, presets, and profiles
+├── corpus/          # documents and scraped knowledge
+├── models/          # qbin models
+├── adapters/        # adapters and checkpoints
+├── traces/          # reasoning traces
+├── indexes/         # retrieval indexes
+└── logs/            # local logs and runs
+```
+
+Settings are schema-driven, searchable, validatable, profile-aware, and importable/exportable. See [`schema/qwan.schema.json`](schema/qwan.schema.json) and [`docs/spec/settings.md`](docs/spec/settings.md).
+
+Studio is designed to feel like software from Anthropic, NVIDIA, or Google: clean, dense when needed, legible, keyboard-first, and intentional on every screen. No default TUI. See [`docs/assets/README.md`](docs/assets/README.md) for visual direction and screen mockups.
+
+---
+
+## Status at a glance
+
+| Surface | State |
+| --- | --- |
+| qbin v3 spec + tensor/graph/adapter/checkpoint implementations | Source landed; not compiled or tested by the swarm |
+| Compiler frontend v2, IR/passes v2, backend v3 | Source landed; not compiled or tested by the swarm |
+| Performance runtime stack | Source landed; analytical bandwidth budgets documented; no benchmark run yet |
+| Instant-training stack | Source landed; infrastructure vs research hypotheses documented |
+| Reasoning, personality, tools, trace cache | Source landed; not compiled or tested by the swarm |
+| Scraping, corpus, retrieval index, RAG wiring | Source landed; not compiled or tested by the swarm |
+| 1,110-knob schema + settings spec | Landed; schema/loader reconciliation and CI validation still open |
+| CLI, packaging, installer/uninstaller | Source landed; no published package or installer URL yet |
+| Studio + onboarding + project/settings views | Source landed; not run or visually verified in a terminal yet |
+
+**What we are not claiming yet:** compiled binaries, measured tokens/second, benchmark results, or production readiness. Those are the next gates.
+
+---
+
+## Quickstart
+
+A human-run preview once build and packaging verification passes:
+
+```sh
+# 1. Build the native core (human-run; not yet executed by the project swarm)
+make -j
+./build/qwan-compile --help
+
+# 2. Install the CLI from a checkout
+cd cli
+python -m pip install -e .
+
+# 3. Create a project and explore
+qwan init
+qwan doctor
+qwan compile model.qms --out model.qbin
+qwan inspect model model.qbin
+qwan studio
+```
+
+The CLI targets **Python 3.10+** with **Textual** and **Rich** as optional interactive layers. The native engine targets **C++17 + pthreads** with no external AI dependencies.
+
+---
 
 ## Repository map
 
 ```text
-include/qbin/          public qbin v2 / runtime headers
-src/qbin/              format core, writer/reader, index, tensors, graph
-src/tokenizer/         self-contained byte-level BPE + unigram tokenizer
-src/compiler/          .qms frontend, neural IR + passes, qbin backend
-src/runtime/           dense/ops/attention kernels, loader, scheduler
-src/train/             local training loop and checkpoint bridge
-studio/                static TypeScript/HTML workbench (no checked-in build deps)
-cli/src/               Python qwan CLI: design, shell, commands, studio, platform
-scripts/               POSIX installer and uninstaller (landing in Run 2)
-packaging/             distribution metadata and assets (landing in Run 2)
-examples/              runnable examples and embedding samples (landing in Run 2)
-site/                  project website source (landing in Run 2)
-docs/spec/             normative engine specs + CLI specs (cli-*.md)
-docs/ARCHITECTURE.md   data flow, invariants, component map
-docs/DEPENDENCY.md     embedding libqwan via pkg-config/CMake/direct link
-docs/swarm/            path claims, coordination ledger, agent reports, QA
-.github/               issue/PR templates, labels, CI/release workflow YAML
+include/qbin/          public qbin headers
+src/qbin/              qbin v2/v3 format core, tensors, graph, kernels, adapters, checkpoints
+src/tokenizer/         self-contained tokenizer
+src/compiler/          frontend v2, IR + passes, backend v3
+src/runtime/           quant, sparse/MoE, kvcache, spec decode, early exit, scheduler, kernels
+src/reasoning/         latent reasoning, CoT, personality, tools, trace cache
+src/train/             fast weights, adapters, one-pass, online, optim, few-shot, distill, pipeline
+src/scrape/            crawler framework, fetch/parse, corpus pipeline, ingestion/index
+schema/                qwan.schema.json (1,110 knobs)
+cli/src/               qwan CLI, design system, shell, commands, Studio, platform layer
+scripts/               POSIX installer and uninstaller
+examples/              usage examples
+docs/spec/             normative engine, CLI, perf, training, qbin v3, settings specs
+docs/                  product guides, architecture, references, assets
+docs/swarm/            claims, coordination, agent reports
+.github/               issue/PR templates, labels, CI/release workflows
 ```
 
-See [`docs/STRUCTURE.md`](docs/STRUCTURE.md) for the detailed tree and build targets.
+---
 
-## Docs and links
+## Documentation
 
-- **Engine specs:** [qbin v2](docs/spec/qbin-v2.md) · [Neural IR](docs/spec/neural-ir.md) · [model spec language](docs/spec/model-spec-language.md) · [tokenizer](docs/spec/tokenizer.md) · [architecture](docs/spec/architecture.md) · [v1 → v2 migration](docs/spec/migration-v1-to-v2.md)
-- **CLI specs:** [`docs/spec/`](docs/spec/) — `cli-stack.md`, command specs, and studio/design specs as published
-- **Product docs:** [`docs/`](docs/) · [architecture overview](docs/ARCHITECTURE.md) · [dependency guide](docs/DEPENDENCY.md) · [structure](docs/STRUCTURE.md)
-- **Examples and site:** [`examples/`](examples/) · [`site/`](site/)
-- **Project direction:** [ROADMAP.md](ROADMAP.md) · [CHANGELOG.md](CHANGELOG.md) · [support](SUPPORT.md)
-- **Swarm record:** [claims](docs/swarm/claims.md) · [coordination](docs/swarm/coordination.md) · [reports](docs/swarm/)
+- **Product docs:** [`docs/index.md`](docs/index.md) · [getting started](docs/getting-started.md) · [CLI reference](docs/cli-reference.md) · [API reference](docs/api-reference.md)
+- **Architecture:** [`docs/architecture/overview.md`](docs/architecture/overview.md)
+- **Performance:** [`docs/spec/perf-budget.md`](docs/spec/perf-budget.md) · [`docs/spec/perf-stack.md`](docs/spec/perf-stack.md) · [`docs/spec/perf-measure.md`](docs/spec/perf-measure.md) · [`docs/spec/perf-kernels.md`](docs/spec/perf-kernels.md) · [`docs/spec/perf-api.md`](docs/spec/perf-api.md)
+- **Training:** [`docs/spec/training-thesis.md`](docs/spec/training-thesis.md) · [`docs/spec/training-methods.md`](docs/spec/training-methods.md) · [`docs/spec/training-adapters.md`](docs/spec/training-adapters.md) · [`docs/spec/training-onepass.md`](docs/spec/training-onepass.md) · [`docs/spec/training-api.md`](docs/spec/training-api.md)
+- **Formats:** [`docs/spec/qbin-v3.md`](docs/spec/qbin-v3.md) · [`docs/spec/qbin-v2.md`](docs/spec/qbin-v2.md) · [`docs/spec/settings.md`](docs/spec/settings.md)
+- **Design:** [`docs/spec/cli-theme.md`](docs/spec/cli-theme.md) · [`docs/spec/cli-keybinds.md`](docs/spec/cli-keybinds.md) · [`docs/spec/cli-layout.md`](docs/spec/cli-layout.md)
+- **Swarm record:** [`docs/swarm/claims.md`](docs/swarm/claims.md) · [`docs/swarm/coordination.md`](docs/swarm/coordination.md) · [`docs/swarm/`](docs/swarm/)
 
-## Contributing, security, and license
+---
 
-- **Contributing:** read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a PR. Respect active path claims during swarm work, keep external AI/inference dependencies out, do not commit build artifacts, and report verification honestly. Community standards are in [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).
-- **Security:** do **not** open a public issue for vulnerabilities. Follow [`SECURITY.md`](SECURITY.md) and use GitHub's private vulnerability reporting flow. In scope includes `qbin` parser/runtime memory safety, CLI/installer path handling, shell injection, and packaging supply-chain issues.
-- **License:** no `LICENSE` file is present in this snapshot and licensing terms have not yet been declared. Do not assume redistribution rights until the maintainers add a license; this section will link it when it lands.
+## Principles
 
-## FAQ
+- **Local by default.** Your model, your knowledge, and your traces live on your machine.
+- **No third-party AI dependency.** No ONNX, no MiniLM, no external inference runtime, no hidden model calls.
+- **Inspectable to the byte.** Formats, layouts, checksums, kernels, and contracts are specified in the open.
+- **Deterministic where it matters.** Sorted tables, canonical ops, explicit seeds, atomic writes, reproducible builds.
+- **Honest engineering.** Analytical budgets are not benchmarks. Architecture is not a release. Research hypotheses are labeled as research hypotheses.
+- **Own the whole stack.** File format, compiler, runtime, training, reasoning, scraping, retrieval, settings, CLI, and Studio.
 
-**Is QWAN a wrapper around an external model or inference service?**
-No. QWAN has no external AI/inference dependencies, hosted model calls, or downloaded model weights in its design. The model is a local `qbin` v2 bank executed by the in-repo native runtime.
+---
 
-**Does it need the original dataset or a network connection at query time?**
-No. Tokenizer tables, tensors, graph, and retrieval index live inside the `.qbin`; the dataset is compile-time input. Runtime execution is local.
+## Where we are
 
-**Is QWAN ready for production?**
-Not claimed. This is a swarm-built preview: the engine source and format spec are in-tree, the CLI product is landing in waves, and end-to-end build/test verification is still a release gate.
+We have not finished the engine.
 
-**Can I open a legacy v1 `.qbin`?**
-No. `qbin` v2 is a new format and is not wire-compatible with v1/v1.1. Readers reject legacy files with a migration pointer; see the [migration guide](docs/spec/migration-v1-to-v2.md).
+We have drawn the whole map and laid the foundation: a single-file neural format, a compiler that understands sparsity and adaptation, a runtime designed around the bandwidth wall, a reasoning and personality layer, a local knowledge pipeline, and a settings/Studio experience that treats AI software like real software.
 
-**Why can't I `pip install qwan` or run a `curl | sh` install yet?**
-Packaging and public distribution URLs are not present in this snapshot. The installer, Homebrew, Docker, Nix, and pip/wheel entries above are documented targets, not published downloads.
+The next phase is proving it: compile, measure, harden, benchmark, and push the boundaries of what a $100 machine can do.
 
-**Does the runtime require a GPU?**
-The core is written for C++17 and pthreads only. No GPU requirement or performance claim is made here; measure with `qwan bench` or the native tools on your own hardware.
+**That is the work. We are getting there.**
+
+---
+
+## Contributing, security, license
+
+- **Contributing:** read [`CONTRIBUTING.md`](CONTRIBUTING.md) before opening a PR. Keep third-party AI dependencies out, respect active path claims during swarm work, and report verification honestly.
+- **Security:** do not open a public issue for vulnerabilities. Follow [`SECURITY.md`](SECURITY.md) and use GitHub private vulnerability reporting.
+- **License:** no `LICENSE` file is present in this snapshot. Do not assume redistribution rights until the maintainers declare licensing terms.
+
+---
+
+*QWAN — a neural retrieval engine for machines you own.*
