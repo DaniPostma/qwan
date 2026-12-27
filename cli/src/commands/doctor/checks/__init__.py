@@ -30,7 +30,14 @@ from .python_env import (
 )
 from .qbin import check_qbin_integrity
 from .selfcheck import check_framework
-from .terminal import check_terminal_capabilities
+from .terminal import (
+    check_terminal_capabilities,
+    check_terminal_color,
+    check_terminal_mouse,
+    check_terminal_nerd_font,
+    check_terminal_truecolor,
+    check_terminal_unicode,
+)
 
 
 def register_builtin_checks(registry: CheckRegistry) -> CheckRegistry:
@@ -81,7 +88,52 @@ def register_builtin_checks(registry: CheckRegistry) -> CheckRegistry:
             "terminal",
             50,
             ("terminal", "ui"),
-            "Color, unicode, truecolor, and TERM capability detection",
+            "Combined color, unicode, nerd-font, mouse, and truecolor capability summary",
+        ),
+        (
+            "terminal.color",
+            check_terminal_color,
+            "Terminal color",
+            "terminal",
+            51,
+            ("terminal", "ui", "color"),
+            "Color output enablement from TERM, NO_COLOR, and FORCE_COLOR",
+        ),
+        (
+            "terminal.unicode",
+            check_terminal_unicode,
+            "Terminal unicode",
+            "terminal",
+            52,
+            ("terminal", "ui", "unicode"),
+            "UTF-8 locale/encoding support for unicode glyphs",
+        ),
+        (
+            "terminal.truecolor",
+            check_terminal_truecolor,
+            "Terminal truecolor",
+            "terminal",
+            53,
+            ("terminal", "ui", "color"),
+            "Truecolor/256-color advertisement via COLORTERM/TERM",
+        ),
+        (
+            "terminal.nerd_font",
+            check_terminal_nerd_font,
+            "Terminal nerd font",
+            "terminal",
+            54,
+            ("terminal", "ui", "glyphs"),
+            "Nerd-font glyph availability and opt-in detection",
+        ),
+        (
+            "terminal.mouse",
+            check_terminal_mouse,
+            "Terminal mouse",
+            "terminal",
+            55,
+            ("terminal", "ui", "mouse"),
+            "Mouse reporting capability of the terminal emulator",
         ),
         (
             "config.files",
