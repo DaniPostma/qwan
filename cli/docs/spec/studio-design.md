@@ -349,19 +349,154 @@ selection.
 
 ## 5. Motion spec
 
-- **Easing curves**: `ease-out-cubic`, `ease-in-out-quart`, `spring-natural`.
-- **Budget**: 16ms per frame (60 fps). Widgets must stay under budget; heavy animations automatically downgrade to reduced‑motion.
-- **Reduced‑motion mode**: respects system setting; all motion becomes instant fade/slide or disabled.
-- **Transition primitives**: `fade`, `slide`, `pop`, `expand`. All are optional and composable.
+Motion communicates hierarchy and state change; it never delays work or
+decorates idle chrome. All values come from `studio.design.tokens.motion`.
+
+### 5.1 Duration buckets and easing
+
+| Token | Value | Use |
+|-------|-------|-----|
+| `duration.none` | 0 ms | Instant swap / disabled motion |
+| `duration.instant` | 60 ms | Focus ring/marker, palette close, cursor blink step |
+| `duration.fast` | 120 ms | Hover, tooltip, tab change, tree toggle, palette open |
+| `duration.base` | 180 ms | Panel resize, toast slide/fade, modal enter, default transition |
+| `duration.slow` | 280 ms | Larger surface transitions, sheet settle |
+| `duration.slower` | 450 ms | Rare cross-view fade; never blocks input |
+
+| Easing token | Curve | Use |
+|--------------|-------|-----|
+| `easing.standard` | `cubic-bezier(0.2, 0.7, 0.2, 1)` | Default UI property changes |
+| `easing.out` | `cubic-bezier(0.16, 1, 0.3, 1)` | Enter, expand, reveal, toast slide-in |
+| `easing.in` | `cubic-bezier(0.5, 0, 0.75, 0)` | Exit, collapse, dismiss |
+| `easing.spring` | `cubic-bezier(0.34, 1.56, 0.64, 1)` | Browser-only playful overshoot; never terminal |
+| `easing.linear` | `linear` | Progress fill, spinners, streaming indicator |
+| `easing.none` | `steps(1, end)` | Focus change, reduced motion |
+
+### 5.2 Component recipes and terminal caps
+
+| Component | Recipe | Browser duration/easing | Terminal cap |
+|-----------|--------|-------------------------|--------------|
+| `focus` | state swap | 60 ms / none | 60 ms |
+| `hover` | background/underline | 120 ms / out | 120 ms (instant in 16-colour) |
+| `panel` | resize | 180 ms / standard | 180 ms |
+| `modal_open` | scrim fade + 2-cell settle | 180 ms / out | 160 ms |
+| `modal_close` | fade/slide | 120 ms / in | 100 ms (Esc instantaneous) |
+| `palette_open` | opacity / 1-row settle | 120 ms / out | 120 ms |
+| `palette_close` | fade | 60 ms / in | 60 ms |
+| `toast_enter` | slide 4 cells + fade | 180 ms / out | 160 ms |
+| `toast_exit` | slide + fade | 180 ms / in | 160 ms |
+| `tree_toggle` | disclosure rotate | 120 ms / out | 120 ms (instant in ASCII) |
+
+Operational cadence tokens: spinner frame 100 ms; progress refresh 100 ms;
+streaming text coalesce 33 ms; list stagger 40 ms per row; signal loop
+1200 ms; cursor blink 530 ms. Toast dwell: info/success 4000 ms, warning
+6000 ms, error `None` (never auto-dismiss).
+
+### 5.3 Transition primitives
+
+`fade` (opacity 0→1), `slide` (translate one axis, max 4 cells in terminal),
+`pop` (scale 0.96→1.0, browser only), and `expand` (height/rows 0→auto) are
+optional, composable, and always respect the density/metrics clamp. Each
+primitive has a reduced-motion fallback of instant show/hide.
+
+### 5.4 Frame budget and degradation
+
+- **Budget:** 16 ms per frame at 60 fps. A widget must not run layout-thrashing
+  or unbounded animation; animate composited properties where available,
+  coalesce streaming updates, and skip offscreen work.
+- **Automatic downgrade:** when frame time exceeds budget, when output is not
+  a TTY, in CI (`CI` set), `TERM=dumb`, or monochrome tier, heavy animations
+  downgrade or disable; spinners freeze to `…`; progress updates become
+  discrete; gradients collapse to solid accent.
+- **Reduced motion:** honoured from `prefers-reduced-motion: reduce` in CSS
+  and from `QWAN_NO_MOTION` (truthy), `QWAN_MOTION`/`QWAN_UI_MOTION`
+  (`0`/`false`/`off`/`none`), `CI`, and `TERM=dumb` in the terminal. All
+  durations collapse to `0 ms`; transitions become instant; no motion is
+  required to understand state.
 
 ## 6. Theme system
 
-- **Default light**: high‑contrast, warm accent, readable text.
-- **Default dark**: muted background, bright accent, reduced glare.
-- **High‑contrast**: overrides palette for accessibility.
-- **Truecolor + 256 + 16 fallback**: detection logic at startup; graceful degradation.
-- **Live theme switching**: UI knob + command‑line `--theme <name>`.
-- **Custom theme support**: users can write `studio.toml` extending the default palette.
+### 6.1 Built-in theme variants
+
+Each variant defines the complete semantic colour set in §2.2 and exposes
+`color_scheme` plus metadata for exports and accessibility.
+
+| Theme | `color-scheme` | Character | Accent / signal |
+|-------|----------------|-----------|-----------------|
+| **dark** (default) | `dark` | Deep-ink lab canvas (`#080c12` background, `#0f1620` surface), muted elevations, reduced glare | Mint signal `#57e3c2`; sky info, emerald success, amber warning, coral error |
+| **light** | `light` | Paper-toned daylight lab (`#eef2f6` background, `#ffffff` surface), high-contrast ink, warm readable text | Teal signal `#078672`; blue info, green success, amber warning, red error |
+| **high-contrast** | `dark` | Pure black canvas, white ink, bright semantic signals, no dim body text; shadows disabled (borders carry elevation) | Bright mint `#5fffe0`; all text ≥ AAA where possible |
+| **mono** | `dark` | No colour; hierarchy via bold, dim, reverse, underline, glyphs and words; shadows disabled | Grayscale ramp only; designed for `--color never` / monochrome terminals |
+
+The light and dark palettes share identical semantic role names so switching
+never changes layout or component contracts. Theme metadata is available from
+`theme_spec(name)` / `list_themes()`.
+
+### 6.2 Colour capability tiers
+
+| Tier | Detection | Rendering |
+|------|-----------|-----------|
+| `truecolor` | `COLORTERM=truecolor`/`24bit`, `TERM` direct, `FORCE_COLOR≥3`, explicit truecolor | Exact 24-bit values, translucency via compositing |
+| `ansi256` | `TERM` contains `256`, `COLORTERM=8bit`, `FORCE_COLOR=2` | Quantised to xterm 6×6×6 cube/greyscale 16–255 |
+| `ansi16` | Default TTY fallback (`xterm*`, `screen*`, `tmux*`, `linux`, etc.) | Quantised to the 16 ANSI slots; semantics remain via glyphs/words |
+| `monochrome` | `NO_COLOR` set, `--no-color`/`--plain`, `--color never`, `TERM=dumb`, non-TTY | Attributes only (bold/dim/reverse/underline); no ANSI colour |
+
+`detect_color_tier()` resolves the tier at startup; explicit flags override
+environment detection. Translucent roles are composited over the theme
+surface before quantisation, while `scrollbar_track` stays transparent.
+Gradients are truecolor-only and collapse to a solid accent at lower tiers.
+
+### 6.3 Live switching and configuration
+
+- **Resolution order:** explicit CLI `--theme <name>` / `--density` /
+  `--color <tier>` → environment (`QWAN_STUDIO_THEME` or `QWAN_THEME`,
+  `QWAN_STUDIO_DENSITY` or `QWAN_DENSITY`, `QWAN_STUDIO_TIER` or
+  `QWAN_COLOR`) → `studio.toml` custom theme → built-in default (`dark`,
+  `comfortable`, auto tier).
+- **Live switching:** UI theme/density knobs in Settings and the command
+  palette, plus the CLI flag. Switching is immediate and repaints existing
+  views through the theme manager/`Theme` object; no restart and no layout
+  shift. Focus and selection survive the switch.
+- **Terminal behaviour:** switching theme re-emits all cells using the new
+  resolved styles; no mixed-theme frames remain after the next full repaint.
+- **Unknown names:** invalid theme/density/tier values fall back to the
+  default with a visible, actionable warning in Settings and diagnostics, not
+  a crash.
+
+### 6.4 Custom themes
+
+Users may define a custom theme in `studio.toml` (or the theme loader's JSON
+equivalent) extending a built-in base. Rules:
+
+1. A custom theme declares `extends` (default `dark`) and only the semantic
+   roles it overrides; remaining roles inherit from the base.
+2. Role names must be canonical semantic tokens or documented aliases;
+   unknown keys are reported as validation warnings, not silently dropped.
+3. Values must be parseable colours (hex/rgb/rgba/named) or references to
+   another role; circular references are errors.
+4. Contrast checks run on load; failing roles either block activation or are
+   adjusted via `ensure_contrast` with a diagnostic surfaced to the user.
+5. Custom themes inherit the base's `color_scheme` unless explicitly set to
+   `light` or `dark`.
+
+### 6.5 Theme validation targets
+
+Automated token validation must pass for every built-in variant:
+
+| Pair | Error floor | Studio target |
+|------|-------------|---------------|
+| `text` on `background` / `surface` | 7.0:1 | 12.0:1 |
+| `text_muted` on `surface` | 4.5:1 | 6.0:1 |
+| `text_subtle` on `surface` | 3.0:1 | 3.5:1 |
+| `text_on_accent` on `accent` | 4.0:1 | 4.5:1 |
+| `link` on `surface` | 4.5:1 | 6.0:1 |
+| `focus_ring` on `surface` | 3.0:1 | 4.5:1 |
+| `error`/`warning`/`success`/`info` on `surface` | 3.0:1 | 4.5:1 |
+| `status_fg` on `status_bg` | 4.5:1 | 6.0:1 |
+| `status_ok`/`warn`/`error` on `status_bg` | 3.0:1 | 4.5:1 |
+
+High-contrast and mono variants are exempt only from shadow checks (they emit
+no shadow, relying on border/scrim elevation hints).
 
 ## 7. Accessibility rules
 
