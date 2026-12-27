@@ -1106,9 +1106,15 @@ def check_indexes_cache(ctx: DoctorContext) -> CheckResult:
     )
 
 
-def build_registry() -> DoctorRegistry:
-    registry = DoctorRegistry()
-    entries: list[tuple[str, str, str, int, Callable[[DoctorContext], CheckResult]]] = [
+def iter_check_entries() -> list[tuple[str, str, str, int, Callable[[DoctorContext], CheckResult]]]:
+    """Return the canonical full-stack check table.
+
+    The shared doctor engine in :mod:`commands.doctor` consumes this table to
+    register these checks alongside the core CLI checks, so ``qwan doctor``
+    and ``qwan-studio doctor`` execute the exact same check implementations.
+    """
+
+    return [
         ("installer.manifest", "installer", "Install manifest", 10, check_installer_manifest),
         ("installer.layout", "installer", "Installed payload", 20, check_installer_layout),
         ("installer.command", "installer", "Global command", 30, check_installer_command),
@@ -1132,9 +1138,143 @@ def build_registry() -> DoctorRegistry:
         ("indexes.studio_db", "indexes", "Studio index database", 20, check_indexes_studio_db),
         ("indexes.cache", "indexes", "Lifecycle cache", 30, check_indexes_cache),
     ]
-    for check_id, group, title, order, fn in entries:
+
+
+def build_registry() -> DoctorRegistry:
+    """Build the compatibility registry backed by the shared engine."""
+
+    registry = DoctorRegistry()
+    try:
+        from commands.doctor.registry import get_registry as _shared_registry
+
+        shared = _shared_registry()
+    except Exception:
+        shared = None
+    if shared is not None:
+        for spec in shared.specs():
+            def _delegate(_ctx: DoctorContext, _spec: Any = spec) -> CheckResult:
+                return _result(
+                    _spec.id,
+                    _category_to_group(_spec.category),
+                    _spec.title,
+                    Status.OK,
+                    _spec.description or "registered in shared doctor engine",
+                    data={"delegated": True, "engine": "commands.doctor"},
+                )
+
+            registry.register(
+                spec.id,
+                _delegate,
+                group=_category_to_group(spec.category),
+                title=spec.title,
+                order=int(spec.order),
+                tags=tuple(spec.tags),
+                replace=True,
+            )
+        return registry
+    for check_id, group, title, order, fn in iter_check_entries():
         registry.register(check_id, fn, group=group, title=title, order=order)
     return registry
+
+
+_CATEGORY_GROUPS = {
+    "configuration": "config",
+    "resources": "runtime",
+    "dependencies": "runtime",
+    "native": "runtime",
+    "precedence": "runtime",
+    "framework": "runtime",
+    "network": "runtime",
+    "install": "installer",
+    "terminal": "terminal",
+    "models": "models",
+}
+
+
+def _category_to_group(category: str) -> str:
+    return _CATEGORY_GROUPS.get(category, category)
+
+
+def _group_to_category(group: str) -> str:
+    return {"config": "configuration", "path": "path", "terminal": "terminal"}.get(group, group)
+
+
+def _central_result_to_lifecycle(item: Any) -> CheckResult:
+    status = {"pass": "ok", "warn": "warn", "fail": "fail", "skip": "skip"}.get(
+        str(getattr(getattr(item, "severity", ""), "value", "")), "fail"
+    )
+    hints: list[str] = []
+    fixable = False
+    fixes: list[dict[str, Any]] = []
+    for fix in getattr(item, "fixes", []) or []:
+        parts = [str(getattr(fix, "title", "") or "")]
+        description = str(getattr(fix, "description", "") or "")
+        if description and description not in parts:
+            parts.append(description)
+        command = getattr(fix, "command", None)
+        if command:
+            parts.append(f"run: {command}")
+        hints.append(": ".join(part for part in parts if part))
+        if bool(getattr(fix, "auto_applicable", False)):
+            fixable = True
+        try:
+            fixes.append(fix.to_dict())
+        except Exception:
+            pass
+    data = dict(getattr(item, "data", {}) or {})
+    data.setdefault("category", str(getattr(item, "category", "") or ""))
+    data.setdefault("severity", str(getattr(getattr(item, "severity", ""), "value", "")))
+    data["fixes"] = fixes
+    return CheckResult(
+        id=str(getattr(item, "check_id", "") or ""),
+        group=_category_to_group(str(getattr(item, "category", "general") or "general")),
+        title=str(getattr(item, "title", "") or ""),
+        status=Status.coerce(status),
+        summary=str(getattr(item, "summary", "") or ""),
+        hints=hints,
+        details=[str(value) for value in (getattr(item, "details", []) or [])],
+        data=data,
+        fixable=fixable,
+        duration_ms=float(getattr(item, "duration_ms", 0.0) or 0.0),
+    )
+
+
+def _expand_shared_tokens(
+    specs: Sequence[Any],
+    tokens: Sequence[str],
+    *,
+    label: str,
+) -> tuple[set[str], list[str]]:
+    known_ids = {spec.id for spec in specs}
+    known_groups = {_category_to_group(spec.category) for spec in specs} | set(GROUP_ORDER)
+    known_categories = {spec.category for spec in specs}
+    selected: set[str] = set()
+    warnings: list[str] = []
+    for raw in tokens:
+        token = str(raw or "").strip()
+        if not token:
+            continue
+        if token in known_ids:
+            selected.add(token)
+            continue
+        prefixed = {spec.id for spec in specs if spec.id.startswith(token + ".")}
+        if prefixed:
+            selected.update(prefixed)
+            continue
+        group_token = _category_to_group(token)
+        if group_token in known_groups or token in known_categories:
+            selected.update(
+                spec.id
+                for spec in specs
+                if _category_to_group(spec.category) == group_token
+                or spec.category == token
+            )
+            continue
+        if token == "config":
+            selected.update(spec.id for spec in specs if spec.category in {"config", "configuration"})
+            continue
+        warnings.append(f"unknown {label}: {token}")
+    return selected, warnings
 
 
 def _select_checks(
@@ -1196,54 +1336,123 @@ def run_doctor(
     verbose: bool = False,
     extra_manifest_paths: Optional[Sequence[str]] = None,
 ) -> HealthReport:
-    """Run selected full-stack checks and return a :class:`HealthReport`."""
+    """Run selected checks through the shared :mod:`commands.doctor` engine."""
 
     source = os.environ if env is None else env
-    ctx = DoctorContext(
-        env=source,
-        workspace=str(Path(workspace or os.getcwd())),
-        verbose=verbose,
-        manifest_paths=list(extra_manifest_paths or []),
+    workspace_path = str(Path(workspace or os.getcwd()))
+
+    # A caller-supplied compatibility registry still executes check callables
+    # directly, preserving extension behaviour for embedders.
+    if registry is not None:
+        ctx = DoctorContext(
+            env=source,
+            workspace=workspace_path,
+            verbose=verbose,
+            manifest_paths=list(extra_manifest_paths or []),
+        )
+        selected, warnings = _select_checks(
+            registry, include=include, exclude=exclude, groups=groups
+        )
+        results: list[CheckResult] = []
+        for item in selected:
+            started = time.perf_counter()
+            try:
+                raw = item.fn(ctx)
+                if isinstance(raw, CheckResult):
+                    result = raw
+                elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+                    result = raw[0] if raw else _result(item.id, item.group, item.title, Status.SKIP, "check returned no result")
+                else:
+                    result = _result(item.id, item.group, item.title, Status.FAIL, "check returned an invalid result")
+            except Exception as exc:
+                result = _result(
+                    item.id,
+                    item.group,
+                    item.title,
+                    Status.FAIL,
+                    f"check crashed: {type(exc).__name__}: {exc}",
+                    hints=["report this diagnostic with qwan-studio doctor --json"],
+                )
+            result.id = item.id
+            result.group = item.group
+            result.title = item.title
+            result.duration_ms = (time.perf_counter() - started) * 1000.0
+            results.append(result)
+        return HealthReport(
+            checked_at=utc_now(),
+            checks=results,
+            filtered_by=list(include or []) + [f"!{value}" for value in (exclude or [])] + list(groups or []),
+            metadata={
+                "workspace": workspace_path,
+                "selector_warnings": warnings,
+                "platform": dict(zip(("os", "arch"), detect_platform())),
+                "local_version": detect_local_version(source),
+            },
+        )
+
+    from commands.doctor.models import DoctorOptions, base_context
+    from commands.doctor.registry import get_registry as shared_registry
+    from commands.doctor.runner import run_doctor as shared_run_doctor
+
+    shared = shared_registry()
+    specs = shared.specs()
+    warnings: list[str] = []
+    selected_ids: Optional[set[str]] = None
+    if include:
+        selected_ids, include_warnings = _expand_shared_tokens(specs, include, label="check selector")
+        warnings.extend(include_warnings)
+    if exclude:
+        excluded_ids, exclude_warnings = _expand_shared_tokens(specs, exclude, label="excluded check")
+        warnings.extend(exclude_warnings)
+        if selected_ids is None:
+            selected_ids = {spec.id for spec in specs}
+        selected_ids -= excluded_ids
+    if groups:
+        group_wanted, group_warnings = _expand_shared_tokens(specs, groups, label="group")
+        warnings.extend(group_warnings)
+        if selected_ids is None:
+            selected_ids = set(group_wanted)
+        else:
+            selected_ids &= group_wanted
+    if selected_ids is not None:
+        if selected_ids:
+            include_arg: Optional[Sequence[str]] = sorted(selected_ids)
+            exclude_arg: Optional[Sequence[str]] = None
+        else:
+            include_arg = ["__no_matching_checks__"]
+            exclude_arg = None
+    else:
+        include_arg = None
+        exclude_arg = None
+
+    opts = DoctorOptions(verbose=bool(verbose))
+    try:
+        ctx = base_context(cwd=workspace_path, env=dict(source), options=opts)
+    except Exception:
+        ctx = None
+    central_report = shared_run_doctor(
+        options=opts,
+        include=include_arg,
+        exclude=exclude_arg,
+        context=ctx,
     )
-    reg = registry or get_registry()
-    selected, warnings = _select_checks(reg, include=include, exclude=exclude, groups=groups)
-    results: list[CheckResult] = []
-    for item in selected:
-        started = time.perf_counter()
-        try:
-            raw = item.fn(ctx)
-            if isinstance(raw, CheckResult):
-                result = raw
-            elif isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
-                result = raw[0] if raw else _result(item.id, item.group, item.title, Status.SKIP, "check returned no result")
-            else:
-                result = _result(item.id, item.group, item.title, Status.FAIL, "check returned an invalid result")
-        except Exception as exc:
-            result = _result(
-                item.id,
-                item.group,
-                item.title,
-                Status.FAIL,
-                f"check crashed: {type(exc).__name__}: {exc}",
-                hints=["report this diagnostic with qwan-studio doctor --json"],
-            )
-        result.id = item.id
-        result.group = item.group
-        result.title = item.title
-        result.duration_ms = (time.perf_counter() - started) * 1000.0
-        results.append(result)
-    report = HealthReport(
-        checked_at=utc_now(),
-        checks=results,
+    checks = [_central_result_to_lifecycle(item) for item in central_report.results]
+    metadata = {
+        "workspace": workspace_path,
+        "selector_warnings": warnings,
+        "platform": dict(zip(("os", "arch"), detect_platform())),
+        "local_version": detect_local_version(source),
+        "shared_engine": "commands.doctor",
+        "shared_report_schema": getattr(central_report, "metadata", {}).get("schema", ""),
+    }
+    if isinstance(central_report.metadata, Mapping):
+        metadata["engine_metadata"] = dict(central_report.metadata)
+    return HealthReport(
+        checked_at=central_report.started_at or utc_now(),
+        checks=checks,
         filtered_by=list(include or []) + [f"!{value}" for value in (exclude or [])] + list(groups or []),
-        metadata={
-            "workspace": ctx.workspace,
-            "selector_warnings": warnings,
-            "platform": dict(zip(("os", "arch"), detect_platform())),
-            "local_version": detect_local_version(source),
-        },
+        metadata=metadata,
     )
-    return report
 
 
 def export_health_report(

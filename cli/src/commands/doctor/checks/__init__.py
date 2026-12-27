@@ -30,6 +30,7 @@ from .python_env import (
 )
 from .qbin import check_qbin_integrity
 from .selfcheck import check_framework
+from .studio import register_studio_checks
 from .terminal import (
     check_terminal_capabilities,
     check_terminal_color,
@@ -273,6 +274,7 @@ def register_builtin_checks(registry: CheckRegistry) -> CheckRegistry:
             tags=tags,
             default_severity=Severity.FAIL,
         )
+    register_studio_checks(registry)
     return registry
 
 
