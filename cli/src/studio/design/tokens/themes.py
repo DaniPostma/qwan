@@ -266,13 +266,24 @@ class Theme:
         on: Optional[Union[Color, str]] = None,
     ) -> str:
         color = self.color(token, tier=tier, on=on)
-        return color.css if color.is_opaque else color.css
+        return color.css
 
     def state(self, state: str) -> StateColor:
         return state_color(state, self.name)
 
     def states(self) -> dict[str, StateColor]:
         return state_colors(self.name)
+
+    def interaction_state(self, name: str = "default"):
+        """Resolved interaction state token (``default``/``focus``/``error`` …)."""
+        from .states import interaction_state
+
+        return interaction_state(name)
+
+    def interaction_colors(self, name: str = "default") -> dict[str, Color]:
+        from .states import interaction_state_colors
+
+        return interaction_state_colors(name, self.name)
 
     def status_bar(self) -> dict[str, Color]:
         return status_bar_colors(self.name)
