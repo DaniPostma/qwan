@@ -4,9 +4,13 @@
 
 **One file. Your machine. A model that learns your world in seconds.**
 
-QWAN is a new kind of AI system: a local-first neural retrieval engine that compiles language, knowledge, reasoning, adaptation, and tools into a single `qbin` artifact and runs it directly on hardware you already own.
+**RBNN — Retrieval-Based Neural Network.** QWAN is building a new kind of AI system: a local-first retrieval-based neural network that compiles language, knowledge, reasoning, adaptation, and tools into a single `qbin` artifact and runs it directly on hardware you already own.
+
+The RBNN thesis is deliberately audacious: combine a tiny neural core, a live neural retrieval index, latent + scratchpad reasoning, seconds-scale instant-training adapters, and tool use to pursue frontier-level intelligence without frontier-level compute — locally, on the worst laptop you can find, at hundreds to thousands of tokens per second. There is nothing else architected quite like this.
 
 No rented intelligence. No third-party AI stack. No model trapped behind someone else's API. Just a file, a native runtime, and a machine sitting in front of you.
+
+> **What makes it an RBNN?** Knowledge lives in a retrieval index instead of being frozen into giant weights. A small neural core reasons over what it retrieves, adapts in seconds, and calls tools when action beats memory. Intelligence becomes a system — memory + reasoning + adaptation + action — not just a parameter count.
 
 We believe the next generation of AI will not be a tab in someone else's cloud. It will be a file you own.
 

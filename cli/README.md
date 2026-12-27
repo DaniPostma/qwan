@@ -1,8 +1,13 @@
 # QWAN CLI (`qwan-cli`)
 
-Local-first command line workbench for QWAN projects, model artifacts, and the
-Textual studio. The CLI drives local files and local native helpers only; it
-does not download models, call hosted inference, or send telemetry.
+Local-first command line workbench for **RBNN — Retrieval-Based Neural
+Network** projects, model artifacts, and the Textual studio. QWAN's RBNN
+architecture combines a tiny neural core, a live neural retrieval index,
+reasoning over retrieved context, seconds-scale instant-training adapters, and
+tool use — aiming for frontier-class utility on the worst consumer hardware at
+hundreds to thousands of tokens per second. The CLI drives local files and
+local native helpers only; it does not download models, call hosted inference,
+or send telemetry.
 
 ## Entry points
 
