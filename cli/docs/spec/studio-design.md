@@ -500,12 +500,89 @@ no shadow, relying on border/scrim elevation hints).
 
 ## 7. Accessibility rules
 
-- All color tokens have a contrast ratio ≥ 4.5:1 (AA) or ≥ 3:1 (large text) against the chosen background.
-- Focus indicator: 2 px stroke, contrast ≥ 3:1, visible with mouse and keyboard.
-- ARIA‑compatible labels on interactive widgets.
-- `?` key opens context‑help; every widget has an inline hint.
-- Keyboard‑only navigation cycle: Tab/Shift‑Tab, Arrow‑keys within containers.
-- Screen‑reader friendly markup (even though TUI, we output ARIA‑style tags for downstream wrappers).
+Accessibility is a release gate, not a polish pass. Rules apply to all three
+render surfaces (browser, Textual TUI, plain terminal) and to every built-in
+theme.
+
+### 7.1 Colour and contrast
+
+- Body and control text meets WCAG 2.1 AA: ≥ 4.5:1 normal text, ≥ 3:1 for
+  large text (≥ 18.66 px bold or ≥ 24 px regular) and non-text UI
+  boundaries/icons. The theme validation table in §6.5 is the enforced
+  minimum; targets above the floor are warnings for tuning.
+- Status, error, success, warning, and selection states always pair colour
+  with a glyph **and** a word (e.g. `✓ ok`, `✕ fail`, `! warn`), so meaning
+  survives monochrome, 16-colour, and colour-vision deficiencies.
+- Never use colour alone to indicate focus, selection, required fields,
+  diff additions/removals, or chart series; pairs use underline/weight/
+  prefix/label or pattern.
+- Truecolor, 256, 16-colour, and monochrome paths are all first-class; the
+  16-colour palette must preserve status legibility, and monochrome must use
+  attributes. Contrast validation (`validate_all`) runs over every theme.
+
+### 7.2 Focus and keyboard
+
+- **Focus indicator:** 2 px `focus_ring` stroke with 2 px offset in CSS; in
+  terminals a 1 px `focus_ring` border/reverse cell plus `▷`/`>` marker.
+  Contrast of the ring against adjacent colours is ≥ 3:1. Focus is always
+  visible for both pointer and keyboard users; `:focus-visible` is preferred
+  in web surfaces, and clicking never hides keyboard focus in the TUI.
+- **Keyboard cycle:** `Tab` / `Shift+Tab` moves within the current region and
+  then across regions in DOM/reading order; `Arrow` keys navigate within
+  lists, tables, trees, tabs, menus, and split panes; `Home`/`End` jump to
+  first/last; `PageUp`/`PageDown` page large collections; `Enter`/`Space`
+  activate; `Escape` cancels/closes; `?` opens context help; `Ctrl+K` opens
+  the command palette; `Ctrl+/` toggles shortcut help.
+- **No keyboard traps:** modals trap focus while open but Escape or the
+  documented cancel action always exits and restores focus to the trigger.
+- **Vim mode + default:** vim navigation (`j/k/h/l`, `gg/G`, `/`, `:`) is
+  available in list/table/tree/detail views as an opt-in mode with a visible
+  `INSERT`/`NORMAL`-style mode indicator in the status bar, while default
+  arrow-key and Tab navigation always works without enabling vim mode.
+- **Shortcut discoverability:** footer key hints show the highest-value
+  context actions; `?` lists all bindings; the palette mirrors shortcuts.
+
+### 7.3 Pointer parity
+
+Every keyboard action has a clickable pointer affordance (button, row click,
+context menu entry, drag handle, or hover-revealed action). Hover-only
+actions must also be reachable from the keyboard and command palette. Touch
+and mouse targets in browser surfaces are at least 32 × 32 px (44 × 44 px
+ideal), with adequate spacing per density token. Drag-resize split panes have
+a keyboard alternative (focus divider, arrow keys nudge, Enter resets).
+Mouse wheel scrolls the focused scroll region and never traps scroll.
+
+### 7.4 Labels, semantics, and help
+
+- Every interactive widget has an accessible name, role, and state exposed
+  through Textual/Rich accessibility annotations or ARIA-style markup for
+  downstream wrappers (e.g. `role="button"`, `aria-selected`, `aria-expanded`,
+  `aria-label`, `aria-describedby`). Icons used alone carry a text label or
+  tooltip.
+- Form controls have visible labels, inline help text, validation messages
+  tied to the field, and clear required/optional indicators (not colour
+  alone). Errors announce via `aria-live`/status region in browser surfaces
+  and status-bar changes in terminals.
+- Every widget has a concise inline hint/tooltip; `?` opens context help
+  scoped to the focused widget or screen, with a docs link. Help content is
+  navigable by keyboard and dismissible by Escape.
+- Loading and error regions use polite/live announcements; long operations
+  expose a labelled progress indicator plus a textual status so assistive
+  tech never waits on animation.
+
+### 7.5 Motion, text, and resizing
+
+- Reduced-motion mode (§5.4) is honoured everywhere; no essential meaning is
+  carried only by motion.
+- Text zoom/scale: browser layouts remain usable at 200% zoom and with
+  browser default font-size changes (rem-based tokens); terminal layouts
+  must not hardcode absolute cursor positions that break when OS font size
+  changes cell dimensions.
+- Layouts remain operable down to 48 × 16 terminals; resize never destroys
+  focus, selection, or unsaved input. Scrollback and overflow indicators are
+  always reachable.
+- Screen-reader-friendly textual equivalents exist for charts, sparklines,
+  gauges, and diffs (summary sentence or key-value table).
 
 ## 8. Visual‑bar audit checklist (non‑negotiable)
 
