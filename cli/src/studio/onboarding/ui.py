@@ -8,9 +8,10 @@ plain/Rich fallback in :mod:`studio.onboarding.render` and
 When Textual is available this module exposes:
 
 * :class:`OnboardingWorkspace` / :class:`OnboardingView` — embeddable stage that
-  hosts the five onboarding screens and drives an :class:`OnboardingFlow`.
+  hosts the six onboarding screens and drives an :class:`OnboardingFlow`.
 * :class:`SplashStep`, :class:`ProjectStep`, :class:`PresetStep`,
-  :class:`KnobsStep`, :class:`ReadyStep` — reusable per-screen widgets.
+  :class:`KnobsStep`, :class:`RetrievalStep`, :class:`ReadyStep` — reusable
+  per-screen widgets.
 * :class:`WhyKnobsScreen` — modal help for the ~1000-knob ``qwan.json``.
 * :class:`OnboardingScreen` / :class:`OnboardingApp` — full-screen shell and
   standalone application.
@@ -29,13 +30,17 @@ from .catalog import (
     DOCUMENTED_KNOB_TOTAL,
     catalog_stats,
     docs_links,
+    retrieval_intro,
     why_1000_knobs,
 )
 from .models import (
     FLOW_STEPS,
     KnobValidationError,
+    RETRIEVAL_MODES,
     TEMPLATE_CHOICES,
+    template_info,
 )
+RETRIEVAL_BACKENDS: tuple[str, ...] = ("builtin", "ann", "exact", "disk")
 from .render import WIDTH, render_plain, render_screen_rich, RICH_AVAILABLE
 from .state import OnboardingPaths, OnboardingStore
 from .theme import resolve_palette
@@ -344,15 +349,17 @@ if TEXTUAL_AVAILABLE:
             yield Static("FIRST RUN", classes="ob-kicker")
             yield Static("Welcome to QWAN Studio", classes="ob-title")
             yield Static(
-                "One guided pass from zero to a working local project: "
-                "project, preset, knob review, and a ready screen with next steps.",
+                "One guided pass from zero to a working local project: project, preset, "
+                "knob review, the RBNN neural retrieval network + instant-train intro, "
+                "and a ready screen that opens your project in Studio.",
                 classes="ob-subtitle",
             )
             yield Static(
-                "1  Project   name it, choose a template, pick a directory\n"
-                "2  Preset    start from a curated model + safety profile\n"
-                "3  Knobs     see every changed value beside its schema default\n"
-                "4  Ready     create files, write qwan.json, choose a next step",
+                "1  Project    name it, pick chat / rag / train / agent / custom, choose dirs\n"
+                "2  Preset     start from a curated model + retrieval + safety profile\n"
+                "3  Knobs      see every changed value beside its schema default\n"
+                "4  Retrieval  choose RBNN retrieval + instant-train, or skip with defaults\n"
+                "5  Ready      create files, write qwan.json, open in Studio",
                 classes="ob-body",
             )
             yield Static(id="ob-splash-qwan-title", classes="ob-section-title")
@@ -377,13 +384,17 @@ if TEXTUAL_AVAILABLE:
                 f"({stats['documented_section_total']} sections, about "
                 f"{stats['documented_knob_total']} leaf knobs in the published schema; "
                 f"the bundled schema snapshot declares {stats['bundled_schema_knobs']}). "
-                "It covers identity, model shape, quantization, inference, training, "
-                "tools, privacy, personality, and more. Onboarding surfaces only the "
+                "It covers identity, model shape, quantization, inference, retrieval, "
+                "training, tools, privacy, personality, and more. Onboarding surfaces only the "
                 f"{stats['onboarding_knobs']} high-signal knobs; every other knob keeps "
                 "its validated default until you need it.\n\n"
                 "Why so many? One stable source of truth keeps types, bounds, and "
                 "defaults consistent across every command. Simple projects only touch "
-                "a few, and nothing is locked in: edit qwan.json or the studio settings later."
+                "a few, and nothing is locked in: edit qwan.json or the studio settings later.\n\n"
+                "RBNN neural retrieval network: QWAN's local hybrid lexical + dense "
+                "retrieval index that chunks, reranks, and cites your corpus. "
+                "Instant-train: a short local warm start with LoRA adapters and fast "
+                "delta weights so a fresh project becomes runnable quickly."
             )
             self._set_static("#ob-splash-qwan", _esc(qwan))
             lines: list[str] = []
@@ -406,7 +417,7 @@ if TEXTUAL_AVAILABLE:
 
         def compose(self) -> ComposeResult:
             yield Static("PROJECT SETUP", classes="ob-kicker")
-            yield Static("Name the project, choose a template, and choose where it lives.", classes="ob-subtitle")
+            yield Static("Name the project, choose a wizard template, and choose where it lives.", classes="ob-subtitle")
             with Vertical(classes="ob-field"):
                 yield Label("Project name (required)")
                 yield Input(placeholder="my-local-model", id="ob-name")
@@ -417,10 +428,11 @@ if TEXTUAL_AVAILABLE:
                 yield Label("Template")
                 yield Select(
                     [(label, value) for value, label in TEMPLATE_CHOICES],
-                    value="language-model",
+                    value="chat",
                     allow_blank=False,
                     id="ob-template",
                 )
+                yield Static(id="ob-template-info", classes="ob-muted")
             with Vertical(classes="ob-field"):
                 yield Label("Model identifier (optional; derived from project name)")
                 yield Input(placeholder="derived_model_name", id="ob-model-name")
@@ -481,6 +493,15 @@ if TEXTUAL_AVAILABLE:
                             box.value = bool(value)
                     except Exception:
                         pass
+                info = template_info(draft.template)
+                dirs = ", ".join(info["directories"])
+                self._set_static(
+                    "#ob-template-info",
+                    _esc(
+                        f"{info['title']}: {info['description']}\n"
+                        f"Directories created: {dirs}"
+                    ),
+                )
             finally:
                 self._loading = False
 
@@ -596,7 +617,7 @@ if TEXTUAL_AVAILABLE:
                     f"[#9aa9bd]Template:[/] {_esc(selected.template)}    "
                     f"[#9aa9bd]Audience:[/] {_esc(selected.audience)}",
                     f"[#9aa9bd]Knobs carried:[/] {len(selected.knobs)}    "
-                    "[#9aa9bd]Next:[/] review them, or skip knob review to keep the preset as-is.",
+                    "[#9aa9bd]Next:[/] review them, or skip knob review and keep the preset as-is.",
                 ]
             )
             self._set_static("#ob-preset-detail", "\n".join(lines))
@@ -672,7 +693,7 @@ if TEXTUAL_AVAILABLE:
                 yield Button("Why 1000 knobs?", id="ob-why")
                 yield Button("Skip knob review", id="ob-skip-knobs")
                 yield Button("Back", id="ob-back")
-                yield Button("Next — create project", id="ob-next", variant="primary")
+                yield Button("Next — retrieval intro", id="ob-next", variant="primary")
 
         def selected_path(self) -> str | None:
             flow_paths = self.owner.flow.knob_paths()
@@ -867,6 +888,85 @@ if TEXTUAL_AVAILABLE:
             self.owner.set_status(f"Reset {path} to {label}: {value}")
             self.owner.refresh_all()
 
+    class RetrievalStep(_StepBase):
+        """RBNN neural retrieval network + instant-train intro and choices."""
+
+        def compose(self) -> ComposeResult:
+            yield Static("RBNN + INSTANT-TRAIN", classes="ob-kicker")
+            yield Static(
+                "The last two decisions before your project is created. Every choice is "
+                "optional, skipping never blocks creation, and everything can be changed "
+                "later in qwan.json or Studio.",
+                classes="ob-subtitle",
+            )
+            yield Static(id="ob-retrieval-summary", classes="ob-body")
+            with Vertical(classes="ob-field"):
+                yield Label("Corpus directory (relative to project root)")
+                yield Input(placeholder="corpus", id="ob-corpus-path")
+            yield Static(id="ob-retrieval-info", classes="ob-body")
+            with Horizontal(classes="ob-row-buttons"):
+                yield Button("Cycle retrieval mode", id="ob-retrieval-mode")
+                yield Button("Cycle backend", id="ob-retrieval-backend")
+                yield Button("Toggle instant-train", id="ob-retrieval-instant")
+            with Horizontal(classes="ob-nav"):
+                yield Button("Quit", id="ob-quit")
+                yield Button("Skip with defaults", id="ob-skip-retrieval")
+                yield Button("Back", id="ob-back")
+                yield Button("Next — create project", id="ob-next", variant="primary")
+
+        def refresh_step(self) -> None:
+            flow = self.owner.flow
+            draft = flow.draft
+            mode = draft.effective_retrieval_mode()
+            enabled = mode != "off"
+            info = template_info(draft.template)
+            lines = [
+                f"[#9aa9bd]Template:[/] {_esc(draft.template)} — {_esc(info['title'])}",
+                f"[#9aa9bd]Retrieval network:[/] "
+                + (
+                    f"[bold #57e3c2]RBNN · {_esc(mode)}[/]"
+                    if enabled
+                    else "[#f6be5c]off[/]"
+                ),
+                f"[#9aa9bd]Index backend:[/] {_esc(draft.retrieval_backend or 'builtin')}",
+                f"[#9aa9bd]Corpus path:[/] {_esc(draft.corpus_path or 'corpus')}",
+                f"[#9aa9bd]Instant-train:[/] "
+                + (
+                    "[bold #57e3c2]on[/] · 1 epoch · max 64 steps · LoRA + fast deltas"
+                    if draft.instant_train
+                    else "[#9aa9bd]off[/] · full training defaults"
+                ),
+            ]
+            self._set_static("#ob-retrieval-summary", "\n".join(lines))
+            try:
+                input_widget = self.query_one("#ob-corpus-path", Input)
+                if input_widget.value != draft.corpus_path:
+                    self._loading = True
+                    try:
+                        input_widget.value = draft.corpus_path
+                    finally:
+                        self._loading = False
+            except Exception:
+                pass
+            blocks: list[str] = []
+            for section in retrieval_intro():
+                blocks.append(f"[bold #62b6ff]{_esc(section.heading)}[/]")
+                blocks.append(_esc(section.body))
+                if section.example:
+                    for line in section.example.splitlines():
+                        blocks.append(f"[#c9d5e4]  │ {_esc(line)}[/]")
+                blocks.append("")
+            self._set_static("#ob-retrieval-info", "\n".join(blocks).rstrip())
+
+        def on_input_changed(self, event: Any) -> None:
+            if self._loading:
+                return
+            widget = getattr(event, "input", None)
+            if getattr(widget, "id", "") != "ob-corpus-path":
+                return
+            event.stop()
+            self.owner.flow.set_retrieval(corpus_path=getattr(event, "value", ""))
+
     class ReadyStep(_StepBase):
         """Summary, created files, and quick actions after creation."""
 
@@ -901,7 +1001,7 @@ if TEXTUAL_AVAILABLE:
             outcome = flow.outcome
             result = flow.result
             if outcome is None:
-                body = "[bold #f6be5c]Project has not been created yet.[/]\nReturn to knob review and choose Next."
+                body = "[bold #f6be5c]Project has not been created yet.[/]\nReturn to the retrieval intro and choose Next."
             elif not outcome.ok:
                 lines = [
                     "[bold #ff6f7f]Project creation failed[/]",
@@ -909,7 +1009,7 @@ if TEXTUAL_AVAILABLE:
                 ]
                 for error in outcome.errors:
                     lines.append(f"  ! {_esc(error)}")
-                lines.extend(["", "Back returns to knob review; your draft is preserved."])
+                lines.extend(["", "Back returns to the retrieval intro; your draft is preserved."])
                 body = "\n".join(lines)
             else:
                 title = "Dry run complete" if outcome.dry_run else "Project ready"
@@ -928,6 +1028,13 @@ if TEXTUAL_AVAILABLE:
                     f"[#9aa9bd]Directory:[/] {_esc(outcome.directory)}",
                     f"[#9aa9bd]Template:[/] {_esc(profile.template)}",
                     f"[#9aa9bd]Preset:[/] {_esc(profile.preset_name or flow.preset.name)} ({_esc(profile.preset_id)})",
+                    f"[#9aa9bd]Retrieval:[/] "
+                    + (
+                        f"RBNN · {_esc(profile.retrieval_mode)}"
+                        if profile.retrieval_enabled and profile.retrieval_mode != "off"
+                        else "off"
+                    ),
+                    f"[#9aa9bd]Instant-train:[/] {'on' if profile.instant_train else 'off'}",
                     f"[#9aa9bd]Knob changes:[/] {flow.changed_count()} changed"
                     + (" · knob review skipped" if profile.skipped_review else ""),
                     f"[#9aa9bd]qwan.json:[/] {_esc(flow.qwan_json_path or '(dry run: not written)')}",
@@ -1037,6 +1144,7 @@ if TEXTUAL_AVAILABLE:
         "project": ProjectStep,
         "preset": PresetStep,
         "knobs": KnobsStep,
+        "retrieval": RetrievalStep,
         "ready": ReadyStep,
     }
 
@@ -1086,7 +1194,8 @@ if TEXTUAL_AVAILABLE:
                         [
                             "",
                             "[#9aa9bd]Skip options: use Skip setup here, skip knob review from the "
-                            "preset/knobs screen, or run qwan onboarding --skip later.[/]",
+                            "preset/knobs screen, skip retrieval with defaults, or run "
+                            "qwan onboarding --skip later. Skipping never blocks project creation.[/]",
                         ]
                     )
                     yield Static("\n".join(blocks), id="ob-why-body")
@@ -1179,6 +1288,7 @@ if TEXTUAL_AVAILABLE:
                 yield ProjectStep(self, id="ob-step-project")
                 yield PresetStep(self, id="ob-step-preset")
                 yield KnobsStep(self, id="ob-step-knobs")
+                yield RetrievalStep(self, id="ob-step-retrieval")
                 yield ReadyStep(self, id="ob-step-ready")
             yield Static("", id="ob-errors")
             yield Static("", id="ob-status-bar")
@@ -1228,7 +1338,8 @@ if TEXTUAL_AVAILABLE:
                 "splash": "Enter / Begin to start  ·  F1 Why 1000 knobs  ·  Skip setup  ·  Esc / Ctrl+Q quit",
                 "project": "Enter or Next validates  ·  Back returns  ·  F1 Why 1000 knobs  ·  Ctrl+Q quit",
                 "preset": "↑/↓ choose preset  ·  Next continues  ·  Skip knob review  ·  F1 help  ·  Back",
-                "knobs": "↑/↓ choose knob  ·  Enter/Apply edits  ·  Toggle / Cycle / Reset  ·  Next creates project  ·  Skip review",
+                "knobs": "↑/↓ choose knob  ·  Enter/Apply edits  ·  Toggle / Cycle / Reset  ·  Next → retrieval  ·  Skip review",
+                "retrieval": "R cycle mode  ·  B cycle backend  ·  I toggle instant-train  ·  Enter creates  ·  S skip defaults",
                 "ready": "↑/↓ choose quick action  ·  Copy primary / selected  ·  Back  ·  Re-run / reset  ·  Finish",
             }
             return hints.get(step_id, "")
@@ -1320,6 +1431,7 @@ if TEXTUAL_AVAILABLE:
                 "project": "#ob-name",
                 "preset": "#ob-preset-list",
                 "knobs": "#ob-knob-list",
+                "retrieval": "#ob-corpus-path",
                 "ready": "#ob-action-list",
             }
             selector = selectors.get(step_id)
@@ -1421,6 +1533,65 @@ if TEXTUAL_AVAILABLE:
                 self._report_completion()
             if previous != flow.step_id:
                 self._status_message = ""
+                self.refresh_all()
+                self.set_status(
+                    "Knob review skipped — preset kept intact. Choose RBNN retrieval + instant-train or skip.",
+                    "info",
+                )
+                return
+            self.refresh_all()
+
+        def skip_retrieval_action(self) -> None:
+            flow = self.flow
+            previous = flow.step_id
+            ok = flow.skip_retrieval()
+            if not ok:
+                message = flow.errors[0] if flow.errors else "Fix the errors before continuing."
+                self._status_message = ""
+                self.set_status(message, "error")
+                self.refresh_all()
+                return
+            if flow.step_id == "ready":
+                self._report_completion()
+            if previous != flow.step_id:
+                self._status_message = ""
+            self.refresh_all()
+
+        def cycle_retrieval_mode_action(self) -> None:
+            flow = self.flow
+            current = flow.draft.effective_retrieval_mode()
+            try:
+                index = RETRIEVAL_MODES.index(current)
+            except ValueError:
+                index = 0
+            mode = RETRIEVAL_MODES[(index + 1) % len(RETRIEVAL_MODES)]
+            flow.set_retrieval(
+                retrieval_enabled=mode != "off",
+                retrieval_mode=mode,
+            )
+            flow.clear_errors()
+            self.set_status(f"Retrieval mode: {mode}")
+            self.refresh_all()
+
+        def cycle_retrieval_backend_action(self) -> None:
+            flow = self.flow
+            current = flow.draft.retrieval_backend or "builtin"
+            try:
+                index = RETRIEVAL_BACKENDS.index(current)
+            except ValueError:
+                index = 0
+            backend = RETRIEVAL_BACKENDS[(index + 1) % len(RETRIEVAL_BACKENDS)]
+            flow.set_retrieval(retrieval_backend=backend)
+            flow.clear_errors()
+            self.set_status(f"Retrieval backend: {backend}")
+            self.refresh_all()
+
+        def toggle_instant_train_action(self) -> None:
+            flow = self.flow
+            enabled = not bool(flow.draft.instant_train)
+            flow.set_retrieval(instant_train=enabled)
+            flow.clear_errors()
+            self.set_status(f"Instant-train {'on' if enabled else 'off'}")
             self.refresh_all()
 
         def reset_and_rerun_action(self) -> None:
@@ -1561,6 +1732,24 @@ if TEXTUAL_AVAILABLE:
                     event.stop()
                     event.prevent_default()
                     self.skip_knob_review_action()
+                elif step == "retrieval":
+                    event.stop()
+                    event.prevent_default()
+                    self.skip_retrieval_action()
+                return
+            if step == "retrieval":
+                if key == "r":
+                    event.stop()
+                    event.prevent_default()
+                    self.cycle_retrieval_mode_action()
+                elif key == "b":
+                    event.stop()
+                    event.prevent_default()
+                    self.cycle_retrieval_backend_action()
+                elif key == "i":
+                    event.stop()
+                    event.prevent_default()
+                    self.toggle_instant_train_action()
                 return
             if step == "ready":
                 if key == "c":
@@ -1596,6 +1785,14 @@ if TEXTUAL_AVAILABLE:
                 self.skip_setup_action()
             elif button_id == "ob-skip-knobs":
                 self.skip_knob_review_action()
+            elif button_id == "ob-skip-retrieval":
+                self.skip_retrieval_action()
+            elif button_id == "ob-retrieval-mode":
+                self.cycle_retrieval_mode_action()
+            elif button_id == "ob-retrieval-backend":
+                self.cycle_retrieval_backend_action()
+            elif button_id == "ob-retrieval-instant":
+                self.toggle_instant_train_action()
             elif button_id == "ob-quit":
                 self.action_quit()
             elif button_id == "ob-finish":
@@ -1767,7 +1964,7 @@ else:  # pragma: no cover - Textual unavailable
     OnboardingScreen = None  # type: ignore[assignment,misc]
     OnboardingApp = None  # type: ignore[assignment,misc]
     WhyKnobsScreen = None  # type: ignore[assignment,misc]
-    SplashStep = ProjectStep = PresetStep = KnobsStep = ReadyStep = None  # type: ignore[assignment,misc]
+    SplashStep = ProjectStep = PresetStep = KnobsStep = RetrievalStep = ReadyStep = None  # type: ignore[assignment,misc]
     onboarding_view = None  # type: ignore[assignment,misc]
     studio_view = None  # type: ignore[assignment,misc]
 
@@ -1835,6 +2032,7 @@ __all__ = [
     "PresetStep",
     "ProjectStep",
     "ReadyStep",
+    "RetrievalStep",
     "SplashStep",
     "StudioView",
     "WhyKnobsScreen",
