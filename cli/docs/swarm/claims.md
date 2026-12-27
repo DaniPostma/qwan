@@ -2,7 +2,7 @@
 
 - A01: Installer Spec - **COMPLETE** (A01 consolidated run): cli/docs/spec/installer-*.md, cli/scripts/install/shim/, cli/src/studio/entry/, cli/docs/swarm/A01-report.md
 - A02: Installer Script - pending
-- A03: Global Command Shim - pending
+- A03: Global Command Shim - **COMPLETE** (A01: cli/src/studio/entry/, cli/scripts/install/shim/, cli/docs/swarm/A01-report.md). **Consolidated lifecycle run A03** owns lifecycle consolidation across `cli/src/studio/lifecycle/`, `cli/src/commands/doctor/`, `cli/src/commands/update/`, `cli/src/commands/uninstall/`, `cli/src/studio/entry/`, `cli/src/qwan_cli/main.py` (routing glue only), and report `cli/docs/swarm/A03-report.md`.
 - A04: Packaging - pending
 - A05: Self-Update/Doctor/Uninstall - pending
 - A06: Doctor Command - pending
