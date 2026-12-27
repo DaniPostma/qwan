@@ -1,6 +1,6 @@
 # Claims
 
-- A01: Installer Spec - cli/docs/spec/installer-*.md, cli/scripts/install/shim, cli/src/studio/entry
+- A01: Installer Spec - **COMPLETE** (A01 consolidated run): cli/docs/spec/installer-*.md, cli/scripts/install/shim/, cli/src/studio/entry/, cli/docs/swarm/A01-report.md
 - A02: Installer Script - pending
 - A03: Global Command Shim - pending
 - A04: Packaging - pending
