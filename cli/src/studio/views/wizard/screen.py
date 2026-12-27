@@ -491,10 +491,11 @@ if TEXTUAL_AVAILABLE:
                     retrieval_enabled=value != "off",
                     retrieval_mode=value,
                 )
-                self.owner.sync_errors()
             elif select_id == "wz-retrieval-backend":
                 self.owner.handlers.set_retrieval(retrieval_backend=value)
-                self.owner.sync_errors()
+            else:
+                return
+            self.owner.refresh_all()
 
         def on_input_changed(self, event: Any) -> None:
             if self._loading:
@@ -503,7 +504,7 @@ if TEXTUAL_AVAILABLE:
             if getattr(widget, "id", "") != "wz-corpus-path":
                 return
             self.owner.handlers.set_retrieval(corpus_path=getattr(event, "value", ""))
-            self.owner.sync_errors()
+            self.owner.refresh_all()
 
         def on_checkbox_changed(self, event: Any) -> None:
             if self._loading:
@@ -515,7 +516,9 @@ if TEXTUAL_AVAILABLE:
                 self.owner.handlers.set_retrieval(instant_train=value)
             elif box_id == "wz-open-studio":
                 self.owner.handlers.update_draft(open_in_studio=value)
-            self.owner.sync_errors()
+            else:
+                return
+            self.owner.refresh_all()
 
     class ReadyStep(_WizardStep):
         """Creation summary and open-in-studio handoff."""
