@@ -15,9 +15,10 @@ from .catalog import (
     DOCUMENTED_KNOB_TOTAL,
     catalog_stats,
     docs_links,
+    retrieval_intro,
     why_1000_knobs,
 )
-from .models import STEP_TITLES
+from .models import STEP_TITLES, template_info
 from .state import OnboardingStore
 from .theme import OnboardingPalette, resolve_palette
 from .workflow import OnboardingFlow
@@ -118,8 +119,10 @@ def render_splash_plain(flow: OnboardingFlow, width: int = WIDTH) -> str:
     lines.extend(
         _wrap(
             "Go from zero to a working local project in one guided pass. "
-            "You name the project, pick a proven preset, review the handful of "
-            "qwan.json knobs that matter, and land on a ready screen with next steps.",
+            "You name the project, pick a wizard template and preset, review the "
+            "handful of qwan.json knobs that matter, meet the RBNN neural retrieval "
+            "network and instant-train, and land on a ready screen with an "
+            "open-in-studio handoff.",
             width,
         )
     )
@@ -127,10 +130,11 @@ def render_splash_plain(flow: OnboardingFlow, width: int = WIDTH) -> str:
     lines.append("WHAT HAPPENS NEXT")
     lines.extend(
         [
-            "  1. Project   name it, choose a template, pick a directory",
-            "  2. Preset    start from a curated model + safety profile",
-            "  3. Knobs     see every changed value beside its schema default",
-            "  4. Ready     create files, write qwan.json, choose a next step",
+            "  1. Project    name it, pick a template, choose directories",
+            "  2. Preset     start from a curated model + retrieval + safety profile",
+            "  3. Knobs      see every changed value beside its schema default",
+            "  4. Retrieval  choose RBNN mode + instant-train, or skip with defaults",
+            "  5. Ready      create files, write qwan.json, open in Studio",
         ]
     )
     lines.append("")
@@ -141,17 +145,29 @@ def render_splash_plain(flow: OnboardingFlow, width: int = WIDTH) -> str:
             f"({stats['documented_section_total']} sections, about "
             f"{stats['documented_knob_total']} leaf knobs in the published schema; "
             f"the bundled schema snapshot declares {stats['bundled_schema_knobs']}). "
-            "It covers identity, model shape, quantization, inference, training, "
-            "tools, privacy, personality, and more. You review only the "
-            f"{stats['onboarding_knobs']} high-signal knobs below; every other "
+            "It covers identity, model shape, quantization, inference, retrieval, "
+            "training, tools, privacy, personality, and more. You review only the "
+            f"{stats['onboarding_knobs']} high-signal knobs; every other "
             "knob keeps its validated default until you need it.",
+            width,
+        )
+    )
+    lines.append("")
+    lines.append(_rule("RBNN neural retrieval network · instant-train"))
+    lines.extend(
+        _wrap(
+            "RBNN is QWAN's fully local neural retrieval network: it chunks your "
+            "corpus, builds a hybrid lexical + dense index, reranks and cites "
+            "results for chat, RAG, and agent projects. Instant-train is a fast "
+            "local warm start (short schedule, LoRA adapters, fast deltas) so a "
+            "new project becomes runnable quickly.",
             width,
         )
     )
     lines.append("")
     lines.extend(
         [
-            "  Why so many? One stable source of truth lets every command agree",
+            "  Why so many knobs? One stable source of truth lets every command agree",
             "  on types, bounds, and defaults, while simple projects only touch a few.",
             "  Nothing is locked in: edit qwan.json or the studio settings later.",
         ]
@@ -201,7 +217,10 @@ def render_project_plain(flow: OnboardingFlow, width: int = WIDTH) -> str:
     ]
     lines.extend(_label_value_lines(rows, width))
     lines.append("")
-    lines.append("Templates: " + ", ".join(("language-model", "classifier", "embedding", "blank")))
+    lines.append("Templates: " + ", ".join(("chat", "rag", "train", "agent", "custom")))
+    info = template_info(draft.template)
+    lines.extend(_wrap(f"{info['title']}: {info['description']}", width))
+    lines.append("Directories created: " + ", ".join(info["directories"]))
     lines.append("Validation runs before moving forward; Back returns without writing.")
     if flow.errors:
         lines.append("")
@@ -297,7 +316,7 @@ def render_knobs_plain(flow: OnboardingFlow, width: int = WIDTH, *, changed_only
             lines.append(f"  ! {error}")
     lines.append("")
     lines.append("KEYS   ↑/↓ choose knob  ·  Enter edit  ·  t toggle  ·  r reset  ·  s skip review")
-    lines.append("       ? why 1000 knobs  ·  Back to preset  ·  Next creates the project")
+    lines.append("       ? why 1000 knobs  ·  Back to preset  ·  Next continues to retrieval intro")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -347,8 +366,48 @@ def render_help_1000_plain(flow: OnboardingFlow | None = None, width: int = WIDT
         ]
     )
     lines.append("")
-    lines.append("Skip option: leave setup with 's' / --skip, or skip knob review with")
-    lines.append("'s' on the preset screen / --skip-knobs to keep the preset untouched.")
+    lines.append("Skip option: leave setup with 's' / --skip, skip knob review with")
+    lines.append("'s' on the preset/knob screen / --skip-knobs, or skip retrieval with")
+    lines.append("Enter / --retrieval off. Skipping never blocks project creation.")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_retrieval_plain(flow: OnboardingFlow, width: int = WIDTH) -> str:
+    draft = flow.draft
+    lines: list[str] = []
+    lines.extend(_step_rail_plain(flow))
+    lines.append("")
+    lines.append("RBNN + INSTANT-TRAIN")
+    lines.append(
+        "The last two decisions before your project is created. Every choice is optional "
+        "and can be changed later in qwan.json or Studio."
+    )
+    lines.append("")
+    mode = draft.effective_retrieval_mode()
+    rows = [
+        ("Template", f"{draft.template} — {template_info(draft.template)['title']}"),
+        ("Retrieval network", "off" if mode == "off" else f"RBNN · {mode}"),
+        ("Index backend", draft.retrieval_backend or "builtin"),
+        ("Corpus path", draft.corpus_path or "corpus"),
+        ("Instant-train", "on · 1 epoch · max 64 steps · LoRA + fast deltas"
+         if draft.instant_train else "off · full training defaults"),
+    ]
+    lines.extend(_label_value_lines(rows, width))
+    lines.append("")
+    for section in retrieval_intro():
+        lines.append(_rule(section.heading))
+        lines.extend(_wrap(section.body, width))
+        if section.example:
+            for example_line in section.example.splitlines():
+                lines.append(f"  | {example_line}")
+        lines.append("")
+    if flow.errors:
+        lines.append("FIX BEFORE CONTINUING")
+        for error in flow.errors:
+            lines.append(f"  ! {error}")
+        lines.append("")
+    lines.append("KEYS   r cycle retrieval mode  ·  b cycle backend  ·  i toggle instant-train")
+    lines.append("       Enter create project with these choices  ·  s skip with defaults  ·  q quit")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -360,7 +419,7 @@ def render_ready_plain(flow: OnboardingFlow, width: int = WIDTH) -> str:
     result = flow.result
     if outcome is None:
         lines.append("READY TO GO")
-        lines.append("Project has not been created yet. Go back to knobs and choose Next.")
+        lines.append("Project has not been created yet. Go back to the retrieval intro and choose Enter.")
     elif not outcome.ok:
         lines.append("PROJECT CREATION FAILED")
         lines.extend(_wrap("The project was not created. Fix these issues and try again:", width))
@@ -388,6 +447,8 @@ def render_ready_plain(flow: OnboardingFlow, width: int = WIDTH) -> str:
             ("Directory", outcome.directory),
             ("Template", profile.template),
             ("Preset", f"{profile.preset_name or flow.preset.name} ({profile.preset_id})"),
+            ("Retrieval", f"RBNN · {profile.retrieval_mode}" if profile.retrieval_enabled and profile.retrieval_mode != "off" else "off"),
+            ("Instant-train", "on" if profile.instant_train else "off"),
             ("Knob changes", f"{flow.changed_count()} changed"
              + (" · knob review skipped" if profile.skipped_review else "")),
             ("qwan.json", flow.qwan_json_path or "(dry run: not written)"),
@@ -451,6 +512,8 @@ def render_status_plain(store: OnboardingStore, width: int = WIDTH) -> str:
             ("Directory", profile.project_directory or "(none)"),
             ("Preset", profile.preset_id),
             ("Template", profile.template),
+            ("Retrieval", profile.retrieval_mode if profile.retrieval_enabled else "off"),
+            ("Instant-train", "yes" if profile.instant_train else "no"),
             ("Knobs stored", str(len(profile.knobs))),
             ("Review skipped", "yes" if profile.skipped_review else "no"),
             ("qwan.json", profile.qwan_json_path or "(none)"),
@@ -508,6 +571,8 @@ def render_plain(flow: OnboardingFlow, screen: str | None = None, width: int = W
         return render_preset_plain(flow, width)
     if step == "knobs":
         return render_knobs_plain(flow, width)
+    if step == "retrieval":
+        return render_retrieval_plain(flow, width)
     if step == "ready":
         return render_ready_plain(flow, width)
     if step in ("help", "why", "why-knobs"):
@@ -623,16 +688,17 @@ def render_splash_rich(flow: OnboardingFlow, palette: OnboardingPalette | None =
     intro.append("QWAN Studio", style=f"bold {palette.style('accent')}")
     intro.append(".\n", style=palette.style("text"))
     intro.append(
-        "One guided pass from zero to a working local project: project → preset → knob review → ready.",
+        "One guided pass from zero to a working local project: project → preset → knob review → retrieval → ready.",
         style=palette.style("muted"),
     )
     steps_table = Table.grid(padding=(0, 2))
     steps_table.add_column(style=f"bold {palette.style('accent')}", no_wrap=True)
     steps_table.add_column(style=palette.style("text"))
-    steps_table.add_row("1  Project", "Name it, choose a template, pick a directory")
-    steps_table.add_row("2  Preset", "Start from a curated model + safety profile")
+    steps_table.add_row("1  Project", "Name it, pick chat/rag/train/agent/custom, choose directories")
+    steps_table.add_row("2  Preset", "Start from a curated model + retrieval + safety profile")
     steps_table.add_row("3  Knobs", "See every changed value beside its schema default")
-    steps_table.add_row("4  Ready", "Create files, write qwan.json, choose a next step")
+    steps_table.add_row("4  Retrieval", "Choose RBNN neural retrieval + instant-train, or skip")
+    steps_table.add_row("5  Ready", "Create files, write qwan.json, open in Studio")
     qwan_title = Text("qwan.json · about 1,000 knobs, ~20 worth your attention", style=f"bold {palette.style('info')}")
     qwan_body = Text(
         f"The complete typed description of a QWAN project — {stats['documented_section_total']} sections "
@@ -644,7 +710,13 @@ def render_splash_rich(flow: OnboardingFlow, palette: OnboardingPalette | None =
     qwan_body.append("Why so many? ", style=f"bold {palette.style('warning')}")
     qwan_body.append(
         "One stable source of truth keeps types, bounds, and defaults consistent across every command. "
-        "Simple projects only touch a few; nothing is locked in.",
+        "Simple projects only touch a few; nothing is locked in.\n",
+        style=palette.style("muted"),
+    )
+    qwan_body.append("RBNN + instant-train  ", style=f"bold {palette.style('accent')}")
+    qwan_body.append(
+        "RBNN is the local neural retrieval network (hybrid lexical + dense index, citations). "
+        "Instant-train is a short local warm start with LoRA adapters and fast deltas.",
         style=palette.style("muted"),
     )
     docs = Text()
@@ -700,8 +772,11 @@ def render_project_rich(flow: OnboardingFlow, palette: OnboardingPalette | None 
         ("Overwrite files", "yes" if draft.force else "no"),
         ("Dry run", "yes" if draft.dry_run else "no"),
     ]
+    info = template_info(draft.template)
     hint = Text(
-        "Templates: language-model · classifier · embedding · blank. "
+        "Templates: chat · rag · train · agent · custom.\n"
+        f"{info['title']}: {info['description']}\n"
+        "Directories created: " + ", ".join(info["directories"]) + "\n"
         "Validation runs before Next; Back preserves your edits.",
         style=palette.style("muted"),
     )
@@ -864,6 +939,54 @@ def render_help_rich(flow: OnboardingFlow | None = None, palette: OnboardingPale
     )
 
 
+def render_retrieval_rich(flow: OnboardingFlow, palette: OnboardingPalette | None = None) -> Any:
+    palette = palette or resolve_palette(env=getattr(flow, "env", None))
+    if not RICH_AVAILABLE:
+        return render_retrieval_plain(flow)
+    draft = flow.draft
+    mode = draft.effective_retrieval_mode()
+    rows = [
+        ("Template", f"{draft.template} — {template_info(draft.template)['title']}"),
+        ("Retrieval network", "off" if mode == "off" else f"RBNN · {mode}"),
+        ("Index backend", draft.retrieval_backend or "builtin"),
+        ("Corpus path", draft.corpus_path or "corpus"),
+        ("Instant-train", "on · 1 epoch · max 64 steps · LoRA + fast deltas"
+         if draft.instant_train else "off · full training defaults"),
+    ]
+    blocks: list[Any] = [
+        Text(
+            "The last two decisions before your project is created. Every choice is optional "
+            "and can be changed later in qwan.json or Studio.",
+            style=palette.style("muted"),
+        ),
+        Text(""),
+        _rich_kv_table(rows, palette),
+    ]
+    for section in retrieval_intro():
+        panel_body = Text(section.body, style=palette.style("text"))
+        if section.example:
+            panel_body.append("\n")
+            for example_line in section.example.splitlines():
+                panel_body.append("\n" + example_line, style=palette.style("code"))
+        blocks.append(Text(""))
+        blocks.append(
+            Panel(
+                panel_body,
+                title=section.heading,
+                title_align="left",
+                box=rich_box.ROUNDED,
+                border_style=palette.style("border_default"),
+                padding=(0, 1),
+            )
+        )
+    return _rich_shell(
+        flow,
+        palette,
+        Group(*blocks),
+        footer="r cycle retrieval  ·  b cycle backend  ·  i toggle instant-train  ·  Enter create  ·  s skip defaults  ·  q quit",
+    )
+
+
 def render_ready_rich(flow: OnboardingFlow, palette: OnboardingPalette | None = None) -> Any:
     palette = palette or resolve_palette(env=getattr(flow, "env", None))
     if not RICH_AVAILABLE:
@@ -871,7 +994,7 @@ def render_ready_rich(flow: OnboardingFlow, palette: OnboardingPalette | None = 
     outcome = flow.outcome
     result = flow.result
     if outcome is None:
-        body = Text("Project has not been created yet. Return to knob review and choose Next.", style=palette.style("warning"))
+        body = Text("Project has not been created yet. Return to the retrieval intro and choose Enter.", style=palette.style("warning"))
         return _rich_shell(flow, palette, body)
     if not outcome.ok:
         body_lines = [Text("Project creation failed", style=f"bold {palette.style('danger')}")]
@@ -896,6 +1019,8 @@ def render_ready_rich(flow: OnboardingFlow, palette: OnboardingPalette | None = 
         ("Directory", outcome.directory),
         ("Template", profile.template),
         ("Preset", f"{profile.preset_name or flow.preset.name} ({profile.preset_id})"),
+        ("Retrieval", f"RBNN · {profile.retrieval_mode}" if profile.retrieval_enabled and profile.retrieval_mode != "off" else "off"),
+        ("Instant-train", "on" if profile.instant_train else "off"),
         ("Knob changes", f"{flow.changed_count()} changed" + (" · review skipped" if profile.skipped_review else "")),
         ("qwan.json", flow.qwan_json_path or "(dry run: not written)"),
         ("Created by", outcome.adapter),
@@ -951,6 +1076,8 @@ def render_screen_rich(
         return render_preset_rich(flow, palette)
     if step == "knobs":
         return render_knobs_rich(flow, palette)
+    if step == "retrieval":
+        return render_retrieval_rich(flow, palette)
     if step == "ready":
         return render_ready_rich(flow, palette)
     if step in ("help", "why", "why-knobs"):
@@ -1009,6 +1136,8 @@ __all__ = [
     "render_presets_plain",
     "render_project_plain",
     "render_project_rich",
+    "render_retrieval_plain",
+    "render_retrieval_rich",
     "render_ready_plain",
     "render_ready_rich",
     "render_screen_rich",
