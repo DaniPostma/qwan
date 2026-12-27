@@ -116,6 +116,12 @@ class UpdateOptions:
     timeout: float = 30.0
     local_version: Optional[str] = None
     env: Optional[Mapping[str, str]] = None
+    signature: Optional[str] = None
+    signature_file: Optional[str] = None
+    public_key: Optional[str] = None
+    public_keys: list[str] = field(default_factory=list)
+    require_signature: bool = False
+    progress: Optional[Any] = None
 
 
 @dataclass
@@ -393,6 +399,263 @@ def _run_hooks(
     return problems
 
 
+def _env_truthy(env: Mapping[str, str], name: str) -> bool:
+    return str(env.get(name, "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _emit_progress(
+    opts: UpdateOptions,
+    stage: str,
+    message: str = "",
+    *,
+    completed: int = 0,
+    total: Optional[int] = None,
+    level: str = "info",
+    detail: str = "",
+) -> None:
+    """Emit a progress event to an optional reporter without failing updates."""
+
+    sink = opts.progress
+    if sink is None:
+        return
+    try:
+        from commands.update.progress import ProgressEvent
+
+        event = ProgressEvent(
+            stage=stage,
+            message=message,
+            completed=completed,
+            total=total,
+            level=level,
+            detail=detail,
+        )
+        handler = getattr(sink, "handle_event", None)
+        if callable(handler):
+            handler(event)
+        elif callable(sink):
+            sink(event)
+    except Exception:
+        pass
+
+
+def _read_text_candidate(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    path = Path(str(value)).expanduser()
+    if path.is_file():
+        try:
+            return path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+    return str(value).strip() or None
+
+
+def _load_signature_text(
+    opts: UpdateOptions,
+    env: Mapping[str, str],
+    local_path: Path,
+    root: Path,
+) -> tuple[Optional[str], str]:
+    """Resolve a detached Ed25519 signature from options, env, or sidecar files."""
+
+    if opts.signature_file:
+        sig_path = Path(opts.signature_file).expanduser()
+        try:
+            text = sig_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if not text:
+            raise LifecycleError(
+                f"signature file could not be read: {opts.signature_file}",
+                code="E_SIGNATURE_IO",
+                exit_code=EXIT_INTEGRITY,
+            )
+        return text.splitlines()[0].strip(), str(opts.signature_file)
+    env_file = str(env.get("QWAN_UPDATE_SIGNATURE_FILE", "") or env.get("QWAN_SIGNATURE_FILE", "") or "").strip()
+    if env_file:
+        sig_path = Path(env_file).expanduser()
+        try:
+            text = sig_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            text = ""
+        if not text:
+            raise LifecycleError(
+                f"signature file could not be read: {env_file}",
+                code="E_SIGNATURE_IO",
+                exit_code=EXIT_INTEGRITY,
+            )
+        return text.splitlines()[0].strip(), env_file
+    for value in (
+        opts.signature,
+        env.get("QWAN_UPDATE_SIGNATURE"),
+        env.get("QWAN_SIGNATURE"),
+    ):
+        text = _read_text_candidate(value)
+        if text:
+            return text.splitlines()[0].strip(), "explicit"
+    sidecars: list[Path] = []
+    if local_path.is_file():
+        sidecars.extend(
+            [
+                Path(f"{local_path}.sig"),
+                Path(f"{local_path}.sig.txt"),
+                local_path.with_suffix(local_path.suffix + ".sig"),
+            ]
+        )
+    sidecars.extend(
+        [
+            root / "SHA256SUMS.sig",
+            root / "artifact.sig",
+            root / "qwan.sig",
+        ]
+    )
+    seen: set[str] = set()
+    for candidate in sidecars:
+        key = str(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        if candidate.is_file():
+            try:
+                text = candidate.read_text(encoding="utf-8").strip()
+            except OSError:
+                continue
+            if text:
+                return text.splitlines()[0].strip(), str(candidate)
+    return None, ""
+
+
+def _load_trusted_keys(opts: UpdateOptions, env: Mapping[str, str]) -> dict[str, bytes]:
+    """Build the trusted Ed25519 key map from env, config, and explicit keys."""
+
+    from commands.update.verify import SignatureError, TrustStore, decode_public_key
+
+    keys: dict[str, bytes] = {}
+    try:
+        env_store = TrustStore.from_env("QWAN_UPDATE_TRUSTED_KEYS")
+        for key_id, key in env_store.items():
+            keys[str(key_id)] = bytes(key)
+    except SignatureError as exc:
+        raise LifecycleError(
+            f"invalid trusted key configuration: {exc}",
+            code="E_SIGNATURE_KEY",
+            exit_code=EXIT_INTEGRITY,
+            hints=["fix QWAN_UPDATE_TRUSTED_KEYS or trusted-keys.json"],
+        ) from exc
+    home = Path(str(env.get("HOME", "") or Path.home()))
+    xdg_config = Path(str(env.get("XDG_CONFIG_HOME", "") or (home / ".config")))
+    key_file = xdg_config / "qwan" / "trusted-keys.json"
+    if key_file.is_file():
+        try:
+            file_store = TrustStore.from_file(key_file)
+            for key_id, key in file_store.items():
+                keys.setdefault(str(key_id), bytes(key))
+        except SignatureError as exc:
+            raise LifecycleError(
+                f"invalid trusted key file {key_file}: {exc}",
+                code="E_SIGNATURE_KEY",
+                exit_code=EXIT_INTEGRITY,
+            ) from exc
+    raw_keys: list[str] = []
+    if opts.public_key:
+        raw_keys.append(opts.public_key)
+    raw_keys.extend(opts.public_keys)
+    for env_name in ("QWAN_UPDATE_PUBLIC_KEY", "QWAN_PUBLIC_KEY", "QWAN_RELEASE_PUBLIC_KEY"):
+        raw = str(env.get(env_name, "") or "").strip()
+        if raw:
+            raw_keys.extend(part.strip() for part in raw.split(",") if part.strip())
+    for raw in raw_keys:
+        try:
+            public = decode_public_key(raw)
+        except SignatureError as exc:
+            raise LifecycleError(
+                f"invalid Ed25519 public key: {exc}",
+                code="E_SIGNATURE_KEY",
+                exit_code=EXIT_INTEGRITY,
+                hints=["pass --public-key with a 32-byte hex/base64 Ed25519 public key"],
+            ) from exc
+        keys.setdefault(f"key-{len(keys) + 1}", public)
+    return keys
+
+
+def _verify_signature(
+    opts: UpdateOptions,
+    env: Mapping[str, str],
+    artifact: ArtifactInfo,
+    local_path: Path,
+    root: Path,
+) -> None:
+    """Verify a detached Ed25519 signature over the artifact when provided."""
+
+    from commands.update.verify import SignatureError, decode_signature, ed25519_verify
+
+    require = bool(
+        opts.require_signature
+        or _env_truthy(env, "QWAN_UPDATE_REQUIRE_SIGNATURE")
+        or _env_truthy(env, "QWAN_REQUIRE_SIGNATURE")
+    )
+    signature_text, source = _load_signature_text(opts, env, local_path, root)
+    if not signature_text:
+        if require:
+            raise LifecycleError(
+                "artifact signature is required but none was provided",
+                code="E_SIGNATURE_REQUIRED",
+                exit_code=EXIT_INTEGRITY,
+                hints=[
+                    "pass --signature FILE|HEX|BASE64 or --signature-file PATH",
+                    "place <artifact>.sig next to the artifact or SHA256SUMS.sig in the bundle",
+                ],
+            )
+        return
+    keys = _load_trusted_keys(opts, env)
+    if not keys:
+        raise LifecycleError(
+            "artifact is signed but no trusted Ed25519 public key is configured",
+            code="E_SIGNATURE_KEY",
+            exit_code=EXIT_INTEGRITY,
+            hints=[
+                "pass --public-key KEY or set QWAN_UPDATE_TRUSTED_KEYS/trusted-keys.json",
+            ],
+        )
+    try:
+        signature = decode_signature(signature_text)
+    except SignatureError as exc:
+        raise LifecycleError(
+            f"invalid Ed25519 signature: {exc}",
+            code="E_SIGNATURE_INVALID",
+            exit_code=EXIT_INTEGRITY,
+            data={"signature_source": source},
+        ) from exc
+    try:
+        if local_path.is_file():
+            message = local_path.read_bytes()
+        else:
+            # Directory bundles are signed over their canonical content digest.
+            message = artifact.digest.encode("utf-8")
+    except OSError as exc:
+        raise LifecycleError(
+            f"could not read artifact for signature verification: {exc}",
+            code="E_SIGNATURE_IO",
+            exit_code=EXIT_INTEGRITY,
+        ) from exc
+    valid: list[str] = []
+    for key_id, public_key in keys.items():
+        if ed25519_verify(public_key, message, signature):
+            valid.append(str(key_id))
+    if not valid:
+        raise LifecycleError(
+            "Ed25519 signature did not verify with any trusted key",
+            code="E_SIGNATURE_INVALID",
+            exit_code=EXIT_INTEGRITY,
+            data={"signature_source": source, "trusted_key_ids": sorted(keys)},
+            hints=["verify the signature was produced with the matching release signing key"],
+        )
+    artifact.signatures_verified = True
+    artifact.metadata["signature_source"] = source
+    artifact.metadata["signature_keys"] = sorted(valid)
+    artifact.metadata["signature_algorithm"] = "ed25519"
+
+
 def _preflight_archive(path: Path) -> tuple[list[Any], list[str]]:
     return safe_tar_members(path)
 
@@ -539,6 +802,7 @@ def _prepare_source(
                 )
             artifact.checksums_verified = True
             artifact.checksum_source = artifact.checksum_source or "explicit"
+        _verify_signature(opts, env, artifact, local, root)
         hook_problems = _run_hooks(opts, artifact, root, env=env)
         if hook_problems:
             raise LifecycleError(
@@ -758,7 +1022,16 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
     # Resolve the state path override consistently.
     manager = RollbackManager(opts.root, env=env, state_path=opts.state_path)
     if opts.rollback:
+        _emit_progress(opts, "rollback", "reactivating previous install", total=3)
         info = manager.rollback(to=opts.to_id)
+        _emit_progress(
+            opts,
+            "done",
+            f"rolled back to {info.get('rollback_id')}",
+            completed=3,
+            total=3,
+            level="success",
+        )
         return UpdateResult(
             action="rolled_back",
             status=Status.OK,
@@ -775,6 +1048,12 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
         )
 
     current, current_id, current_digest = _current_state_metrics(manager, opts, env)
+    _emit_progress(
+        opts,
+        "resolve",
+        f"checking channel {channel} (current {current})",
+        total=5,
+    )
     source_raw = _resolve_source(opts, env)
     local_source = _local_path(source_raw)
     # Release-feed JSON support (local file only; local asset resolution).
@@ -801,18 +1080,29 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
                     url = str(candidate)
                 if asset.get("sha256") and not opts.expected_sha256:
                     opts.expected_sha256 = str(asset["sha256"])
-                if asset.get("changelog") and not opts.changelog:
-                    opts.changelog = opts.changelog
+                notes = asset.get("changelog") or asset.get("notes")
+                if isinstance(notes, str) and not opts.changelog:
+                    opts.changelog = bool(notes.strip())
                 source_raw = url
                 if opts.version is None and version:
                     opts.version = version
-                metadata_notes = release.get("changelog") or release.get("notes")
+                metadata_notes = release.get("changelog") or release.get("notes") or notes
+                _emit_progress(opts, "download", "preparing and verifying artifact", completed=1, total=5)
                 prepared = _prepare_source(source_raw, opts, env)
                 if isinstance(metadata_notes, str) and not prepared.artifact.changelog:
                     prepared.artifact.changelog = metadata_notes
         if prepared is None:
+            _emit_progress(opts, "download", "preparing and verifying artifact", completed=1, total=5)
             prepared = _prepare_source(source_raw, opts, env)
         artifact = prepared.artifact
+        _emit_progress(
+            opts,
+            "verify",
+            "artifact verified",
+            completed=2,
+            total=5,
+            detail=f"digest={artifact.digest[:16]} signatures={bool(artifact.signatures_verified)}",
+        )
         artifact_digest = artifact.digest
         version_missing = not artifact.version
         available = artifact.version or current
@@ -877,6 +1167,7 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
                     target=target,
                     dry_run=bool(opts.dry_run),
                     checksum_verified=bool(artifact.checksums_verified and artifact.checksum_source),
+                    signatures_verified=bool(artifact.signatures_verified),
                     changelog=artifact.changelog if opts.changelog or opts.info else "",
                     message=decision.reason,
                     info={
@@ -904,6 +1195,7 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
                 id=install_id,
                 previous_id=current_id,
                 checksum_verified=bool(artifact.checksums_verified and artifact.checksum_source),
+                signatures_verified=bool(artifact.signatures_verified),
                 error=decision.reason,
                 message=decision.reason,
                 changelog=artifact.changelog,
@@ -924,12 +1216,14 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
                 previous_id=current_id,
                 previous_current=current_id,
                 checksum_verified=bool(artifact.checksums_verified and artifact.checksum_source),
+                signatures_verified=bool(artifact.signatures_verified),
                 message=decision.reason or "already up to date",
                 changelog=artifact.changelog,
                 info={"artifact": artifact.to_dict(), "decision": decision.to_dict()},
             )
 
         # Stage, verify staged copy, and atomically activate.
+        _emit_progress(opts, "stage", "staging verified payload", completed=3, total=5)
         manager.ensure()
         stage = manager.staging_path(install_id)
         try:
@@ -966,6 +1260,7 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
                         os.chmod(candidate, os.stat(candidate).st_mode | 0o111)
                     except OSError:
                         pass
+            _emit_progress(opts, "activate", "activating staged toolchain", completed=4, total=5)
             promoted = manager.promote(
                 install_id,
                 available,
@@ -985,6 +1280,14 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
         if state.history:
             state.history[-1]["channel"] = channel
             manager.save_state(state)
+        _emit_progress(
+            opts,
+            "done",
+            f"installed {install_id} ({available})",
+            completed=5,
+            total=5,
+            level="success",
+        )
         return UpdateResult(
             action="installed",
             status=Status.OK,
@@ -998,6 +1301,7 @@ def update_toolchain(options: Optional[UpdateOptions] = None) -> UpdateResult:
             previous_current=promoted.get("previous_current", current_id),
             target=promoted.get("target", target),
             checksum_verified=bool(artifact.checksums_verified and artifact.checksum_source),
+            signatures_verified=bool(artifact.signatures_verified),
             message=f"installed {install_id} ({available})",
             changelog=artifact.changelog,
             restart_hint="Restart running qwan serve/studio processes to pick up the updated toolchain.",

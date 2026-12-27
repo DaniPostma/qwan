@@ -322,6 +322,7 @@ class UpdateResult:
     target: str = ""
     dry_run: bool = False
     checksum_verified: bool = False
+    signatures_verified: bool = False
     rollback_id: str = ""
     restart_hint: str = ""
     changelog: str = ""
@@ -345,6 +346,7 @@ class UpdateResult:
             "target": self.target,
             "dry_run": self.dry_run,
             "checksum_verified": self.checksum_verified,
+            "signatures_verified": self.signatures_verified,
             "rollback_id": self.rollback_id,
             "restart_hint": self.restart_hint,
             "changelog": self.changelog,

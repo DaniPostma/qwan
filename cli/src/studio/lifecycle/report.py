@@ -205,6 +205,8 @@ def render_update_result(result: UpdateResult) -> str:
         lines.append("  dry-run:          yes (nothing written)")
     if result.checksum_verified:
         lines.append("  checksum:         verified")
+    if result.signatures_verified:
+        lines.append("  signature:        verified (ed25519)")
     if result.changelog:
         lines.append("")
         lines.append("changelog:")
