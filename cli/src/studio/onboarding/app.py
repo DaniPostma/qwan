@@ -25,11 +25,15 @@ from .catalog import (
     list_presets,
     preset_ids,
     qwan_json_example,
+    retrieval_intro,
     why_1000_knobs,
 )
 from .models import (
     OnboardingValidationError,
+    RETRIEVAL_MODES,
     TEMPLATE_IDS,
+    TEMPLATE_INFO,
+    normalize_retrieval_mode,
     normalize_template,
 )
 from .render import (
@@ -60,6 +64,13 @@ def _template_arg(value: str) -> str:
         raise argparse.ArgumentTypeError("; ".join(exc.errors)) from exc
 
 
+def _retrieval_arg(value: str) -> str:
+    try:
+        return normalize_retrieval_mode(value)
+    except OnboardingValidationError as exc:
+        raise argparse.ArgumentTypeError("; ".join(exc.errors)) from exc
+
+
 def _set_arg(value: str) -> tuple[str, str]:
     path, sep, raw = value.partition("=")
     path = path.strip()
@@ -75,15 +86,18 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
         prog=prog,
         description=(
             "QWAN Studio first-run onboarding: splash, project setup, preset "
-            "selection, qwan.json knob review, and a ready screen. Launches "
-            "the interactive Textual flow on a TTY, or prints a plain/Rich "
-            "summary when non-interactive or --plain/--json is used."
+            "selection, qwan.json knob review, the RBNN neural retrieval network "
+            "+ instant-train intro, and a ready screen with open-in-studio "
+            "handoff. Launches the interactive Textual flow on a TTY, or prints "
+            "a plain/Rich summary when non-interactive or --plain/--json is used."
         ),
         epilog=(
             "Examples:\n"
             "  qwan onboarding\n"
             "  qwan onboarding --plain --why-knobs\n"
             "  qwan onboarding --preset tiny-lab --set inference.decoding.temperature=0.5 --name my-model --yes\n"
+            "  qwan onboarding --template rag --retrieval hybrid --instant-train --yes\n"
+            "  qwan onboarding --template chat --retrieval off --skip-knobs --yes\n"
             "  qwan onboarding --status --json\n"
             "  qwan onboarding --skip\n"
             "  qwan onboarding --reset"
@@ -113,7 +127,7 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
         type=_template_arg,
         default=None,
         metavar="{" + ",".join(TEMPLATE_IDS) + "}",
-        help="Project template: language-model, classifier, embedding, or blank.",
+        help="Project wizard template: chat, rag, train, agent, or custom (legacy names are aliased).",
     )
     project.add_argument(
         "--model-name",
@@ -201,6 +215,59 @@ def build_parser(prog: str = PROG) -> argparse.ArgumentParser:
         "--skip-knobs",
         action="store_true",
         help="Keep the selected preset untouched and skip knob review.",
+    )
+
+    retrieval = parser.add_argument_group("retrieval network and instant-train")
+    retrieval.add_argument(
+        "--retrieval",
+        type=_retrieval_arg,
+        default=None,
+        metavar="{" + ",".join(RETRIEVAL_MODES) + "}",
+        help="RBNN neural retrieval mode: hybrid, dense, bm25, or off.",
+    )
+    retrieval.add_argument(
+        "--retrieval-backend",
+        choices=("builtin", "ann", "exact", "disk"),
+        default=None,
+        help="Local retrieval index backend (default: builtin).",
+    )
+    retrieval.add_argument(
+        "--corpus-path",
+        default=None,
+        metavar="REL_PATH",
+        help="Relative corpus directory for RBNN indexing (default: corpus).",
+    )
+    instant = retrieval.add_mutually_exclusive_group()
+    instant.add_argument(
+        "--instant-train",
+        dest="instant_train",
+        action="store_true",
+        default=None,
+        help="Enable instant-train warm start (1 epoch, 64 steps, LoRA + fast deltas).",
+    )
+    instant.add_argument(
+        "--no-instant-train",
+        dest="instant_train",
+        action="store_false",
+        help="Disable instant-train and use full training defaults.",
+    )
+    retrieval.add_argument(
+        "--open-studio",
+        dest="open_in_studio",
+        action="store_true",
+        default=None,
+        help="Offer the open-in-studio handoff on the ready screen (default).",
+    )
+    retrieval.add_argument(
+        "--no-open-studio",
+        dest="open_in_studio",
+        action="store_false",
+        help="Skip the open-in-studio handoff on the ready screen.",
+    )
+    retrieval.add_argument(
+        "--skip-retrieval",
+        action="store_true",
+        help="Skip retrieval choices and create with preset defaults.",
     )
 
     actions = parser.add_argument_group("actions")
@@ -308,7 +375,25 @@ def build_initial_draft(args: argparse.Namespace) -> dict[str, Any] | None:
         value = getattr(args, attr, None)
         if value is not None:
             draft[attr] = value
-    for attr in ("include_train", "git", "force", "dry_run"):
+    for attr in (
+        "retrieval_mode",
+        "retrieval_backend",
+        "corpus_path",
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            draft[attr] = value
+    if getattr(args, "retrieval", None) is not None:
+        draft["retrieval_enabled"] = args.retrieval != "off"
+        draft["retrieval_mode"] = args.retrieval
+    for attr in (
+        "include_train",
+        "git",
+        "force",
+        "dry_run",
+        "instant_train",
+        "open_in_studio",
+    ):
         value = getattr(args, attr, None)
         if value is not None:
             draft[attr] = bool(value)
@@ -330,6 +415,10 @@ def build_help_snapshot(flow: OnboardingFlow) -> dict[str, Any]:
     return {
         "stats": catalog_stats(),
         "sections": [section.to_dict() for section in why_1000_knobs()],
+        "retrieval_intro": [section.to_dict() for section in retrieval_intro()],
+        "templates": [
+            {"id": key, **dict(value)} for key, value in TEMPLATE_INFO.items()
+        ],
         "docs": [link.to_dict() for link in docs_links()],
         "example": flow.qwan_json_example(),
         "presets": [preset.to_dict() for preset in list_presets()],
@@ -356,7 +445,11 @@ def _can_use_textual() -> bool:
     return bool(getattr(ui_module, "TEXTUAL_AVAILABLE", False))
 
 
-def _run_headless(flow: OnboardingFlow) -> tuple[int, dict[str, Any]]:
+def _run_headless(
+    flow: OnboardingFlow,
+    *,
+    skip_retrieval: bool = False,
+) -> tuple[int, dict[str, Any]]:
     """Drive the flow from splash to ready without user interaction."""
     flow.start()
     if flow.errors:
@@ -365,8 +458,8 @@ def _run_headless(flow: OnboardingFlow) -> tuple[int, dict[str, Any]]:
             "errors": list(flow.errors),
             "flow": flow.snapshot(),
         }
-    # splash -> project -> preset
-    for expected in ("project", "preset"):
+    # splash -> project -> preset -> knobs
+    for expected in ("project", "preset", "knobs"):
         if flow.step_id != expected:
             if not flow.next_step():
                 return EXIT_FAILURE, {
@@ -378,19 +471,17 @@ def _run_headless(flow: OnboardingFlow) -> tuple[int, dict[str, Any]]:
     if skip_review:
         ok = flow.skip_knob_review()
     else:
-        if not flow.next_step():
-            return EXIT_FAILURE, {
-                "ok": False,
-                "errors": list(flow.errors) or ["could not advance to knob review"],
-                "flow": flow.snapshot(),
-            }
         ok = flow.next_step()
-        if not ok:
-            return EXIT_FAILURE, {
-                "ok": False,
-                "errors": list(flow.errors) or ["project creation failed"],
-                "flow": flow.snapshot(),
-            }
+    if not ok or flow.step_id != "retrieval":
+        return EXIT_FAILURE, {
+            "ok": False,
+            "errors": list(flow.errors) or ["could not advance to retrieval intro"],
+            "flow": flow.snapshot(),
+        }
+    if skip_retrieval:
+        ok = flow.skip_retrieval()
+    else:
+        ok = flow.next_step()
     if not ok or flow.outcome is None or not flow.outcome.ok:
         return EXIT_FAILURE, {
             "ok": False,
@@ -528,7 +619,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_OK
 
     if args.yes:
-        code, payload = _run_headless(flow)
+        code, payload = _run_headless(flow, skip_retrieval=bool(args.skip_retrieval))
         if args.as_json:
             _json_dump(payload)
         else:
@@ -550,7 +641,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         plain=bool(args.plain or not sys.stdout.isatty()),
                         width=args.width or 88,
                     )
-                elif flow.step_id in ("project", "preset", "knobs"):
+                elif flow.step_id in ("project", "preset", "knobs", "retrieval"):
                     print_screen(
                         flow,
                         flow.step_id,
