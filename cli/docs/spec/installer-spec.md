@@ -22,7 +22,8 @@ summary.
 |---|---|
 | [`installer-layout.md`](installer-layout.md) | Prefix resolution, install tree, runtime/config/state locations, manifest, ownership rules. |
 | [`installer-path.md`](installer-path.md) | PATH integration algorithm, rc-file markers, shell coverage, `--no-path`. |
-| [`installer-artifacts.md`](installer-artifacts.md) | Prebuilt tarball naming/layout, release manifest, checksum + signature, no-compile rule. |
+| [`installer-artifacts.md`](installer-artifacts.md) | Prebuilt tarball naming/layout, release manifest, no-compile rule. |
+| [`installer-security.md`](installer-security.md) | SHA-256 checksum and OpenPGP signature verification, bypass policy, extraction safety. |
 | [`installer-lifecycle.md`](installer-lifecycle.md) | Fresh install, idempotent reinstall, upgrade, rollback, uninstall, locking. |
 | [`installer-platforms.md`](installer-platforms.md) | Linux/macOS/WSL/Windows platform and architecture matrix, detection, fallbacks. |
 | [`installer-curl-sh.md`](installer-curl-sh.md) | `curl | sh` entry flow, flags, environment variables, exit codes, failure handling. |
