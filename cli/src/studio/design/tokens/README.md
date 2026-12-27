@@ -15,6 +15,8 @@ from studio.design.tokens import (
 theme = get_theme("dark", density="comfortable", tier=ColorTier.ANSI256)
 theme.color("accent")            # Color (quantised)
 theme.state("error")            # StateColor(fg, bg, tokens, label)
+theme.interaction_state("focus") # InteractionState(fg/bg/border tokens, glyph)
+theme.interaction_colors("focus")# resolved {fg, bg, border} Colors
 theme.retrieval("graph")        # category Color
 theme.shadow_css("md")          # CSS shadow for this theme
 theme.css_variables()           # --qw-* names without '--'
@@ -27,13 +29,16 @@ theme.textual_variables()       # $qwan-* names without '$'
 |---|---|
 | `color.py` | `Color` (hex/rgb/rgba/named, alpha compositing, WCAG contrast, `hex`/`css`), `ColorTier` (`truecolor`/`ansi256`/`ansi16`/`monochrome`), `quantize`, `contrast_ratio`, `ensure_contrast`, `detect_color_tier`. |
 | `palette.py` | Raw ramps (`ink`, `paper`, `mint`, `sky`, `violet`, `amber`, `rose`, `coral`, `orange`, `emerald`, `slate`); `ThemeName` (`dark`, `light`, `high-contrast`, `mono`); semantic tables per theme; retrieval categories; state/status-bar/focus colours; gradients (`signal`, `progress`, `retrieval`); aliases. |
+| `states.py` | Interaction-state token map: `INTERACTION_STATES`, `interaction_state(name)`, `interaction_state_colors(name, theme)`, `InteractionState` (fg/bg/border tokens, glyph, ASCII marker, focus/interactive flags). Covers `default`, `hover`, `focus`, `active`, `selected`, `disabled`, `loading`, `error`, `empty`. |
 | `typography.py` | `TYPE_SCALE` (`display` … `brand`, rem/px, weights, line heights, tracking), font stacks, `TERMINAL_ROLES` (brand, title, eyebrow, body, code, keycap …). |
 | `scales.py` | `SPACING_PX`/`SPACING_NAMED` (4/8/12/16/24/32/48/64), radii, shadows/elevation, z-layers, `Density` (`compact`/`comfortable`) metrics (px + terminal cells), layout geometry. |
-| `motion.py` | `DURATION_MS` (`instant 60`, `fast 120`, `base 180`, `slow 280`, `slower 450`), `EASINGS` with cubic-bezier evaluator, component recipes, toast dwell times, reduced-motion detection. |
-| `themes.py` | `Theme`, `ThemeManager`, env detection (`QWAN_THEME`, `QWAN_DENSITY`, `QWAN_COLOR`), dotted `token_value` access and `token_catalog`. |
+| `motion.py` | `DURATION_MS` (`instant 60`, `fast 120`, `base 180`, `slow 280`, `slower 450`), `EASINGS` with cubic-bezier evaluator, component recipes, `TRANSITIONS` primitives (`fade`, `slide`, `pop`, `expand`), toast dwell times, reduced-motion detection. |
+| `themes.py` | `Theme`, `ThemeManager`, env detection (`QWAN_THEME`, `QWAN_DENSITY`, `QWAN_COLOR`), dotted `token_value` access, interaction-state accessors and `token_catalog`. |
 | `glyphs.py` | State glyphs with words/ASCII, component glyphs/icons, rounded/ASCII boxes, spinners, progress bars, retrieval glyphs. |
 | `export.py` | `TerminalStyle`/Rich style strings, ANSI sequences, `--qw-*` CSS variables/stylesheet (includes browser `tokens.css` aliases), `$qwan-*` Textual variables/stylesheet, gradient CSS/cells/rules. |
-| `validation.py` | `validate_all`, `validate_theme`, `assert_valid`, per-area `check_*` functions and `ValidationReport`. |
+| `assets.py` | Loads the canonical JSON token mirrors (`load_token_json`, `load_all_tokens`, `token_json_path`), rebuilds them from live tables (`snapshot_tokens`) and reports drift (`validate_json_assets`). |
+| `validation.py` | `validate_all`, `validate_theme`, `assert_valid`, per-area `check_*` functions (including `check_assets` for JSON mirror parity) and `ValidationReport`. |
+| `*.json` | Canonical JSON mirrors of `colors`, `type-scale`, `spacing`, `radius`, `elevation`, `motion`, `density` and `states` for tooling/docs/browser parity; validated against the Python tables. |
 
 ## Semantic colour tokens
 
@@ -109,13 +114,45 @@ names are normalised by `normalize_token`.
   documented gradient uses. Truecolor samples stops; 256 snaps cells; 16 and
   monochrome collapse to a solid accent; reduced motion collapses too.
 
+## JSON mirrors
+
+Python modules remain the runtime source of truth; the JSON files beside them
+mirror the tables for tooling, documentation generators and browser parity:
+
+| file | schema | mirror of |
+|---|---|---|
+| `colors.json` | `qwan.studio.tokens.colors/1` | raw ramps + complete semantic palette per theme |
+| `type-scale.json` | `qwan.studio.tokens.type-scale/1` | font stacks, sizes, roles, terminal roles |
+| `spacing.json` | `qwan.studio.tokens.spacing/1` | spacing grid/named/cells, breakpoints, z-layers, layout metrics |
+| `radius.json` | `qwan.studio.tokens.radius/1` | radii scale and aliases |
+| `elevation.json` | `qwan.studio.tokens.elevation/1` | shadow tokens, per-theme RGB/alpha, terminal hints |
+| `motion.json` | `qwan.studio.tokens.motion/1` | durations, easings, component recipes, transition primitives, dwell/cadence |
+| `density.json` | `qwan.studio.tokens.density/1` | compact/comfortable px + terminal-cell metrics |
+| `states.json` | `qwan.studio.tokens.states/1` | runtime states, status-bar keys, retrieval categories, interaction states |
+
+```python
+from studio.design.tokens import (
+    load_token_json, snapshot_tokens, validate_json_assets, token_json_path,
+)
+
+spacing = load_token_json("spacing")          # or "spacing.json"
+payload = snapshot_tokens()                   # rebuild all 8 mirrors from Python
+assert validate_json_assets() == []           # drift report (empty = clean)
+```
+
+`check_assets()` is part of `validate_all()` / `validate_theme()`, so any
+mismatch between a JSON mirror and the Python tables is a validation error.
+JSON colours use `#rrggbb` for opaque values and `rgba(r, g, b, a)` for
+translucent roles, matching `Color.css`.
+
 ## Validation
 
 `validate_all()` runs palette, theme completeness/contrast, typography, scale,
-motion, gradient, glyph, tier and export checks. `assert_valid()` raises
-`ValueError` with formatted errors. `validate_theme(name)` validates a single
-theme plus shared scales. Warnings indicate values below recommended Studio
-targets but valid; errors indicate broken invariants.
+motion (including transition primitives), gradient, glyph, tier, export and
+JSON-mirror asset checks. `assert_valid()` raises `ValueError` with formatted
+errors. `validate_theme(name)` validates a single theme plus shared scales and
+assets. Warnings indicate values below recommended Studio targets but valid;
+errors indicate broken invariants.
 
 ## Integration notes
 
