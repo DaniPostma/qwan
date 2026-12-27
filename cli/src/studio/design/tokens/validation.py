@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional, Union
 
+from .assets import validate_json_assets
 from .color import ANSI16_RGB, Color, ColorTier, contrast_ratio, quantize
 from .export import (
     CORE_VARIABLES,
@@ -47,6 +48,8 @@ from .motion import (
     EASINGS,
     TERMINAL_COMPONENT_MS,
     TOAST_DWELL_MS,
+    TRANSITIONS,
+    EasingName,
     cubic_bezier_ease,
     duration_ms,
     ease,
@@ -108,6 +111,7 @@ __all__ = [
     "ValidationIssue",
     "ValidationReport",
     "assert_valid",
+    "check_assets",
     "check_contrast",
     "check_exports",
     "check_glyphs",
@@ -514,6 +518,20 @@ def check_motion() -> ValidationReport:
         _err(report, "motion.toast_error_dwell", "Error toasts must not auto-dismiss", token="error")
     if not transition_css("opacity", "fast", "out"):
         _err(report, "motion.transition", "transition_css returned empty")
+    for required_primitive in ("fade", "slide", "pop", "expand"):
+        primitive = TRANSITIONS.get(required_primitive)
+        if primitive is None:
+            _err(report, "motion.missing_primitive", f"Missing transition primitive {required_primitive!r}", token=required_primitive)
+            continue
+        if primitive.name != required_primitive:
+            _err(report, "motion.primitive_name", "TransitionPrimitive.name mismatch", token=required_primitive)
+        if not primitive.css():
+            _err(report, "motion.primitive_css", f"Transition primitive {required_primitive!r} css() empty", token=required_primitive)
+        reduced_css = primitive.css(reduced_motion=True)
+        if "transition:" in reduced_css or primitive.duration_ms(reduced_motion=True) != 0:
+            _err(report, "motion.primitive_reduced", f"Transition primitive {required_primitive!r} must collapse under reduced motion", token=required_primitive)
+        if primitive.browser_only and "transition:" in primitive.css(terminal=True):
+            _err(report, "motion.primitive_terminal", f"Browser-only primitive {required_primitive!r} must collapse in terminal", token=required_primitive)
     variables = motion_css_variables()
     for expected in ("qw-dur-instant", "qw-dur-fast", "qw-dur-base", "qw-dur-slow", "qw-dur-slower", "qw-ease-standard", "qw-ease-out", "qw-ease-in", "qw-ease-spring"):
         if expected not in variables:
@@ -775,6 +793,15 @@ def check_exports() -> ValidationReport:
 # ---------------------------------------------------------------------------
 
 
+def check_assets() -> ValidationReport:
+    """Verify every bundled JSON token mirror matches the live Python tables."""
+    report = ValidationReport()
+    for message in validate_json_assets():
+        filename = message.split(":", 1)[0].strip()
+        _err(report, "assets.drift", message, token=filename)
+    return report
+
+
 _CHECKS: tuple[tuple[str, Callable[[], ValidationReport]], ...] = (
     ("palette", check_palette),
     ("themes", check_themes),
@@ -785,6 +812,7 @@ _CHECKS: tuple[tuple[str, Callable[[], ValidationReport]], ...] = (
     ("glyphs", check_glyphs),
     ("tiers", check_tiers),
     ("exports", check_exports),
+    ("assets", check_assets),
 )
 
 
@@ -807,7 +835,7 @@ def validate_theme(theme: Union[ThemeName, str, Theme]) -> ValidationReport:
     _check_one_theme(focused, active.name)
     report.extend(focused)
     # Scale/typography/motion/glyph checks carry no theme; include them once.
-    for check in (check_typography, check_scales, check_motion, check_gradients, check_glyphs, check_tiers):
+    for check in (check_typography, check_scales, check_motion, check_gradients, check_glyphs, check_tiers, check_assets):
         try:
             report.extend(check())
         except Exception as exc:  # noqa: BLE001
