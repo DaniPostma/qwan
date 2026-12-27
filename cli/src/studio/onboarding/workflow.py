@@ -36,6 +36,7 @@ from .catalog import (
     qwan_json_example,
     resolve_knob_path,
     resolve_preset_id,
+    retrieval_intro,
     why_1000_knobs,
 )
 from .models import (
@@ -54,10 +55,18 @@ from .models import (
     STEP_EYEBROWS,
     STEP_TITLES,
     TEMPLATE_IDS,
+    TEMPLATE_INFO,
     derive_model_name,
     diff_knobs,
+    init_template_for,
+    normalize_retrieval_mode,
     normalize_template,
+    open_in_studio_command,
     slugify,
+    template_directories,
+    template_info,
+    validate_backend,
+    validate_retrieval_mode,
     validate_description,
     validate_directory,
     validate_knobs,
@@ -133,6 +142,16 @@ class OnboardingFlow:
             draft.knobs = dict(profile.knobs)
         if profile.skipped_review:
             draft.skipped_review = True
+        draft.retrieval_enabled = bool(profile.retrieval_enabled)
+        if profile.retrieval_mode:
+            try:
+                draft.retrieval_mode = normalize_retrieval_mode(profile.retrieval_mode)
+            except OnboardingValidationError:
+                draft.retrieval_mode = "hybrid"
+        if profile.corpus_path:
+            draft.corpus_path = profile.corpus_path
+        draft.instant_train = bool(profile.instant_train)
+        draft.open_in_studio = bool(profile.open_in_studio)
 
         if isinstance(initial_draft, ProjectDraft):
             merged = initial_draft.copy()
@@ -143,13 +162,31 @@ class OnboardingFlow:
             explicit_template = bool(merged.template)
             draft = merged
         elif isinstance(initial_draft, Mapping):
-            for key in ("name", "directory", "template", "model_name", "description", "dataset", "checkpoint"):
+            for key in (
+                "name", "directory", "template", "model_name", "description",
+                "dataset", "checkpoint", "retrieval_mode", "retrieval_backend",
+                "corpus_path",
+            ):
                 value = initial_draft.get(key)
                 if isinstance(value, str) and value:
-                    setattr(draft, key, value)
                     if key == "template":
+                        try:
+                            value = normalize_template(value)
+                        except OnboardingValidationError as exc:
+                            self.errors.extend(exc.errors)
+                            continue
                         explicit_template = True
-            for key in ("include_train", "git", "force", "dry_run", "skipped_review"):
+                    elif key == "retrieval_mode":
+                        try:
+                            value = normalize_retrieval_mode(value)
+                        except OnboardingValidationError as exc:
+                            self.errors.extend(exc.errors)
+                            continue
+                    setattr(draft, key, value)
+            for key in (
+                "include_train", "git", "force", "dry_run", "skipped_review",
+                "retrieval_enabled", "instant_train", "open_in_studio",
+            ):
                 value = initial_draft.get(key)
                 if isinstance(value, bool):
                     setattr(draft, key, value)
@@ -354,6 +391,14 @@ class OnboardingFlow:
             errors.extend(f"{label} ({path}): {issue}" for issue in issues)
         return errors
 
+    def validate_retrieval(self) -> list[str]:
+        errors: list[str] = []
+        errors.extend(validate_retrieval_mode(self.draft.retrieval_mode))
+        errors.extend(validate_backend(self.draft.retrieval_backend))
+        corpus_errors = validate_relative_path(self.draft.corpus_path or "corpus", "Corpus path")
+        errors.extend(corpus_errors)
+        return errors
+
     def validate_current(self) -> list[str]:
         step = self.step_id
         if step == "splash":
@@ -364,6 +409,9 @@ class OnboardingFlow:
             errors = self.validate_preset()
         elif step == "knobs":
             errors = self.validate_knob_review()
+        elif step == "retrieval":
+            errors = self.validate_retrieval()
+            errors.extend(self.validate_knob_review())
         elif step == "ready":
             errors = []
             if self.outcome is None:
@@ -388,7 +436,12 @@ class OnboardingFlow:
             # Ensure knobs mirror the chosen preset while preserving identity.
             if not self.draft.knobs:
                 self.select_preset(self.draft.preset_id)
-        if self.step_id == "knobs":
+        if self.step_id == "retrieval":
+            self.apply_retrieval_knobs()
+            errors = self.validate_knob_review()
+            if errors:
+                self.errors = errors
+                return False
             if not self.create_project():
                 return False
         return self._advance()
@@ -424,7 +477,9 @@ class OnboardingFlow:
             errors = self.validate_current()
             if errors:
                 return False
-            if current == "knobs":
+            if current == "retrieval" or (current == "knobs" and target > FLOW_STEPS.index("retrieval")):
+                if current == "knobs":
+                    self.apply_retrieval_knobs()
                 if not self.create_project():
                     return False
         self.step_index = target
@@ -447,18 +502,41 @@ class OnboardingFlow:
             "git",
             "force",
             "dry_run",
+            "retrieval_enabled",
+            "retrieval_mode",
+            "retrieval_backend",
+            "corpus_path",
+            "instant_train",
+            "open_in_studio",
         }
+        template_changed = False
         for key, value in changes.items():
             if key not in allowed:
                 continue
             if key == "template" and isinstance(value, str):
                 try:
-                    value = normalize_template(value)
+                    normalized = normalize_template(value)
+                    template_changed = normalized != self.draft.template
+                    value = normalized
+                except OnboardingValidationError:
+                    pass
+            if key == "retrieval_mode" and isinstance(value, str):
+                try:
+                    value = normalize_retrieval_mode(value)
                 except OnboardingValidationError:
                     pass
             if isinstance(value, str) and key not in ("description",):
                 value = value.strip() if key != "directory" else value
             setattr(self.draft, key, value)
+        if template_changed:
+            info = TEMPLATE_INFO.get(self.draft.template, {})
+            self.draft.include_train = bool(info.get("supports_train", True))
+            default_mode = str(info.get("retrieval_default", "off"))
+            self.draft.retrieval_enabled = default_mode != "off"
+            if default_mode != "off":
+                self.draft.retrieval_mode = default_mode
+            if self.draft.template == "custom":
+                self.draft.instant_train = False
         self._sync_identity_knobs()
         self.clear_errors()
 
@@ -495,10 +573,73 @@ class OnboardingFlow:
                 self.draft.dataset = keep_dataset
             elif isinstance(dataset_path, str) and dataset_path:
                 self.draft.dataset = dataset_path
-        self.draft.include_train = preset.template in ("language-model", "classifier")
+        info = TEMPLATE_INFO.get(preset.template, {})
+        self.draft.include_train = bool(info.get("supports_train", True))
+        default_mode = str(info.get("retrieval_default", "off"))
+        enabled = preset.knobs.get("retrieval_index.backend.enabled")
+        self.draft.retrieval_enabled = bool(enabled) if isinstance(enabled, bool) else default_mode != "off"
+        index_type = preset.knobs.get("retrieval_index.backend.index_type")
+        if isinstance(index_type, str) and index_type:
+            self.draft.retrieval_mode = index_type
+        elif default_mode != "off":
+            self.draft.retrieval_mode = default_mode
+        else:
+            self.draft.retrieval_mode = "off"
+        backend = preset.knobs.get("retrieval_index.backend.backend")
+        if isinstance(backend, str) and backend:
+            self.draft.retrieval_backend = backend
+        paths = preset.knobs.get("corpus.sources.paths")
+        if isinstance(paths, list) and paths and isinstance(paths[0], str):
+            self.draft.corpus_path = paths[0]
+        elif default_mode != "off":
+            self.draft.corpus_path = "corpus"
+        self.draft.instant_train = canonical != "blank"
         self._sync_identity_knobs()
         self.clear_errors()
         return True
+
+    def set_retrieval(self, **changes: Any) -> None:
+        self.update_draft(**{
+            key: value
+            for key, value in changes.items()
+            if key in (
+                "retrieval_enabled",
+                "retrieval_mode",
+                "retrieval_backend",
+                "corpus_path",
+                "instant_train",
+            )
+        })
+
+    def apply_retrieval_knobs(self) -> None:
+        """Project the retrieval intro choices onto schema-valid knobs."""
+        mode = self.draft.effective_retrieval_mode()
+        enabled = mode != "off"
+        self.draft.knobs["retrieval_index.backend.enabled"] = enabled
+        if enabled:
+            self.draft.knobs["retrieval_index.backend.index_type"] = mode
+            self.draft.knobs["retrieval_index.backend.backend"] = (
+                self.draft.retrieval_backend or "builtin"
+            )
+            self.draft.knobs["corpus.sources.enabled"] = True
+            corpus = self.draft.corpus_path or "corpus"
+            self.draft.knobs["corpus.sources.paths"] = [corpus]
+        else:
+            self.draft.knobs["retrieval_index.backend.index_type"] = "hybrid"
+            self.draft.knobs["corpus.sources.enabled"] = False
+        if self.draft.instant_train:
+            self.draft.knobs["training.loop.enabled"] = True
+            self.draft.knobs.setdefault("training.loop.epochs", 1)
+            self.draft.knobs["training.loop.max_steps"] = 64
+            self.draft.knobs["adapters.lora.enabled"] = True
+            self.draft.knobs["fast_weights.delta.delta_enabled"] = True
+        else:
+            self.draft.knobs["adapters.lora.enabled"] = False
+            self.draft.knobs["fast_weights.delta.delta_enabled"] = False
+            current_steps = self.draft.knobs.get("training.loop.max_steps", 10000)
+            if isinstance(current_steps, int) and current_steps <= 64:
+                self.draft.knobs["training.loop.max_steps"] = 10000
+        self._sync_identity_knobs()
 
     def set_knob(self, raw_path: str, value: Any) -> Any:
         path = resolve_knob_path(raw_path)
@@ -563,7 +704,7 @@ class OnboardingFlow:
         return value
 
     def skip_knob_review(self) -> bool:
-        """Keep the preset values untouched, create, and land on ready."""
+        """Keep the preset values untouched and continue to the retrieval step."""
         errors = self.validate_preset()
         if errors:
             self.errors = errors
@@ -572,15 +713,39 @@ class OnboardingFlow:
         self.draft.knobs = dict(preset.knobs)
         self.draft.skipped_review = True
         self._sync_identity_knobs()
-        if self.step_id != "knobs":
-            # Jump forward only through the normal order.
-            while self.step_id != "knobs" and self.step_index < FLOW_STEPS.index("knobs"):
-                if not self.next_step():
-                    return False
-        if not self.create_project():
+        target = FLOW_STEPS.index("retrieval")
+        if self.step_index < target:
+            if self.step_id != "knobs":
+                # Move forward through the normal order until knob review.
+                while self.step_id != "knobs" and self.step_index < FLOW_STEPS.index("knobs"):
+                    if not self.next_step():
+                        return False
+            self.step_index = target
+            self.max_step_index = max(self.max_step_index, target)
+            self.visited.add(self.step_id)
+            self.clear_errors()
+        return True
+
+    def skip_retrieval(self, *, defaults: Mapping[str, Any] | None = None) -> bool:
+        """Apply default retrieval/instant-train choices, create, and land on ready."""
+        if defaults:
+            self.set_retrieval(**dict(defaults))
+        self.apply_retrieval_knobs()
+        errors = self.validate_preset()
+        errors.extend(self.validate_retrieval())
+        errors.extend(self.validate_knob_review())
+        if errors:
+            self.errors = errors
             return False
-        if self.step_id != "ready":
-            return self._advance()
+        if self.outcome is None:
+            if not self.create_project():
+                return False
+        target = FLOW_STEPS.index("ready")
+        if self.step_index < target:
+            self.step_index = target
+            self.max_step_index = max(self.max_step_index, target)
+            self.visited.add(self.step_id)
+            self.clear_errors()
         return True
 
     # ------------------------------------------------------------------- diff
@@ -635,6 +800,11 @@ class OnboardingFlow:
             project_name=project_name,
             project_directory=directory,
             template=self.draft.template,
+            retrieval_enabled=bool(self.draft.retrieval_enabled),
+            retrieval_mode=self.draft.retrieval_mode,
+            corpus_path=self.draft.corpus_path,
+            instant_train=bool(self.draft.instant_train),
+            open_in_studio=bool(self.draft.open_in_studio),
             knobs=knobs,
             skipped_review=bool(self.draft.skipped_review),
             qwan_json_path=self.qwan_json_path,
@@ -642,8 +812,10 @@ class OnboardingFlow:
 
     def create_project(self) -> bool:
         """Create the project, write qwan.json, persist state, prepare ready."""
+        self.apply_retrieval_knobs()
         errors = self.validate_project()
         errors.extend(self.validate_preset())
+        errors.extend(self.validate_retrieval())
         errors.extend(self.validate_knob_review())
         if errors:
             self.errors = errors
@@ -725,30 +897,44 @@ class OnboardingFlow:
             return actions
         actions.append(
             QuickAction(
+                id="studio",
+                label="Open in Studio",
+                command=open_in_studio_command(directory),
+                detail="Open the project workspace to chat, inspect the RBNN index, train, and tune settings.",
+                primary=True,
+            )
+        )
+        actions.append(
+            QuickAction(
                 id="compile",
                 label="Compile the model",
                 command=f"qwan compile {spec} --out {compiled}",
                 detail="Build a runnable qbin artifact from model.qms.",
-                primary=True,
             )
         )
-        if self.draft.include_train and self.draft.template in ("language-model", "classifier"):
+        if self.draft.include_train and self.draft.template in ("chat", "rag", "train", "agent"):
+            train_detail = (
+                "Instant-train warm start is enabled: a short local pass makes the project runnable."
+                if self.draft.instant_train
+                else "Use the dataset hints written into the project."
+            )
             actions.append(
                 QuickAction(
                     id="train",
                     label="Start training",
                     command=f"qwan train {spec} --dataset {self.draft.dataset}",
-                    detail="Use the dataset hints written into the project.",
+                    detail=train_detail,
                 )
             )
-        actions.append(
-            QuickAction(
-                id="studio",
-                label="Open in Studio",
-                command=f"qwan studio --workspace {directory}",
-                detail="Explore the graph, inspect tensors, train, and tune settings.",
+        if self.draft.effective_retrieval_mode() != "off":
+            actions.append(
+                QuickAction(
+                    id="index",
+                    label="Build the RBNN retrieval index",
+                    command=f"qwan retrieval build --corpus {self.draft.corpus_path or 'corpus'}",
+                    detail="Chunk the corpus and build the local neural retrieval network index.",
+                )
             )
-        )
         actions.append(
             QuickAction(
                 id="doctor",
@@ -840,6 +1026,17 @@ class OnboardingFlow:
             "errors": list(self.errors),
             "field_errors": dict(self.field_errors),
             "draft": self.draft.to_dict(),
+            "template": template_info(self.draft.template),
+            "template_directories": list(template_directories(self.draft.template)),
+            "init_template": init_template_for(self.draft.template),
+            "retrieval": {
+                "enabled": bool(self.draft.retrieval_enabled),
+                "mode": self.draft.effective_retrieval_mode(),
+                "backend": self.draft.retrieval_backend,
+                "corpus_path": self.draft.corpus_path,
+                "instant_train": bool(self.draft.instant_train),
+                "intro": [section.to_dict() for section in retrieval_intro()],
+            },
             "preset": self.preset.to_dict(),
             "changed_knobs": [item.to_dict() for item in self.changed_knobs()],
             "knobs": [item.to_dict() for item in self.knob_changes(include_unchanged=True)],
@@ -856,6 +1053,9 @@ class OnboardingFlow:
 
     def help_sections(self):
         return why_1000_knobs()
+
+    def retrieval_sections(self):
+        return retrieval_intro()
 
     def docs(self):
         return docs_links()
