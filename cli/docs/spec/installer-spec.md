@@ -37,7 +37,6 @@ summary.
 <prefix>/share/qwan/current -> versions/<v>  # atomic active-release symlink (POSIX)
 <prefix>/share/qwan/install.json             # installer state/manifest (written atomically)
 <prefix>/share/qwan/completions/             # fallback copy of static completion scripts
-<prefix>/share/qwan/ssh/                     # reserved (empty; not used)
 ```
 
 Default `<prefix>` is `~/.local` for normal users and `/usr/local` when running
