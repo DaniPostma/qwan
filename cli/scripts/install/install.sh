@@ -884,3 +884,244 @@ parse_args() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# Platform detection
+# ---------------------------------------------------------------------------
+
+detect_platform() {
+  _native_os=""
+  _uname_s="$(uname -s 2>/dev/null || true)"
+  case "$_uname_s" in
+    Linux|linux|GNU/Linux|gnu/linux) _native_os="linux" ;;
+    Darwin|darwin) _native_os="darwin" ;;
+    FreeBSD|freebsd) _native_os="freebsd" ;;
+    MINGW*|MSYS*|CYGWIN*|Windows*|windows*) _native_os="windows" ;;
+    *) _native_os="" ;;
+  esac
+  if [ -z "$_native_os" ]; then
+    fail_error "E_PLATFORM_UNSUPPORTED" 14 \
+      "unsupported operating system: ${_uname_s:-unknown}" \
+      "Supported targets: Linux (glibc/musl), WSL, macOS, FreeBSD. Windows uses install.ps1."
+  fi
+
+  _native_arch=""
+  _uname_m="$(uname -m 2>/dev/null || true)"
+  case "$_uname_m" in
+    x86_64|amd64|x64) _native_arch="amd64" ;;
+    aarch64|arm64|armv8*) _native_arch="arm64" ;;
+    *) _native_arch="" ;;
+  esac
+  if [ -z "$_native_arch" ]; then
+    fail_error "E_PLATFORM_UNSUPPORTED" 14 \
+      "unsupported architecture: ${_uname_m:-unknown}" \
+      "Supported architectures: amd64 (x86_64) and arm64 (aarch64/arm64)."
+  fi
+
+  OS="$_native_os"
+  ARCH="$_native_arch"
+  _override_mismatch=0
+  if [ -n "${QWAN_OS:-}" ]; then
+    _o="$(printf '%s' "$QWAN_OS" | tr 'A-Z' 'a-z')"
+    case "$_o" in
+      linux|wsl|gnu/linux|gnu-linux) _o="linux" ;;
+      darwin|macos|osx) _o="darwin" ;;
+      freebsd) _o="freebsd" ;;
+      windows|msys|mingw|cygwin) _o="windows" ;;
+      *) fail_error "E_PLATFORM_UNSUPPORTED" 14 "unsupported QWAN_OS override: ${QWAN_OS}" "Expected linux, darwin, freebsd, or windows." ;;
+    esac
+    if [ "$_o" != "$_native_os" ]; then
+      _override_mismatch=1
+      warn "QWAN_OS override ($_o) differs from detected operating system ($_native_os)"
+    fi
+    OS="$_o"
+  fi
+  if [ -n "${QWAN_ARCH:-}" ]; then
+    _a="$(printf '%s' "$QWAN_ARCH" | tr 'A-Z' 'a-z')"
+    case "$_a" in
+      x86_64|amd64|x64) _a="amd64" ;;
+      aarch64|arm64|armv8*) _a="arm64" ;;
+      *) fail_error "E_PLATFORM_UNSUPPORTED" 14 "unsupported QWAN_ARCH override: ${QWAN_ARCH}" "Expected amd64 or arm64." ;;
+    esac
+    if [ "$_a" != "$_native_arch" ]; then
+      _override_mismatch=1
+      warn "QWAN_ARCH override ($_a) differs from detected architecture ($_native_arch)"
+    fi
+    ARCH="$_a"
+  fi
+
+  if [ "$_override_mismatch" -eq 1 ] && [ "$FORCE_PLATFORM" -eq 0 ]; then
+    fail_error "E_PLATFORM_UNSUPPORTED" 14 \
+      "refusing cross-target install for ${OS}/${ARCH} on ${_native_os}/${_native_arch}" \
+      "Pass --force-platform for testing/cross-install, or unset QWAN_OS/QWAN_ARCH."
+  fi
+
+  if [ "$OS" = "windows" ]; then
+    fail_error "E_PLATFORM_UNSUPPORTED" 14 \
+      "Windows native installation is not supported by the POSIX installer" \
+      "Use the PowerShell installer: irm https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.ps1 | iex"
+  fi
+
+  WSL=0
+  if [ "$OS" = "linux" ]; then
+    if [ -n "${WSL_DISTRO_NAME:-}" ] || [ -n "${WSL_INTEROP:-}" ]; then
+      WSL=1
+    elif [ -r /proc/version ] && grep -qi microsoft /proc/version 2>/dev/null; then
+      WSL=1
+    elif [ -r /proc/sys/kernel/osrelease ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
+      WSL=1
+    fi
+  fi
+
+  LIBC=""
+  if [ "$OS" = "linux" ]; then
+    if [ -n "$LIBC_OPT" ]; then
+      LIBC="$LIBC_OPT"
+    elif [ -n "${QWAN_LIBC:-}" ]; then
+      case "$QWAN_LIBC" in
+        glibc|musl) LIBC="$QWAN_LIBC" ;;
+        *) fail_error "E_PLATFORM_UNSUPPORTED" 14 "unsupported QWAN_LIBC override: $QWAN_LIBC" "Expected glibc or musl." ;;
+      esac
+    elif ldd --version 2>&1 | grep -qi musl; then
+      LIBC="musl"
+    elif ls /lib/ld-musl-*.so.1 >/dev/null 2>&1; then
+      LIBC="musl"
+    elif getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+      LIBC="glibc"
+    else
+      LIBC="glibc"
+      warn "could not detect Linux libc; assuming glibc (use --libc musl on Alpine/musl systems)"
+    fi
+  elif [ "$OS" = "darwin" ]; then
+    LIBC="libsystem"
+  else
+    LIBC="libc"
+  fi
+
+  ARTIFACT_OS="$OS"
+  ARTIFACT_ARCH="$ARCH"
+  LIBC_SUFFIX=""
+  if [ "$OS" = "linux" ] && [ "$LIBC" = "musl" ]; then
+    LIBC_SUFFIX="-musl"
+  fi
+  PLATFORM_LABEL="$OS $ARCH"
+  if [ "$OS" = "freebsd" ]; then
+    warn "FreeBSD support is tier 2 best-effort; continuing with POSIX installer flow"
+  fi
+  if [ "$WSL" -eq 1 ]; then
+    verbose "WSL detected; installing Linux-side commands and PATH edits only"
+    case "$(pwd 2>/dev/null || true)" in
+      /mnt/[a-zA-Z]/*)
+        warn "current directory is on a Windows-mounted filesystem; Unix execute permissions may be unreliable"
+        ;;
+    esac
+    if [ "$WINDOWS_INTEROP_PATH" -eq 1 ]; then
+      warn "--windows-interop-path is advisory only; Windows %PATH% is not modified from WSL"
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Prefix resolution, layout, and per-user locations
+# ---------------------------------------------------------------------------
+
+resolve_sudo_home() {
+  _sudo_home=""
+  if [ "$(id -u 2>/dev/null || printf '1000')" = "0" ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    if command -v getent >/dev/null 2>&1; then
+      _sudo_home="$(getent passwd "$SUDO_USER" 2>/dev/null | awk -F: 'NR==1 {print $6}')"
+    fi
+    if [ -z "$_sudo_home" ] && [ -d "/home/$SUDO_USER" ]; then
+      _sudo_home="/home/$SUDO_USER"
+    fi
+    if [ -n "$_sudo_home" ] && [ -d "$_sudo_home" ]; then
+      TARGET_HOME="$_sudo_home"
+      warn "running as root via sudo; user rc/state paths target $_sudo_home"
+    fi
+  fi
+  if [ -z "$TARGET_HOME" ]; then
+    TARGET_HOME="${HOME:-/}"
+  fi
+}
+
+resolve_prefix() {
+  resolve_sudo_home
+  _choice="$PREFIX_OPT"
+  if [ -z "$_choice" ]; then
+    if [ "${PREFIX_FROM_ENV:-0}" = "1" ] && [ -n "${QWAN_PREFIX:-}" ]; then
+      _choice="$QWAN_PREFIX"
+    elif [ "$(id -u 2>/dev/null || printf '1000')" = "0" ]; then
+      _choice="/usr/local"
+    else
+      _choice="$TARGET_HOME/.local"
+    fi
+  fi
+  case "$_choice" in
+    "~") _choice="$TARGET_HOME" ;;
+    "~/"*) _choice="$TARGET_HOME/${_choice#\~/}" ;;
+  esac
+  [ -n "$_choice" ] || usage_error "install prefix must not be empty"
+  case "$_choice" in
+    /*) ;;
+    *) _choice="$(pwd)/$_choice" ;;
+  esac
+  while [ "$_choice" != "/" ]; do
+    case "$_choice" in
+      */) _choice="${_choice%/}" ;;
+      *) break ;;
+    esac
+  done
+  if [ "$_choice" = "/" ]; then
+    usage_error "refusing to use / as the install prefix"
+  fi
+  PREFIX="$_choice"
+
+  BIN_DIR="$PREFIX/bin"
+  SHARE_DIR="$PREFIX/share/qwan"
+  VERSIONS_DIR="$SHARE_DIR/versions"
+  CURRENT_LINK="$SHARE_DIR/current"
+  CURRENT_TXT="$SHARE_DIR/current.txt"
+  INSTALL_JSON="$SHARE_DIR/install.json"
+  LOCK_DIR="$SHARE_DIR/install.json.lock"
+  PREFIX_COMPLETIONS="$SHARE_DIR/completions"
+
+  CONFIG_HOME="${XDG_CONFIG_HOME:-$TARGET_HOME/.config}"
+  DATA_HOME="${XDG_DATA_HOME:-$TARGET_HOME/.local/share}"
+  STATE_HOME="${XDG_STATE_HOME:-$TARGET_HOME/.local/state}"
+  CACHE_HOME="${XDG_CACHE_HOME:-$TARGET_HOME/.cache}"
+
+  STATE_DIR="${QWAN_STATE_DIR:-$STATE_HOME/qwan}"
+  CACHE_DIR="${QWAN_CACHE_DIR:-$CACHE_HOME/qwan}"
+  if [ -n "${QWAN_CONFIG:-}" ]; then
+    CONFIG_FILE="$QWAN_CONFIG"
+  else
+    CONFIG_FILE="$CONFIG_HOME/qwan/studio.toml"
+  fi
+  if [ -n "${QWAN_COMPLETIONS_DIR:-}" ]; then
+    USER_COMPLETIONS_DIR="$QWAN_COMPLETIONS_DIR"
+  elif [ -n "${QWAN_DATA_DIR:-}" ]; then
+    USER_COMPLETIONS_DIR="$QWAN_DATA_DIR/completions"
+  else
+    USER_COMPLETIONS_DIR="$DATA_HOME/qwan/completions"
+  fi
+  FISH_COMPLETIONS_DIR="$CONFIG_HOME/fish/completions"
+  PS_COMPLETIONS_DIR="$CONFIG_HOME/powershell/completions"
+}
+
+home_display_path() {
+  _p="$1"
+  if [ -n "$TARGET_HOME" ] && [ "$TARGET_HOME" != "/" ]; then
+    case "$_p" in
+      "$TARGET_HOME") printf '~' ;;
+      "$TARGET_HOME"/*) printf '~/%s' "${_p#"$TARGET_HOME"/}" ;;
+      *) printf '%s' "$_p" ;;
+    esac
+  else
+    printf '%s' "$_p"
+  fi
+}
+
+shell_quote_single() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+
