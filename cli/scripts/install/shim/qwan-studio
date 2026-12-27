@@ -1,0 +1,96 @@
+#!/bin/sh
+# QWAN_STUDIO_SHIM (managed by qwan installer)
+# Global `qwan-studio` launcher: resolves the installed payload and opens Studio.
+set -eu
+
+self="$0"
+case "$self" in
+  */*) ;;
+  *) self="$(command -v "$self" 2>/dev/null || printf '%s' "$self")" ;;
+esac
+
+# Portable symlink resolution (readlink -f is not available on older macOS).
+_links=0
+while [ -L "$self" ] && [ "$_links" -lt 40 ]; do
+  _target="$(readlink "$self" 2>/dev/null || true)"
+  [ -n "$_target" ] || break
+  case "$_target" in
+    /*) self="$_target" ;;
+    *)
+      _dir="$(CDPATH= cd -P "$(dirname "$self")" && pwd)"
+      self="$_dir/$_target"
+      ;;
+  esac
+  _links=$((_links + 1))
+done
+case "$self" in
+  /*) ;;
+  *) self="$(CDPATH= cd -P "$(dirname "$self")" && pwd)/$(basename "$self")" ;;
+esac
+shim_dir="$(CDPATH= cd -P "$(dirname "$self")" && pwd)"
+
+_qwan_is_payload() {
+  [ -n "${1:-}" ] && [ -f "$1/studio/entry/__init__.py" ] && [ -f "$1/qwan_cli/version.py" ]
+}
+
+payload=""
+for _candidate in \
+  "${QWAN_CLI_SRC:-}" \
+  "${QWAN_HOME:+$QWAN_HOME/cli/src}" \
+  "$shim_dir/../share/qwan/current/cli/src" \
+  "$shim_dir/../lib/qwan/current/cli/src" \
+  "${QWAN_HOME:+$QWAN_HOME/share/qwan/current/cli/src}" \
+  "${QWAN_PREFIX:+$QWAN_PREFIX/share/qwan/current/cli/src}" \
+  "$shim_dir/../../../src"
+do
+  if _qwan_is_payload "$_candidate"; then
+    payload="$_candidate"
+    break
+  fi
+done
+
+if [ -z "$payload" ]; then
+  printf '%s\n' "qwan-studio: error [E_PAYLOAD_NOT_FOUND]: cannot locate QWAN Studio payload" >&2
+  printf '%s\n' "  hint: reinstall with the QWAN installer, or set QWAN_CLI_SRC to the cli/src directory" >&2
+  exit 4
+fi
+
+py=""
+if [ -n "${QWAN_STUDIO_PYTHON:-}" ]; then
+  py="$QWAN_STUDIO_PYTHON"
+elif [ -n "${QWAN_PYTHON:-}" ]; then
+  py="$QWAN_PYTHON"
+elif [ -x "$shim_dir/../share/qwan/current/venv/bin/python3" ]; then
+  py="$shim_dir/../share/qwan/current/venv/bin/python3"
+elif [ -x "$shim_dir/../share/qwan/current/venv/bin/python" ]; then
+  py="$shim_dir/../share/qwan/current/venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  py="$(command -v python3)"
+elif command -v python >/dev/null 2>&1; then
+  py="$(command -v python)"
+fi
+
+if [ -z "$py" ]; then
+  printf '%s\n' "qwan-studio: error [E_NO_PYTHON]: no Python interpreter found" >&2
+  printf '%s\n' "  hint: install Python 3.10 or newer, or set QWAN_STUDIO_PYTHON" >&2
+  exit 7
+fi
+
+if ! PYTHONDONTWRITEBYTECODE=1 "$py" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+  printf '%s\n' "qwan-studio: error [E_PYTHON_UNSUPPORTED]: Python 3.10+ is required (found: $py)" >&2
+  printf '%s\n' "  hint: install Python 3.10 or newer, or set QWAN_STUDIO_PYTHON" >&2
+  exit 14
+fi
+
+vendor=""
+if [ -d "$payload/../vendor" ]; then
+  vendor="$payload/../vendor"
+fi
+
+if [ -n "$vendor" ]; then
+  PYTHONPATH="$payload:$vendor${PYTHONPATH:+:$PYTHONPATH}"
+else
+  PYTHONPATH="$payload${PYTHONPATH:+:$PYTHONPATH}"
+fi
+export PYTHONPATH
+exec "$py" -m studio.entry "$@"
