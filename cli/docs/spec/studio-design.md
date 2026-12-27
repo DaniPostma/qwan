@@ -171,31 +171,96 @@ All token definitions and JSON mirrors live under
 
 ## 3. Widget inventory (every widget must have states)
 
-| Widget | States required |
-|--------|-----------------|
-| box, panel, card | default/hover/focus/active/disabled/loading/error/empty |
-| table | default/hover/focus/selected/loading/error |
-| tree | default/hover/focus/expanded/contracted/loading/error |
-| list | default/hover/focus/selected/loading/error |
-| input | default/hover/focus/active/disabled/loading/error/empty |
-| select, multiselect | default/hover/focus/active/disabled/loading/error |
-| progress | default/hover/focus/active/indeterminate/error |
-| spinner | default/active/error |
-| sparkline | default/loading/error |
-| bar-chart | default/loading/error |
-| gauge | default/hover/focus/active/error |
-| key-value | default/hover/focus/active/error |
-| code-block | default/hover/focus/active/error |
-| diff | default/hover/focus/active/error |
-| toast | default/severity-info/warn/error, auto‑dismiss |
-| modal | default/confirm/prompt/sheet, focus‑trap |
-| tabs | default/selected/inactive |
-| split-pane | default/hover/dragging |
-| empty-state | default/with‑call‑to‑action |
-| loading-state | spinner + hint text |
-| error-state | message + “did you mean?” + fix link |
+All widgets live in `cli/src/studio/design/widgets/` (shared design system) and
+must resolve semantic colours, spacing, radius, elevation, motion, and glyphs
+from `studio.design.tokens`. Every interactive widget exposes keyboard and
+mouse affordances, a tooltip/inline hint, and an accessible label/role.
 
-All widgets must obey the **semantic color** and **spacing** token sets.
+### 3.1 State contract
+
+| State | Visual treatment | Required behaviour |
+|-------|------------------|--------------------|
+| `default` | `surface` / `text`, `border`, standard spacing | Idle, ready, not hovered/focused |
+| `hover` | `hover` or `surface_raised` background, `border_strong` | Pointer hover; never the only selection cue |
+| `focus` | 2 px `focus_ring` outline with offset; `glyph.focused` marker in terminals | Visible for mouse and keyboard; never removed without replacement |
+| `active` | `active`/`accent_soft` fill, `accent_border` | Pressed/selected/expanded/current item |
+| `disabled` | `text_subtle`, `border_subtle`, reduced contrast allowed only here | Non-interactive; label or help explains why; never focusable |
+| `loading` | `glyph.loading`/spinner + meaning text (`Loading index…`) | Skeleton/placeholder rows, not a bare spinner; layout size stable |
+| `error` | `error` + `error_soft`, `glyph.error` + word | Inline message names the cause and offers a recovery action |
+| `empty` | `text_muted` copy + icon/glyph + primary call to action | Never blank; explains what will appear and how to populate it |
+
+State is conveyed by **glyph and word** as well as colour; colour is never the
+only cue. Focus rings use `focus_ring` (2 px, `outline-offset: 2px` in CSS);
+terminals draw a `▷`/`>` marker and reverse/bold border.
+
+### 3.2 Widget inventory
+
+| Widget | Required states |
+|--------|-----------------|
+| `box` | default, hover, focus, active, disabled, loading, error, empty |
+| `panel` | default, hover, focus, active, collapsed, loading, error, empty |
+| `card` | default, hover, focus, active, selected, loading, error, empty |
+| `table` | default, hover, focus, selected, sorted, loading, error, empty |
+| `tree` | default, hover, focus, expanded, collapsed, selected, loading, error, empty |
+| `list` | default, hover, focus, selected, loading, error, empty |
+| `input` | default, hover, focus, active, disabled, invalid, loading, error, empty |
+| `select` | default, hover, focus, open, active, disabled, loading, error, empty |
+| `multiselect` | default, hover, focus, open, active, disabled, loading, error, empty |
+| `progress` | default, hover, focus, active, indeterminate, complete, error |
+| `spinner` | default, active, error; reduced-motion static ellipsis |
+| `sparkline` | default, loading, error, no-data |
+| `bar-chart` | default, hover, loading, error, empty |
+| `gauge` | default, hover, focus, active, threshold-warning, error |
+| `key-value` | default, hover, focus, active, empty |
+| `code-block` | default, hover, focus, active, copied, loading, error |
+| `diff` | default, hover, focus, active, added, removed, collapsed |
+| `toast` | default, info, success, warning, error, action, dismissed |
+| `modal` | default, confirm, prompt, danger-confirm, sheet, loading, error, focus-trap |
+| `tabs` | default, selected, inactive, hover, focus, disabled, overflow |
+| `split-pane` | default, hover, dragging, collapsed, min/max-clamped |
+| `empty-state` | default, with-call-to-action, compact, docs-linked |
+| `loading-state` | spinner/skeleton + meaningful hint text |
+| `error-state` | message + hint + “did you mean?” suggestion + fix/docs link |
+
+### 3.3 Component expectations
+
+- **Table/tree/list:** zebra or hover separation via `hover`, selection via
+  `selected`/`selection_bg`; sticky headers; sort indicator using glyph+word;
+  overflow scrollbars (`scrollbar_thumb`) with scrollback; vim and arrow
+  navigation; `?` help.
+- **Charts:** axes use `viz_axis`, secondary series `viz_series2`; empty and
+  unavailable data render explicit `no-data`/`empty` states, never a fake zero.
+  Sparklines/gauges include a text value or unit so meaning survives
+  monochrome.
+- **Code/diff:** monospace type role, syntax tokens, line numbers in
+  `code_muted`; additions `success`/`success_soft`, deletions
+  `error`/`error_soft`, each prefixed with `+`/`-` glyph and label.
+- **Toast:** info/success auto-dismiss at 4 s, warning at 6 s, **error never
+  auto-dismisses**; stacking max 4 visible with overflow count; action buttons
+  focusable; reduced motion disables slide/fade.
+- **Modal:** focus trap on open, Escape closes non-destructive modals
+  immediately, focus restores to trigger; destructive confirm requires explicit
+  confirm label; sheets/drawers respect resize and scroll.
+- **Tabs/split-pane:** keyboard navigable with arrow keys; active tab has
+  underline + text weight cue; split-pane divider has min/max constraints and
+  persists width within the session.
+- **Empty/loading/error states:** always include the requested context
+  (e.g., “No embeddings indexed for corpus X — Build index”), a next action,
+  and a help/docs link.
+
+### 3.4 Shared widget chrome
+
+- Card/panel padding: `space.md` comfortable, `space.sm`/12 px compact.
+- Borders: 1 px `border`; focused `focus_ring`; elevated panels use rounded
+  corners (`radius.md`/`radius.lg`) and `shadow.sm`/`shadow.md`.
+- Controls: height from density metrics (`control_height_md`: 36 px
+  comfortable, 32 px compact); radius `radius.md`; focus ring 2 px.
+- Widget motion uses the component recipes in §5; nothing exceeds the 16 ms
+  frame budget.
+
+All widgets must obey the **semantic colour**, **spacing**, **radius**,
+**elevation**, and **motion** token sets. Raw hex values in widget source are a
+visual-bar failure.
 
 ## 4. Layout rules
 
