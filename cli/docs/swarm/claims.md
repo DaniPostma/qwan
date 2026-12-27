@@ -1,6 +1,6 @@
 # Claims
 
-- A01: Installer Spec - pending
+- A01: Installer Spec - cli/docs/spec/installer-*.md, cli/scripts/install/shim, cli/src/studio/entry
 - A02: Installer Script - pending
 - A03: Global Command Shim - pending
 - A04: Packaging - pending
