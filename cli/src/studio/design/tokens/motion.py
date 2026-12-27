@@ -26,6 +26,8 @@ __all__ = [
     "MotionTokens",
     "TERMINAL_COMPONENT_MS",
     "TOAST_DWELL_MS",
+    "TRANSITIONS",
+    "TransitionPrimitive",
     "component_motion",
     "cubic_bezier_ease",
     "duration_css",
@@ -36,6 +38,8 @@ __all__ = [
     "motion_css_variables",
     "reduced_motion_from_env",
     "transition_css",
+    "transition_primitive",
+    "transition_primitive_css",
 ]
 
 
@@ -297,6 +301,106 @@ COMPONENT_MOTION: Mapping[str, ComponentMotion] = MappingProxyType(
         "tree_toggle": ComponentMotion("tree_toggle", "fast", EasingName.OUT, "Tree row expand/collapse.", "Instant in ASCII/reduced motion."),
     }
 )
+
+@dataclass(frozen=True, slots=True)
+class TransitionPrimitive:
+    """Composable enter/exit primitive (fade, slide, pop, expand).
+
+    Primitives are optional building blocks for browser surfaces and widget
+    transitions.  ``browser_only`` primitives (``pop``) collapse to their
+    reduced fallback in terminal contexts; every primitive collapses to its
+    reduced value when reduced motion is requested.
+    """
+
+    name: str
+    css_property: str
+    from_value: str
+    to_value: str
+    duration: Union[str, int]
+    easing: EasingName
+    reduced_value: str
+    browser_only: bool = False
+    description: str = ""
+
+    def duration_ms(self, *, reduced_motion: bool = False) -> int:
+        if reduced_motion:
+            return 0
+        return duration_ms(self.duration)
+
+    def transition(self, *, reduced_motion: bool = False) -> str:
+        if reduced_motion:
+            return "0ms linear"
+        return f"{duration_ms(self.duration)}ms {easing(self.easing).css}"
+
+    def css(
+        self,
+        *,
+        reduced_motion: bool = False,
+        terminal: bool = False,
+    ) -> str:
+        """CSS declaration applying this primitive at rest or reduced motion."""
+        if reduced_motion or (terminal and self.browser_only):
+            return f"{self.css_property}: {self.reduced_value};"
+        return f"{self.css_property}: {self.to_value}; transition: {self.transition()};"
+
+    def keyframes(self) -> dict[str, str]:
+        """From/to values for a CSS ``@keyframes`` block."""
+        return {"from": self.from_value, "to": self.to_value}
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "css_property": self.css_property,
+            "from": self.from_value,
+            "to": self.to_value,
+            "duration_ms": duration_ms(self.duration),
+            "easing": self.easing.value,
+            "reduced_value": self.reduced_value,
+            "browser_only": self.browser_only,
+            "description": self.description,
+        }
+
+
+TRANSITIONS: Mapping[str, TransitionPrimitive] = MappingProxyType(
+    {
+        "fade": TransitionPrimitive(
+            "fade", "opacity", "0", "1", "base", EasingName.OUT, "1",
+            description="Opacity enter/exit for overlays, toasts and panels.",
+        ),
+        "slide": TransitionPrimitive(
+            "slide", "transform", "translateY(4px)", "translateY(0)", "base", EasingName.OUT, "none",
+            description="Short directional settle (max 4 terminal cells).",
+        ),
+        "pop": TransitionPrimitive(
+            "pop", "transform", "scale(0.96)", "scale(1)", "fast", EasingName.SPRING, "none",
+            browser_only=True,
+            description="Playful scale-in for browser popovers; never terminal.",
+        ),
+        "expand": TransitionPrimitive(
+            "expand", "grid-template-rows", "0fr", "1fr", "base", EasingName.STANDARD, "1fr",
+            description="Disclosure/tree/accordion expand and collapse.",
+        ),
+    }
+)
+
+
+def transition_primitive(name: str = "fade") -> TransitionPrimitive:
+    """Return a named :class:`TransitionPrimitive`."""
+    key = str(name or "fade").strip().lower().replace("-", "_")
+    if key not in TRANSITIONS:
+        raise KeyError(f"Unknown transition primitive {name!r}; expected one of {', '.join(TRANSITIONS)}")
+    return TRANSITIONS[key]
+
+
+def transition_primitive_css(
+    name: str = "fade",
+    *,
+    reduced_motion: bool = False,
+    terminal: bool = False,
+) -> str:
+    """CSS declaration for one primitive with motion/reduced/terminal fallback."""
+    return transition_primitive(name).css(reduced_motion=reduced_motion, terminal=terminal)
+
 
 #: Terminal-capped equivalents from docs/spec/cli-theme.md §6.
 TERMINAL_COMPONENT_MS: Mapping[str, int] = MappingProxyType(
