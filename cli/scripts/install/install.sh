@@ -161,6 +161,7 @@ COMPLETIONS_FILE=""
 PLAN_LINES_FILE=""
 UNINSTALL_REMOVED_FILE=""
 UNINSTALL_FAILED=0
+CONFLICT_SHIMS_FILE=""
 INSTALL_STARTED_AT=""
 LOCK_TIMEOUT_DEFAULT=30
 LOCK_TIMEOUT=30
@@ -1123,5 +1124,440 @@ home_display_path() {
 shell_quote_single() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
+
+# ---------------------------------------------------------------------------
+# Cleanup, locking, and atomic file helpers
+# ---------------------------------------------------------------------------
+
+cleanup_temp_and_lock() {
+  if [ -n "${STAGING_DIR:-}" ] && [ -d "$STAGING_DIR" ]; then
+    rm -rf "$STAGING_DIR" 2>/dev/null || true
+  fi
+  STAGING_DIR=""
+  if [ -n "${TMP_DIR:-}" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR" 2>/dev/null || true
+  fi
+  TMP_DIR=""
+  release_lock
+}
+
+release_lock() {
+  if [ "${LOCK_HELD:-0}" = "1" ] && [ -d "$LOCK_DIR" ]; then
+    _lock_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ "$_lock_pid" = "$$" ] || [ -z "$_lock_pid" ]; then
+      rm -rf "$LOCK_DIR" 2>/dev/null || true
+    fi
+  fi
+  LOCK_HELD=0
+}
+
+cleanup_on_exit() {
+  _keep_rc=$?
+  cleanup_temp_and_lock
+  return "$_keep_rc"
+}
+
+on_signal() {
+  _sig="$1"
+  trap - EXIT INT TERM
+  cleanup_temp_and_lock
+  ERROR_CODE="E_CANCELLED"
+  ERROR_EXIT=130
+  ERROR_MESSAGE="installation cancelled by signal ($_sig)"
+  ERROR_HINT="No partial install.json was written. Re-run the installer when ready."
+  ERROR_EXPECTED=""
+  ERROR_ACTUAL=""
+  ERROR_DETAIL=""
+  print_error_block
+  emit_json_error
+  exit 130
+}
+
+install_traps() {
+  trap 'cleanup_on_exit' EXIT
+  trap 'on_signal INT' INT
+  trap 'on_signal TERM' TERM
+}
+
+init_temp_dir() {
+  _base="${TMPDIR:-/tmp}"
+  TMP_DIR="$(umask 077; mktemp -d "$_base/qwan-install.XXXXXX" 2>/dev/null || true)"
+  if [ -z "$TMP_DIR" ] || [ ! -d "$TMP_DIR" ]; then
+    fail_error "E_GENERIC" 1 "failed to create private temporary directory under $_base" "Set TMPDIR to a writable directory and retry."
+  fi
+  chmod 700 "$TMP_DIR" 2>/dev/null || true
+}
+
+require_command() {
+  _cmd="$1"
+  _hint="$2"
+  if ! command -v "$_cmd" >/dev/null 2>&1; then
+    fail_error "E_TOOL_MISSING" 7 "required tool not found: $_cmd" "$_hint"
+  fi
+}
+
+check_required_tools() {
+  require_command uname "Install coreutils and retry."
+  require_command mkdir "Install coreutils/base-files and retry."
+  require_command mktemp "Install coreutils (or GNU mktemp) and retry."
+  require_command tar "Install tar with gzip support and retry."
+  require_command mv "Install coreutils and retry."
+  require_command cp "Install coreutils and retry."
+  require_command chmod "Install coreutils and retry."
+  require_command rm "Install coreutils and retry."
+  require_command sed "Install sed and retry."
+  require_command awk "Install awk (gawk/mawk/busybox awk) and retry."
+  require_command dirname "Install coreutils and retry."
+  require_command basename "Install coreutils and retry."
+  require_command tr "Install coreutils and retry."
+  require_command find "Install findutils and retry."
+  require_command cmp "Install diffutils/coreutils and retry."
+}
+
+acquire_lock() {
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  if ! mkdir -p "$SHARE_DIR" 2>/dev/null; then
+    fail_error "E_PREFIX_NOT_WRITABLE" 6 "cannot create install state directory: $SHARE_DIR" "Choose a writable --prefix (for example ~/.local) or run with appropriate permissions."
+  fi
+  _waited=0
+  while :; do
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+      printf '%s\n' "$$" > "$LOCK_DIR/pid" 2>/dev/null || true
+      printf '%s\n' "$ACTION" > "$LOCK_DIR/op" 2>/dev/null || true
+      date -u +%Y-%m-%dT%H:%M:%SZ > "$LOCK_DIR/started" 2>/dev/null || true
+      chmod 700 "$LOCK_DIR" 2>/dev/null || true
+      LOCK_HELD=1
+      return 0
+    fi
+    if [ -d "$LOCK_DIR" ]; then
+      _pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+      if is_nonnegative_int "$_pid" && [ "$_pid" != "0" ] && kill -0 "$_pid" 2>/dev/null; then
+        :
+      else
+        warn "breaking stale install lock at $LOCK_DIR"
+        rm -rf "$LOCK_DIR" 2>/dev/null || true
+        continue
+      fi
+    fi
+    if [ "$_waited" -ge "$LOCK_TIMEOUT" ]; then
+      fail_error "E_LOCKED" 5 "another QWAN installer operation holds the lock: $LOCK_DIR" "Wait for it to finish or retry; lock timeout is ${LOCK_TIMEOUT}s (QWAN_INSTALL_LOCK_TIMEOUT)."
+    fi
+    sleep 1 2>/dev/null || true
+    _waited=$((_waited + 1))
+  done
+}
+
+atomic_replace_file() {
+  _ar_src="$1"
+  _ar_dest="$2"
+  _ar_mode="$3"
+  _ar_dir="$(dirname "$_ar_dest")"
+  mkdir -p "$_ar_dir" 2>/dev/null || return 1
+  _ar_tmp="$_ar_dest.qwan.tmp.$$"
+  if ! cp "$_ar_src" "$_ar_tmp" 2>/dev/null; then
+    rm -f "$_ar_tmp" 2>/dev/null || true
+    return 1
+  fi
+  chmod "$_ar_mode" "$_ar_tmp" 2>/dev/null || true
+  if ! mv -f "$_ar_tmp" "$_ar_dest" 2>/dev/null; then
+    rm -f "$_ar_tmp" 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
+atomic_write_stdin() {
+  _aw_dest="$1"
+  _aw_mode="$2"
+  _aw_dir="$(dirname "$_aw_dest")"
+  mkdir -p "$_aw_dir" 2>/dev/null || return 1
+  _aw_tmp="$_aw_dest.qwan.tmp.$$"
+  if ! cat > "$_aw_tmp" 2>/dev/null; then
+    rm -f "$_aw_tmp" 2>/dev/null || true
+    return 1
+  fi
+  chmod "$_aw_mode" "$_aw_tmp" 2>/dev/null || true
+  if ! mv -f "$_aw_tmp" "$_aw_dest" 2>/dev/null; then
+    rm -f "$_aw_tmp" 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
+atomic_symlink() {
+  _as_target="$1"
+  _as_link="$2"
+  _as_dir="$(dirname "$_as_link")"
+  mkdir -p "$_as_dir" 2>/dev/null || return 1
+  _as_tmp="$_as_link.qwan.tmp.$$"
+  rm -f "$_as_tmp" 2>/dev/null || true
+  ln -s "$_as_target" "$_as_tmp" 2>/dev/null || return 1
+  if mv -fT "$_as_tmp" "$_as_link" 2>/dev/null; then
+    return 0
+  fi
+  if mv -hf "$_as_tmp" "$_as_link" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$_as_link" 2>/dev/null || true
+  if mv -f "$_as_tmp" "$_as_link" 2>/dev/null; then
+    return 0
+  fi
+  rm -f "$_as_tmp" 2>/dev/null || true
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# JSON state readers and preflight checks
+# ---------------------------------------------------------------------------
+
+json_get_string() {
+  _jg_file="$1"
+  _jg_key="$2"
+  [ -r "$_jg_file" ] || return 1
+  awk -v k="$_jg_key" '
+    BEGIN { found = 0 }
+    {
+      if (!found) {
+        pat = "\"" k "\"[ \t]*:[ \t]*\""
+        if (match($0, pat)) {
+          rest = substr($0, RSTART + RLENGTH)
+          if (match(rest, /^[^"]*/)) {
+            printf "%s", substr(rest, 1, RLENGTH)
+            found = 1
+            exit
+          }
+        }
+      }
+    }
+    END { exit (found ? 0 : 1) }
+  ' "$_jg_file"
+}
+
+json_has_null_value() {
+  _jn_file="$1"
+  _jn_key="$2"
+  [ -r "$_jn_file" ] || return 1
+  if tr '\n' ' ' < "$_jn_file" | grep -Eq "\"$_jn_key\"[[:space:]]*:[[:space:]]*null"; then
+    return 0
+  fi
+  return 1
+}
+
+read_existing_install() {
+  EXISTING_INSTALL=0
+  EXISTING_VERSION=""
+  EXISTING_SHA=""
+  EXISTING_INSTALLED_AT=""
+  EXISTING_UPDATED_AT=""
+  EXISTING_PREVIOUS=""
+  [ -f "$INSTALL_JSON" ] || return 0
+  EXISTING_INSTALL=1
+  EXISTING_VERSION="$(json_get_string "$INSTALL_JSON" version 2>/dev/null || true)"
+  EXISTING_SHA="$(json_get_string "$INSTALL_JSON" sha256 2>/dev/null || true)"
+  EXISTING_INSTALLED_AT="$(json_get_string "$INSTALL_JSON" installed_at 2>/dev/null || true)"
+  EXISTING_UPDATED_AT="$(json_get_string "$INSTALL_JSON" updated_at 2>/dev/null || true)"
+  EXISTING_PREVIOUS="$(json_get_string "$INSTALL_JSON" previous_version 2>/dev/null || true)"
+}
+
+check_writable_target() {
+  _cw_path="$1"
+  _cw_probe="$_cw_path"
+  while [ ! -e "$_cw_probe" ]; do
+    _cw_parent="$(dirname "$_cw_probe")"
+    if [ "$_cw_parent" = "$_cw_probe" ]; then
+      break
+    fi
+    _cw_probe="$_cw_parent"
+  done
+  if [ -e "$_cw_probe" ]; then
+    if [ -d "$_cw_probe" ]; then
+      [ -w "$_cw_probe" ] && [ -x "$_cw_probe" ]
+    else
+      [ -w "$(dirname "$_cw_probe")" ]
+    fi
+    return $?
+  fi
+  return 1
+}
+
+preflight_prefix_writable() {
+  if ! check_writable_target "$BIN_DIR"; then
+    fail_error "E_PREFIX_NOT_WRITABLE" 6 "install prefix is not writable: $PREFIX" "Use --prefix \"$TARGET_HOME/.local\" (recommended) or run with permissions for $PREFIX. The installer never invokes sudo."
+  fi
+  if ! check_writable_target "$SHARE_DIR"; then
+    fail_error "E_PREFIX_NOT_WRITABLE" 6 "install state directory is not writable: $SHARE_DIR" "Use --prefix \"$TARGET_HOME/.local\" or run with permissions for $PREFIX."
+  fi
+}
+
+check_target_shim_conflicts() {
+  if [ "$ACTION" = "uninstall" ]; then
+    return 0
+  fi
+  for _cmd in qwan qwan-studio; do
+    _dest="$BIN_DIR/$_cmd"
+    [ -e "$_dest" ] || continue
+    if [ ! -f "$_dest" ]; then
+      fail_error "E_PATH_CONFLICT" 5 "target shim path exists and is not a regular file: $_dest" "Choose a different --prefix or move the existing path."
+    fi
+    if _grep_shim_marker "$_dest" "$_cmd"; then
+      continue
+    fi
+    fail_error "E_PATH_CONFLICT" 5 "refusing to overwrite non-QWAN file: $_dest" "Move the existing file aside or choose another --prefix; QWAN never removes unrelated binaries."
+  done
+}
+
+_grep_shim_marker() {
+  _gm_file="$1"
+  _gm_cmd="$2"
+  [ -f "$_gm_file" ] || return 1
+  if [ "$_gm_cmd" = "qwan" ]; then
+    grep -F "QWAN_SHIM (managed by qwan installer)" "$_gm_file" >/dev/null 2>&1
+  else
+    grep -F "QWAN_STUDIO_SHIM (managed by qwan installer)" "$_gm_file" >/dev/null 2>&1
+  fi
+}
+
+check_path_conflicts() {
+  [ "$ACTION" = "uninstall" ] && return 0
+  [ "$ACTION" = "rollback" ] && return 0
+  [ "$ACTION" = "repair" ] && return 0
+  [ -n "$CONFLICT_SHIMS_FILE" ] || CONFLICT_SHIMS_FILE="$TMP_DIR/conflict-shims.txt"
+  [ -f "$CONFLICT_SHIMS_FILE" ] || : > "$CONFLICT_SHIMS_FILE"
+  _old_ifs="$IFS"
+  IFS=:
+  for _dir in ${PATH:-}; do
+    IFS="$_old_ifs"
+    [ -n "$_dir" ] || _dir="."
+    _ndir="$(CDPATH= cd -P "$_dir" 2>/dev/null && pwd 2>/dev/null || printf '%s' "$_dir")"
+    if [ "$_ndir" = "$BIN_DIR" ]; then
+      break
+    fi
+    for _cmd in qwan qwan-studio; do
+      _candidate="$_dir/$_cmd"
+      [ -f "$_candidate" ] || continue
+      if _grep_shim_marker "$_candidate" "$_cmd"; then
+        if [ "$FORCE" -eq 1 ]; then
+          warn "earlier QWAN-managed $_cmd shim on PATH: $_candidate (will be replaced/retired with --force)"
+          printf '%s\t%s\n' "$_cmd" "$_candidate" >> "$CONFLICT_SHIMS_FILE"
+        else
+          fail_error "E_PATH_CONFLICT" 5 "earlier $_cmd shim on PATH shadows target: $_candidate" "Reinstall with --force to retire the managed shim, or remove it first."
+        fi
+      else
+        if [ "$FORCE" -eq 1 ]; then
+          warn "earlier unrelated $_cmd on PATH will keep shadowing this install: $_candidate"
+        else
+          fail_error "E_PATH_CONFLICT" 5 "unrelated $_cmd found earlier on PATH: $_candidate" "Remove or rename it, choose another --prefix, or pass --force to install anyway (the earlier command will still shadow)."
+        fi
+      fi
+    done
+    IFS=:
+  done
+  IFS="$_old_ifs"
+}
+
+detect_sha_tool() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    SHA_TOOL="sha256sum"
+  elif command -v shasum >/dev/null 2>&1; then
+    SHA_TOOL="shasum"
+  elif command -v openssl >/dev/null 2>&1; then
+    SHA_TOOL="openssl"
+  elif command -v sha256 >/dev/null 2>&1; then
+    SHA_TOOL="sha256"
+  else
+    SHA_TOOL=""
+  fi
+}
+
+compute_sha256() {
+  _cs_file="$1"
+  [ -n "${SHA_TOOL:-}" ] || detect_sha_tool
+  [ -n "$SHA_TOOL" ] || return 1
+  case "$SHA_TOOL" in
+    sha256sum)
+      _cs_out="$(sha256sum "$_cs_file" 2>/dev/null)" || return 1
+      printf '%s\n' "${_cs_out%% *}"
+      ;;
+    shasum)
+      _cs_out="$(shasum -a 256 "$_cs_file" 2>/dev/null)" || return 1
+      printf '%s\n' "${_cs_out%% *}"
+      ;;
+    openssl)
+      _cs_out="$(openssl dgst -sha256 "$_cs_file" 2>/dev/null)" || return 1
+      printf '%s\n' "${_cs_out##* }"
+      ;;
+    sha256)
+      sha256 -q "$_cs_file" 2>/dev/null || return 1
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+normalize_sha256() {
+  _ns_in="$1"
+  _ns_out="$(printf '%s' "$_ns_in" | tr 'A-F' 'a-f' | tr -d ' \t\r\n')"
+  [ "${#_ns_out}" -eq 64 ] || return 1
+  case "$_ns_out" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  printf '%s' "$_ns_out"
+}
+
+require_sha_tool() {
+  detect_sha_tool
+  if [ -z "$SHA_TOOL" ]; then
+    fail_error "E_TOOL_MISSING" 7 "no SHA-256 tool found (need sha256sum, shasum, openssl, or sha256)" "Install coreutils/openssl, or use a platform with a built-in SHA-256 utility."
+  fi
+}
+
+find_compatible_python() {
+  _fc_candidate=""
+  if [ -n "$PYTHON_OPT" ]; then
+    case "$PYTHON_OPT" in
+      */*) _fc_candidate="$PYTHON_OPT" ;;
+      *)
+        if command -v "$PYTHON_OPT" >/dev/null 2>&1; then
+          _fc_candidate="$(command -v "$PYTHON_OPT")"
+        fi
+        ;;
+    esac
+    if [ -z "$_fc_candidate" ] || [ ! -x "$_fc_candidate" ]; then
+      fail_error "E_NO_PYTHON" 14 "requested Python interpreter is not executable: $PYTHON_OPT" "Pass --python /path/to/python3.10+ or omit --python."
+    fi
+    if ! PYTHONDONTWRITEBYTECODE=1 "$_fc_candidate" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+      fail_error "E_NO_PYTHON" 14 "Python 3.10+ is required (found: $_fc_candidate)" "Install Python 3.10 or newer, or pass --python /path/to/python3."
+    fi
+    PYTHON_BIN="$_fc_candidate"
+    return 0
+  fi
+  for _fc_name in python3 python; do
+    if command -v "$_fc_name" >/dev/null 2>&1; then
+      _fc_path="$(command -v "$_fc_name")"
+      if PYTHONDONTWRITEBYTECODE=1 "$_fc_path" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1; then
+        PYTHON_BIN="$_fc_path"
+        return 0
+      fi
+    fi
+  done
+  PYTHON_BIN=""
+  return 1
+}
+
+check_python_requirement() {
+  if [ "$SKIP_PYTHON_CHECK" -eq 1 ]; then
+    verbose "skipping Python runtime check (--skip-python-check)"
+    find_compatible_python >/dev/null 2>&1 || true
+    return 0
+  fi
+  if ! find_compatible_python; then
+    if [ "$ACTION" = "uninstall" ] || [ "$ACTION" = "rollback" ]; then
+      warn "no Python 3.10+ interpreter found; continuing $ACTION (runtime commands will need one)"
+      return 0
+    fi
+    fail_error "E_NO_PYTHON" 14 "no Python 3.10+ interpreter found on PATH" "Install Python 3.10 or newer (or pass --python /path/to/python3); use --skip-python-check only for image builds."
+  fi
+  verbose "using Python: $PYTHON_BIN"
+}
+
 
 
