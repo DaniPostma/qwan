@@ -218,6 +218,11 @@ class OnboardingStore:
             "preset_id": state.profile.preset_id,
             "project": state.profile.project_name,
             "project_directory": state.profile.project_directory,
+            "template": state.profile.template,
+            "retrieval_mode": state.profile.retrieval_mode,
+            "retrieval_enabled": state.profile.retrieval_enabled,
+            "instant_train": state.profile.instant_train,
+            "open_in_studio": state.profile.open_in_studio,
         }
         try:
             _atomic_write_text(
