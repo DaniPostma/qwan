@@ -51,8 +51,13 @@ DOC_LINKS: tuple[DocLink, ...] = (
     ),
     DocLink(
         "Master schema",
-        "schema/qwan.schema.json",
-        "Every section, knob, type, bound, default, example, and tag.",
+        "cli/schema/qwan.schema.json",
+        "Every section, knob, type, bound, default, example, profile, validation, and migration.",
+    ),
+    DocLink(
+        "Settings spec",
+        "cli/docs/spec/settings.md",
+        "How the 1110-knob file, profiles, validation, migration, and RBNN knobs fit together.",
     ),
 )
 
@@ -362,6 +367,122 @@ _KNOB_META: dict[str, tuple[str, str, str, str, bool, dict[str, Any]]] = {
         True,
         {"kind": "boolean", "default": True},
     ),
+    "retrieval_index.backend.enabled": (
+        "Retrieval network",
+        "Retrieval",
+        "Builds the local RBNN neural retrieval index over the project corpus.",
+        "retrieval_index.backend.enabled",
+        False,
+        {"kind": "boolean", "default": True},
+    ),
+    "retrieval_index.backend.index_type": (
+        "RBNN index type",
+        "Retrieval",
+        "Hybrid fuses lexical BM25 and dense neural retrieval before reranking.",
+        "retrieval_index.backend.index_type",
+        False,
+        {
+            "kind": "enum",
+            "default": "bm25",
+            "choices": ("bm25", "dense", "hybrid", "sparse", "minhash"),
+        },
+    ),
+    "retrieval_index.backend.backend": (
+        "Index backend",
+        "Retrieval",
+        "Storage and search backend for the local retrieval index.",
+        "retrieval_index.backend.backend",
+        False,
+        {"kind": "enum", "default": "builtin", "choices": ("builtin", "ann", "exact", "disk")},
+    ),
+    "retrieval_index.backend.index_path": (
+        "Index path",
+        "Retrieval",
+        "Where the compiled RBNN index is written inside the project.",
+        "retrieval_index.backend.index_path",
+        False,
+        {"kind": "string", "default": "artifacts/index.qidx"},
+    ),
+    "retrieval_index.chunking.chunk_size": (
+        "Chunk size",
+        "Retrieval",
+        "Target size of each indexed chunk in tokens or characters.",
+        "retrieval_index.chunking.chunk_size",
+        False,
+        {"kind": "integer", "default": 512, "minimum": 32, "maximum": 1048576},
+    ),
+    "retrieval_index.scoring.top_k": (
+        "Top-k results",
+        "Retrieval",
+        "How many scored chunks the retrieval network returns per query.",
+        "retrieval_index.scoring.top_k",
+        False,
+        {"kind": "integer", "default": 8, "minimum": 1, "maximum": 10000},
+    ),
+    "retrieval_index.query.cite_sources": (
+        "Cite sources",
+        "Retrieval",
+        "Attach source references to retrieved context in answers.",
+        "retrieval_index.query.cite_sources",
+        False,
+        {"kind": "boolean", "default": True},
+    ),
+    "retrieval_index.query.max_context_chunks": (
+        "Context chunks",
+        "Retrieval",
+        "Maximum retrieved chunks inserted into the model context.",
+        "retrieval_index.query.max_context_chunks",
+        False,
+        {"kind": "integer", "default": 8, "minimum": 1, "maximum": 256},
+    ),
+    "corpus.sources.enabled": (
+        "Corpus enabled",
+        "Retrieval",
+        "Enable local corpus ingestion before indexing and training.",
+        "corpus.sources.enabled",
+        False,
+        {"kind": "boolean", "default": True},
+    ),
+    "corpus.sources.paths": (
+        "Corpus paths",
+        "Retrieval",
+        "Local files or directories included in the retrieval corpus.",
+        "corpus.sources.paths",
+        False,
+        {"kind": "list", "default": ["dataset"]},
+    ),
+    "training.loop.enabled": (
+        "Training enabled",
+        "Training",
+        "Allow training commands for this project.",
+        "training.loop.enabled",
+        False,
+        {"kind": "boolean", "default": True},
+    ),
+    "training.loop.max_steps": (
+        "Max optimizer steps",
+        "Training",
+        "Upper bound on optimizer steps; instant-train uses a small budget.",
+        "training.loop.max_steps",
+        False,
+        {"kind": "integer", "default": 10000, "minimum": 1, "maximum": 100000000},
+    ),
+    "adapters.lora.enabled": (
+        "LoRA adapters",
+        "Training",
+        "Enable low-rank instant adaptation without rewriting base weights.",
+        "adapters.lora.enabled",
+        False,
+        {"kind": "boolean", "default": False},
+    ),
+    "fast_weights.delta.delta_enabled": (
+        "Fast delta weights",
+        "Training",
+        "Apply fast delta weight patches on top of a base model.",
+        "fast_weights.delta.delta_enabled",
+        False,
+        {"kind": "boolean", "default": False},
+    ),
 }
 
 GROUP_ORDER: tuple[str, ...] = (
@@ -369,6 +490,7 @@ GROUP_ORDER: tuple[str, ...] = (
     "Model shape",
     "Quantization",
     "Inference",
+    "Retrieval",
     "Training",
     "Tools & privacy",
     "Personality",
@@ -379,7 +501,8 @@ GROUP_BLURBS: dict[str, str] = {
     "Model shape": "Capacity, context, and vocabulary; the knobs that set memory and quality.",
     "Quantization": "How compactly weights are stored on disk and in memory.",
     "Inference": "How responses are sampled and bounded at run time.",
-    "Training": "Optimizer and dataset defaults used by the train block.",
+    "Retrieval": "The local RBNN neural retrieval network: corpus, index, chunks, citations.",
+    "Training": "Optimizer, instant-train, adapters, and dataset defaults used by the train block.",
     "Tools & privacy": "Local capability boundaries; safe defaults stay off.",
     "Personality": "Voice and disclosure defaults for chat and the studio.",
 }
@@ -549,7 +672,7 @@ _PRESETS: tuple[Preset, ...] = (
             "responses, local tools, and strict offline defaults. The best "
             "starting point for a personal assistant or internal knowledge tool."
         ),
-        template="language-model",
+        template="chat",
         audience="Personal assistant, internal knowledge base, private chat",
         highlights=(
             "Transformer · 24 layers · 2048 hidden · 8K context",
@@ -596,7 +719,7 @@ _PRESETS: tuple[Preset, ...] = (
             "Use it to validate data pipelines, training loops, and workflows "
             "before scaling up."
         ),
-        template="language-model",
+        template="train",
         audience="Experiments, tutorials, CPU-friendly training",
         highlights=(
             "Transformer · 6 layers · 512 hidden · 2K context",
@@ -640,9 +763,9 @@ _PRESETS: tuple[Preset, ...] = (
         description=(
             "Tuned for searching and summarizing local notes: 16K context, "
             "4-bit weights, lower temperature, and room for longer answers. "
-            "Pair it with a retrieval tool in your own workflow."
+            "Ships with the local RBNN neural retrieval network enabled."
         ),
-        template="language-model",
+        template="rag",
         audience="Notes search, research summaries, document Q&A",
         highlights=(
             "Transformer · 16 layers · 1024 hidden · 16K context",
@@ -689,7 +812,7 @@ _PRESETS: tuple[Preset, ...] = (
             "quantization, and a longer training schedule. Swap in your "
             "feature width and class count after creation."
         ),
-        template="classifier",
+        template="train",
         audience="Label prediction, routing, small supervised tasks",
         highlights=(
             "Classifier template · linear → GELU → linear",
@@ -734,7 +857,7 @@ _PRESETS: tuple[Preset, ...] = (
             "width, and production-oriented defaults. Good for local search "
             "indexes that stay on one machine."
         ),
-        template="embedding",
+        template="rag",
         audience="Local search indexes, embeddings, small footprint",
         highlights=(
             "Embedding template · 384 hidden · 4 layers",
@@ -773,6 +896,173 @@ _PRESETS: tuple[Preset, ...] = (
         order=4,
     ),
     Preset(
+        id="neural-rag",
+        name="RBNN neural RAG",
+        tagline="Corpus, hybrid retrieval network, cited grounded answers.",
+        description=(
+            "The hero retrieval path: 8K context, 4-bit weights, hybrid RBNN "
+            "neural retrieval network over a local corpus, citations on, and "
+            "strict local defaults. Answers are grounded in retrieved chunks."
+        ),
+        template="rag",
+        audience="Document Q&A, research, private knowledge assistants",
+        highlights=(
+            "RBNN neural retrieval network · hybrid BM25 + dense",
+            "Chunk 512 · overlap 64 · top-k 8 · 8 context chunks",
+            "Citations on · corpus folder created · offline-only",
+            "4-bit weights · 16 layers · 1024 hidden · 8K context",
+        ),
+        knobs={
+            **_base_project_knobs(),
+            "model.architecture.family": "transformer",
+            "model.architecture.hidden_size": 1024,
+            "model.architecture.num_layers": 16,
+            "model.architecture.num_attention_heads": 16,
+            "model.architecture.num_kv_heads": 4,
+            "model.vocabulary.vocab_size": 32000,
+            "model.vocabulary.tokenizer": "unigram",
+            "model.context.max_context_tokens": 8192,
+            "quant.scheme.enabled": True,
+            "quant.scheme.weight_bits": 4,
+            "quant.scheme.group_size": 128,
+            "inference.decoding.strategy": "sampling",
+            "inference.decoding.temperature": 0.2,
+            "inference.decoding.top_p": 0.85,
+            "inference.limits.max_new_tokens": 768,
+            "inference.modes.stream": True,
+            "retrieval_index.backend.enabled": True,
+            "retrieval_index.backend.index_type": "hybrid",
+            "retrieval_index.backend.backend": "builtin",
+            "retrieval_index.backend.index_path": "artifacts/index.qidx",
+            "retrieval_index.chunking.chunk_size": 512,
+            "retrieval_index.scoring.top_k": 8,
+            "retrieval_index.query.cite_sources": True,
+            "retrieval_index.query.max_context_chunks": 8,
+            "corpus.sources.enabled": True,
+            "corpus.sources.paths": ["corpus"],
+            "training.loop.epochs": 3,
+            "training.loop.batch_size": 8,
+            "training.optimizer.learning_rate": 0.0002,
+            "training.data.dataset_path": "corpus",
+            "tools.registry.enabled": True,
+            "tools.policy.allow_shell": False,
+            "tools.policy.allow_network": False,
+            "personality.style.verbosity": "detailed",
+        },
+        badge="RBNN",
+        order=5,
+    ),
+    Preset(
+        id="agent-workbench",
+        name="Agent workbench",
+        tagline="Local tools, adapters, and retrieval-grounded actions.",
+        description=(
+            "An agent starter with the local tool registry, safe shell/network "
+            "posture, hybrid RBNN retrieval grounding, and LoRA adapters ready "
+            "for task-specific specialisation."
+        ),
+        template="agent",
+        audience="Coding agents, local automation, tool-using assistants",
+        highlights=(
+            "Agent template · tools registry on · shell/network off",
+            "RBNN hybrid retrieval grounded in the local corpus",
+            "LoRA adapters enabled for instant task adaptation",
+            "Streaming answers · balanced personality · offline-only",
+        ),
+        knobs={
+            **_base_project_knobs(),
+            "model.architecture.family": "transformer",
+            "model.architecture.hidden_size": 2048,
+            "model.architecture.num_layers": 24,
+            "model.architecture.num_attention_heads": 16,
+            "model.architecture.num_kv_heads": 8,
+            "model.vocabulary.vocab_size": 32000,
+            "model.vocabulary.tokenizer": "unigram",
+            "model.context.max_context_tokens": 8192,
+            "quant.scheme.enabled": True,
+            "quant.scheme.weight_bits": 4,
+            "quant.scheme.group_size": 128,
+            "inference.decoding.strategy": "sampling",
+            "inference.decoding.temperature": 0.4,
+            "inference.decoding.top_p": 0.9,
+            "inference.limits.max_new_tokens": 1024,
+            "inference.modes.stream": True,
+            "retrieval_index.backend.enabled": True,
+            "retrieval_index.backend.index_type": "hybrid",
+            "retrieval_index.backend.backend": "builtin",
+            "retrieval_index.backend.index_path": "artifacts/index.qidx",
+            "retrieval_index.chunking.chunk_size": 512,
+            "retrieval_index.scoring.top_k": 8,
+            "retrieval_index.query.cite_sources": True,
+            "retrieval_index.query.max_context_chunks": 8,
+            "corpus.sources.enabled": True,
+            "corpus.sources.paths": ["corpus", "data"],
+            "training.loop.epochs": 3,
+            "training.loop.batch_size": 8,
+            "training.optimizer.learning_rate": 0.0003,
+            "training.data.dataset_path": "data/train.bin",
+            "adapters.lora.enabled": True,
+            "tools.registry.enabled": True,
+            "tools.policy.allow_shell": False,
+            "tools.policy.allow_network": False,
+            "personality.style.verbosity": "balanced",
+        },
+        badge="Agent",
+        order=6,
+    ),
+    Preset(
+        id="instant-train",
+        name="Instant-train",
+        tagline="Fast local warm start with a tiny step budget.",
+        description=(
+            "A compact model with one epoch, a 64-step ceiling, LoRA adapters, "
+            "and fast delta weights so a fresh project becomes runnable almost "
+            "immediately. Scale up later without changing structure."
+        ),
+        template="train",
+        audience="Fast prototypes, demos, smoke training, local warm starts",
+        highlights=(
+            "Instant-train · 1 epoch · max 64 optimizer steps",
+            "LoRA adapters on · fast delta weight patches on",
+            "Transformer · 6 layers · 512 hidden · 2K context",
+            "No quantization · retrieval off until you enable it",
+        ),
+        knobs={
+            **_base_project_knobs(),
+            "project.behavior.default_profile": "dev",
+            "model.architecture.family": "transformer",
+            "model.architecture.hidden_size": 512,
+            "model.architecture.num_layers": 6,
+            "model.architecture.num_attention_heads": 8,
+            "model.architecture.num_kv_heads": 2,
+            "model.vocabulary.vocab_size": 4096,
+            "model.vocabulary.tokenizer": "unigram",
+            "model.context.max_context_tokens": 2048,
+            "quant.scheme.enabled": False,
+            "inference.decoding.strategy": "sampling",
+            "inference.decoding.temperature": 0.8,
+            "inference.decoding.top_p": 0.9,
+            "inference.limits.max_new_tokens": 256,
+            "inference.modes.stream": True,
+            "retrieval_index.backend.enabled": False,
+            "corpus.sources.enabled": False,
+            "training.loop.enabled": True,
+            "training.loop.epochs": 1,
+            "training.loop.max_steps": 64,
+            "training.loop.batch_size": 8,
+            "training.optimizer.learning_rate": 0.001,
+            "training.data.dataset_path": "data/train.bin",
+            "adapters.lora.enabled": True,
+            "fast_weights.delta.delta_enabled": True,
+            "tools.registry.enabled": False,
+            "tools.policy.allow_shell": False,
+            "tools.policy.allow_network": False,
+            "personality.style.verbosity": "concise",
+        },
+        badge="Instant",
+        order=7,
+    ),
+    Preset(
         id="blank",
         name="Blank canvas",
         tagline="Minimal project with safe defaults and nothing assumed.",
@@ -780,10 +1070,10 @@ _PRESETS: tuple[Preset, ...] = (
             "A minimal numeric graph and the project identity knobs only. "
             "Choose this when you already know the model spec you want to write."
         ),
-        template="blank",
+        template="custom",
         audience="Custom specs, advanced users, from-scratch builds",
         highlights=(
-            "Blank template · one linear layer",
+            "Custom template · one linear layer",
             "Experimental profile · tools off · offline-only",
             "No training plan assumed",
             "Review every knob before you start",
@@ -796,7 +1086,7 @@ _PRESETS: tuple[Preset, ...] = (
             "tools.policy.allow_network": False,
         },
         badge="Minimal",
-        order=5,
+        order=8,
     ),
 )
 
@@ -812,6 +1102,19 @@ _PRESET_ALIASES: dict[str, str] = {
     "notes": "retrieval-notes",
     "retrieval": "retrieval-notes",
     "research": "retrieval-notes",
+    "rag": "neural-rag",
+    "neural": "neural-rag",
+    "neural-rag": "neural-rag",
+    "rbnn": "neural-rag",
+    "rag-notes": "neural-rag",
+    "agent": "agent-workbench",
+    "agents": "agent-workbench",
+    "tools": "agent-workbench",
+    "workbench": "agent-workbench",
+    "instant": "instant-train",
+    "instant-train": "instant-train",
+    "warm-start": "instant-train",
+    "fast-train": "instant-train",
     "classify": "classifier",
     "classification": "classifier",
     "embed": "edge-embedder",
@@ -891,6 +1194,38 @@ def why_1000_knobs() -> tuple[HelpSection, ...]:
             ),
         ),
         HelpSection(
+            heading="RBNN · the neural retrieval network",
+            body=(
+                "RBNN is QWAN's local neural retrieval network. It ingests your "
+                "corpus, chunks documents, builds a hybrid lexical + dense index, "
+                "and routes each query through a compact retrieval network that "
+                "scores, reranks, deduplicates, and cites the best context chunks "
+                "before the model answers. Everything runs on this machine; no "
+                "hosted embedding or retrieval service is required."
+            ),
+            example=(
+                "retrieval_index.backend.index_type = \"hybrid\"\n"
+                "retrieval_index.chunking.chunk_size = 512\n"
+                "retrieval_index.scoring.top_k = 8\n"
+                "retrieval_index.query.cite_sources = true"
+            ),
+        ),
+        HelpSection(
+            heading="Instant-train · runnable in one short pass",
+            body=(
+                "Instant-train is QWAN's fast local warm start: one epoch, a small "
+                "step ceiling, LoRA adapters, and fast delta weight patches let a "
+                "fresh project become runnable quickly. You can then continue with "
+                "a longer schedule or scale the model without changing structure."
+            ),
+            example=(
+                "training.loop.epochs = 1\n"
+                "training.loop.max_steps = 64\n"
+                "adapters.lora.enabled = true\n"
+                "fast_weights.delta.delta_enabled = true"
+            ),
+        ),
+        HelpSection(
             heading="Nothing is locked in",
             body=(
                 "The preset writes only the knobs it sets. Every value can be edited "
@@ -903,6 +1238,64 @@ def why_1000_knobs() -> tuple[HelpSection, ...]:
             ),
         ),
     )
+
+
+def retrieval_intro() -> tuple[HelpSection, ...]:
+    """Copy for the retrieval intro step: RBNN + instant-train + ready handoff."""
+    return (
+        HelpSection(
+            heading="RBNN · neural retrieval network",
+            body=(
+                "When retrieval is enabled, QWAN ingests the local corpus, splits "
+                "documents into overlapping chunks, and builds a hybrid lexical "
+                "(BM25) + dense neural index. At query time the RBNN neural "
+                "retrieval network scores and reranks chunks, injects the best "
+                "context, and attaches citations. It stays fully local and works "
+                "with chat, RAG, and agent projects."
+            ),
+            example=(
+                "retrieval_index.backend.index_type = \"hybrid\"\n"
+                "retrieval_index.backend.backend = \"builtin\"\n"
+                "retrieval_index.backend.index_path = \"artifacts/index.qidx\"\n"
+                "retrieval_index.query.cite_sources = true"
+            ),
+        ),
+        HelpSection(
+            heading="Instant-train · warm start in seconds",
+            body=(
+                "Instant-train gives you a runnable local model quickly: a compact "
+                "schedule (1 epoch, tiny step ceiling), LoRA adapters, and fast "
+                "delta weights. Leave it on for prototypes and demos, or turn it "
+                "off when you are ready for a full training run. It is only a "
+                "suggested set of qwan.json knobs, never a lock-in."
+            ),
+            example=(
+                "training.loop.epochs = 1\n"
+                "training.loop.max_steps = 64\n"
+                "adapters.lora.enabled = true\n"
+                "fast_weights.delta.delta_enabled = true"
+            ),
+        ),
+        HelpSection(
+            heading="Skip anytime",
+            body=(
+                "You can skip knob review, skip retrieval setup, or skip the whole "
+                "flow with 's' or --skip. Skipping never blocks project creation: "
+                "the preset stays intact, defaults fill everything else, and every "
+                "knob can be changed later in Studio or qwan.json."
+            ),
+            example=(
+                "qwan onboarding --skip-knobs\n"
+                "qwan onboarding --retrieval off --yes\n"
+                "qwan onboarding --skip\n"
+                "qwan studio --workspace ."
+            ),
+        ),
+    )
+
+
+def retrieval_intro_dicts() -> list[dict[str, str]]:
+    return [section.to_dict() for section in retrieval_intro()]
 
 
 def qwan_json_example(preset_id: str = "local-assistant") -> str:
