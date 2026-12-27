@@ -68,18 +68,106 @@ variables (`$qwan-*`), Rich styles, and JSON snapshots.
 
 ## 2. Token taxonomy
 
-| Token category | Description | Example |
-|----------------|-------------|---------|
-| **semantic colors** | Named for meaning, not raw hex. | `color.success`, `color.warn`, `color.error`, `color.info`, `color.accent` |
-| **raw color tokens** | HEX values kept internal; exported as names. | `#1A73E8` → `color.primary` |
-| **type scale** | 6‑step scale from display‑1 to label‑2. | `text.size.display1` … `text.size.label2` |
-| **spacing scale** | 4/8/16/24/32 units. | `spacing.unit.xs` = 4px, `spacing.unit.sm` = 8px, … |
-| **radius** | Consistent border radius. | `radius.sm` = 4px, `radius.md` = 8px, `radius.lg` = 12px |
-| **elevation** | Shadow / lift values. | `elevation.raised`, `elevation.sunken` |
-| **motion** | Easing curves, duration buckets. | `motion.easing.outCubic`, `motion.duration.fast` = 150ms |
-| **density** | `density.compact` (16‑unit grid) vs `density.comfortable` (24‑unit grid). |
+Tokens are layered: **raw values → semantic roles → component states →
+exports**. Source code consumes semantic roles (or exported variables), never
+raw values or literals.
 
-All tokens live under `cli/src/studio/design/tokens/` in JSON files.
+### 2.1 Categories
+
+| Token category | Description | Canonical examples |
+|----------------|-------------|--------------------|
+| **semantic colours** | Named for meaning, not raw hex; every theme defines the complete `SEMANTIC_TOKENS` set. | `color.accent`, `color.error`, `color.success`, `color.warning`, `color.info`, `color.text_muted` |
+| **raw colour ramps** | Internal 50–1000 hex ramps kept inside the token package; never referenced directly by views. | `ink`, `paper`, `mint`, `sky`, `violet`, `amber`, `rose`, `coral`, `orange`, `emerald`, `slate` |
+| **state colours** | Foreground/background pairs plus label and glyph for runtime and interaction states. | `state.idle`, `state.queued`, `state.running`, `state.success`, `state.warning`, `state.error`, `state.cancelled`, `state.disabled`, `state.selected`, `state.focused` |
+| **type scale** | Browser type roles with rem/px size, weight, line height, tracking, tone; terminal roles carry tone + attributes only. | `text.display`, `text.title`, `text.heading`, `text.body`, `text.label`, `text.code`, `text.metric`, `text.keycap` |
+| **spacing scale** | 4 px grid plus t-shirt aliases, with terminal-cell equivalents. | `space.xs` = 4, `space.sm` = 8, `space.md` = 16, `space.lg` = 24, `space.xl` = 32; numeric `space.4` = 16 |
+| **radius** | Consistent border radius from square to pill. | `radius.none` 0, `radius.xs` 4, `radius.sm` 6, `radius.md` 8, `radius.lg` 12, `radius.xl` 16, `radius.2xl` 22, `radius.full` 999 |
+| **elevation** | Shadow specs for browser plus terminal border/scrim hints; high-contrast and mono emit no blur shadows. | `shadow.xs`, `shadow.sm`, `shadow.md`, `shadow.lg`, `shadow.glow` |
+| **motion** | Duration buckets, easing curves, component recipes, transition primitives, reduced-motion policy. | `duration.instant` 60ms, `duration.fast` 120ms, `duration.base` 180ms, `duration.slow` 280ms, `duration.slower` 450ms |
+| **density** | Compact and comfortable spacing/control metrics. | `density.compact`, `density.comfortable` |
+| **glyphs** | Unicode glyph and ASCII fallback for every state, component, border, spinner, progress bar. | `glyph.focused`, `glyph.success`, `glyph.tree_toggle` |
+| **gradients** | Exactly three sanctioned uses: brand signal rule, progress fill, retrieval pipeline legend. | `gradient.signal`, `gradient.progress`, `gradient.retrieval` |
+| **themes** | Complete palette + metadata variants; custom themes extend the same roles. | `theme.dark`, `theme.light`, `theme.high-contrast`, `theme.mono` |
+
+### 2.2 Semantic colour groups
+
+Every built-in theme and custom theme must define all roles in these groups:
+
+| Group | Roles |
+|-------|-------|
+| **surface** | `background`, `background_alt`, `surface`, `surface_raised`, `elevated`, `inset`, `hover`, `active`, `overlay`, `scrim`, `glass`, `topbar_bg` |
+| **border** | `border_subtle`, `border`, `border_strong`, `border_accent` |
+| **ink** | `text`, `text_muted`, `text_subtle`, `text_inverse`, `text_on_accent`, `link` |
+| **accent** | `accent`, `accent_hover`, `accent_pressed`, `accent_contrast`, `accent_soft`, `accent_border`, `accent_glow` |
+| **signal** | `neutral`, `neutral_soft`, `info`, `info_soft`, `success`, `success_soft`, `warning`, `warning_soft`, `error`, `error_soft` |
+| **status bar** | `status_bg`, `status_fg`, `status_muted`, `status_ok`, `status_warn`, `status_error`, `status_info`, `status_idle` |
+| **focus/selection** | `focus`, `focus_ring`, `focus_soft`, `selection`, `selection_bg`, `scrollbar_track`, `scrollbar_thumb`, `scrollbar_thumb_hover` |
+| **code** | `code_bg`, `code_bg_header`, `code_border`, `code_text`, `code_muted`, `code_keyword`, `code_string`, `code_number`, `code_comment` |
+| **graph/viz** | `graph_canvas`, `graph_grid`, `graph_edge`, `graph_edge_active`, `graph_selection`, `node_input`, `node_op`, `node_weights`, `node_attention`, `node_activation`, `node_output`, `node_control`, `node_const`, `viz_series2`, `viz_axis` |
+| **retrieval** | `retrieval_neural`, `retrieval_neural_soft`, `retrieval_trace`, `retrieval_trace_soft`, `retrieval_graph`, `retrieval_graph_soft`, `retrieval_index`, `retrieval_index_soft` |
+| **elevation** | `shadow` |
+
+Aliases are accepted at ingestion (`warn` → `warning`, `danger` → `error`,
+`primary` → `accent`, `text_primary` → `text`, `bg` → `background`,
+kebab-case, and snake/camel variants) but emitted names are canonical
+snake_case.
+
+### 2.3 Type scale
+
+| Role | Size (CSS) | Weight | Use |
+|------|------------|--------|-----|
+| `display` | 4xl clamp(36px, 4vw, 52px) | bold | Hero / empty-state headline |
+| `title` | 24px (`2xl`) | bold | Screen or page title |
+| `heading` | 20px (`xl`) | semibold | Section heading |
+| `subheading` | 17px (`lg`) | semibold | Card or panel subheading |
+| `body` | 14px (`base`) | regular | Default body and control text |
+| `body_sm` | 13px (`sm`) | regular | Compact body text |
+| `label` | 13px (`sm`) | medium | Field, button, tab labels |
+| `eyebrow` | 12px (`xs`) | semibold, wide, uppercase | Group eyebrow |
+| `caption` | 12px (`xs`) | regular | Non-essential captions and counts |
+| `code` / `code_inline` | 13px / 14px, mono | regular | Code, hashes, paths, identifiers |
+| `table_header` | 12px (`xs`) | semibold, wide, uppercase | Table column headers |
+| `metric` | 24px (`2xl`), mono | semibold | Large tabular metric |
+| `keycap` | 12px (`xs`), mono | semibold | Keyboard key chips |
+| `brand` | 17px (`lg`) | bold | Brand / signal mark |
+
+Terminal hierarchy is carried by **tone + attributes**, never pixel sizes:
+`brand`, `screen_title`, `section_heading`, `eyebrow`, `body`, `secondary`,
+`caption`, `code`, `code_muted`, `table_header`, `numeric`, `keycap`, `link`,
+`error_lead`, `success_lead`, `warning_lead`.
+
+### 2.4 Spacing, radius, elevation, motion, density
+
+| Category | Required values |
+|----------|-----------------|
+| **spacing grid** | `0`, `1`=4, `2`=8, `3`=12, `4`=16, `5`=20, `6`=24, `7`=28, `8`=32, `10`=40, `12`=48, `16`=64, `20`=80 px |
+| **spacing aliases** | `none`=0, `xxs`=2, `xs`=4, `sm`=8, `md`=16, `lg`=24, `xl`=32, `2xl`=48, `3xl`=64 px |
+| **terminal cells** | 0–4 cells, compact density reduces >1-cell steps by one (minimum 1) |
+| **radius** | `none`=0, `xs`=4, `sm`=6, `md`=8, `lg`=12, `xl`=16, `2xl`=22, `full`/`pill`=999 px |
+| **elevation** | `xs` level 1 (`border_subtle`), `sm` level 2 (`border`), `md` level 3 (`border_strong`), `lg` level 4 (`border_strong` + scrim), `glow` accent halo |
+| **motion durations** | `none`=0, `instant`=60, `fast`=120, `base`=180, `slow`=280, `slower`=450 ms; reduced motion collapses to 0 ms |
+| **easing** | `standard` cubic-bezier(0.2,0.7,0.2,1), `out` cubic-bezier(0.16,1,0.3,1), `in` cubic-bezier(0.5,0,0.75,0), `spring` cubic-bezier(0.34,1.56,0.64,1) browser only, `linear`, `none` |
+| **density** | `compact`: padding-x 8px / padding-y 4px, gap 8px, row 28px, controls 26/32/38px, font scale 0.9375, 1 cell padding; `comfortable`: padding-x 12px / padding-y 8px, gap 12px, row 36px, controls 30/36/42px, font scale 1.0, 2 cell padding |
+
+Spacing tokens must always resolve from the scale; arbitrary pixel values in
+widgets are a visual-bar failure.
+
+### 2.5 Resolution and theming contract
+
+- `get_theme(name, density, tier)` returns a resolved theme object spanning
+  palette, density metrics, layout metrics, and colour tier. Views pass that
+  one object down; they do not re-read environment variables per widget.
+- Translucent roles are composited over the theme surface before terminal or
+  Rich use; `scrollbar_track` stays transparent.
+- Colour tiers degrade in order: `truecolor` → `ansi256` → `ansi16` →
+  `monochrome`. Monochrome uses bold/dim/underline/reverse plus glyph+word.
+- Token names resolve via dotted access (`color.accent`, `space.md`,
+  `radius.lg`, `shadow.md`, `duration.fast`, `easing.out`, `text.body`,
+  `retrieval.graph`, `state.error`) and via generated `--qw-*` / `$qwan-*`
+  variables.
+
+All token definitions and JSON mirrors live under
+`cli/src/studio/design/tokens/`.
 
 ## 3. Widget inventory (every widget must have states)
 
