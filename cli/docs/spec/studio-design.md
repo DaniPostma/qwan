@@ -584,35 +584,85 @@ Mouse wheel scrolls the focused scroll region and never traps scroll.
 - Screen-reader-friendly textual equivalents exist for charts, sparklines,
   gauges, and diffs (summary sentence or key-value table).
 
-## 8. Visual‑bar audit checklist (non‑negotiable)
+## 8. Visual-bar audit checklist (non-negotiable, executable)
 
-| ✅ | Item |
-|----|------|
-| 1 | Header + body + footer on **every** screen |
-| 2 | Consistent 4/8/16/24/32 spacing |
-| 3 | Semantic color names used, never raw hex in source |
-| 4 | Rounded box borders, subtle gradients where tasteful |
-| 5 | Truecolor + 256 + 16 fallback path |
-| 6 | Smooth motion: eased progress, custom spinners, subtle transitions |
-| 7 | Live data: sparklines, live graphs, updating tables |
-| 8 | Mouse + keyboard parity, focus indicators, vim mode + default |
-| 9 | Graceful 16‑color fallback, resize handling, scrollback |
-|10 | Loading states with meaning (never a bare spinner) |
-|11 | Error states with the fix (never “error: failed”) |
-|12 | Help everywhere: inline hints, `?` key, `--help`, docs links |
-|13 | Every screen looks intentional and expensive (no blank slates) |
+Each screen or widget is audited against every row. A row passes only with
+the stated evidence; any failure returns the screen to its owner. Gate
+reviewers (A49/A50) record evidence per row in the design review document.
+Commands below are the canonical verification probes for a real environment;
+they are listed for the gate and are not executed during design-only passes.
 
-All screens must pass this audit (A50 visual‑bar gate). Failure ⇒ sent back to owner.
+| # | Requirement | Pass criterion / executable evidence |
+|---|-------------|--------------------------------------|
+| 1 | **Header + body + footer on every screen** | Snapshot shows title/breadcrumb header, body workspace, and status/key-hint footer. Probe: render each view at 80×24 and 140×40; assert all three regions present. |
+| 2 | **Consistent 4/8/16/24/32 spacing** | No arbitrary spacing literals; layout values come from `spacing_px(...)`/`--qw-space-*`/density metrics. Probe: `grep -rnE "padding.*[0-9]+px\|margin.*[0-9]+px" cli/src/studio --include='*.py'` returns only token definitions/layout constants. |
+| 3 | **Semantic colour names only, never raw hex in source** | Views/widgets/shell resolve roles or exported variables. Probe: `grep -rnE "#[0-9a-fA-F]{3,8}\b" cli/src/studio --include='*.py' \| grep -v 'design/tokens/'` returns no production hits (tests/fixtures excluded). |
+| 4 | **Rounded box borders, subtle gradients where tasteful** | Rounded Unicode borders (`box_glyphs("rounded")`) with ASCII fallback; gradients limited to `signal`, `progress`, `retrieval` from tokens. Probe: `grep -rn "linear-gradient\|gradient" cli/src/studio --include='*.py'` resolves only through token helpers. |
+| 5 | **Truecolor + 256 + 16 (+ mono) fallback** | Rendering at every `ColorTier` succeeds with no missing style; `validate_all()` passes and `check_tiers()` reports no errors. Probe: `python -c "from studio.design.tokens import validate_all; r=validate_all(); print(r.format()); assert r.ok"`. |
+| 6 | **Smooth motion: eased progress, custom spinners, subtle transitions** | Motion uses duration/easing/component tokens; reduced motion collapses to 0 ms; spinner uses token frames (static `…` under reduced motion); no animation exceeds 16 ms/frame. Probe: `grep -rn "duration_ms\|transition_css\|spinner_frame\|component_motion" cli/src/studio` covers animated widgets. |
+| 7 | **Live data: sparklines, live graphs, updating tables** | Retrieval/train/inspect surfaces update from live state at ≤ 33 ms coalescing, show numeric values with units, and never fake unavailable data as zero. Probe: review each live view renders a deterministic fixture and an unavailable/degraded fixture. |
+| 8 | **Mouse + keyboard parity, focus indicators, vim mode + default** | Every pointer action has a keyboard path; 2 px focus ring visible; arrow/Tab navigation works; vim mode opt-in with mode indicator. Probe: keyboard-only walkthrough of each view + pointer click-through; focus ring contrast ≥ 3:1. |
+| 9 | **Graceful 16-colour fallback, resize handling, scrollback** | `ColorTier.ANSI16` and `MONOCHROME` snapshots legible; resize 48×16 → 200×60 preserves focus/selection; scroll regions have thumb + overflow indicators. Probe: snapshot matrix includes ANSI16/MONO and 48×16/80×24/140×40. |
+| 10 | **Loading states with meaning (never a bare spinner)** | Every loading state renders spinner/skeleton **plus** a specific hint (`Loading index shards…`, `Embedding 128/512 chunks…`) and stable layout. Probe: `grep -rn "loading" cli/src/studio` shows visible text, not spinner-only. |
+| 11 | **Error states with the fix (never “error: failed”)** | Every error state names cause + next action/docs link; suggestions use did-you-mean/fix descriptors; errors use `glyph.error` + word. Probe: `grep -rnE "error: failed\|Something went wrong" cli/src/studio` returns no hits. |
+| 12 | **Help everywhere: inline hints, `?` key, `--help`, docs links** | Every widget has inline hint/tooltip; `?` opens context help from any screen; CLI `--help` is current; help links resolve to local docs. Probe: keyboard `?` on each screen; `python -m qwan_cli --help`; docs link audit. |
+| 13 | **Every screen looks intentional and expensive (no blank slates)** | Every screen has populated default or an informative empty state with call to action, brand signal, hierarchy, and token spacing. Probe: render every view with empty data — none blank; visual review passes all rows above. |
 
-## 9. Token file layout
+### 8.1 Gate procedure
+
+1. **Token gate:** `validate_all()` returns `ok=True` (no errors) for all
+   built-in themes, scales, motion, glyphs, tiers, and exports.
+2. **Snapshot matrix:** each view rendered in dark/light/high-contrast/mono at
+   truecolor/ansi256/ansi16/monochrome and widths 48, 80, 140 columns.
+3. **Interaction pass:** keyboard-only traversal (Tab/Shift-Tab, arrows,
+   Enter/Space, Escape, `?`, `Ctrl+K`, vim mode) and pointer traversal reach
+   every action with visible focus.
+4. **Visual-bar audit:** all 13 rows pass with recorded evidence; failures are
+   returned to the owning agent and re-audited. A50 holds final ship gate.
+
+## 9. Token package layout
+
+The runtime source of truth is the pure-Python, stdlib-only package
+`cli/src/studio/design/tokens/` (Rich/Textual are consumers, never
+dependencies). Its module map:
 
 ```
 cli/src/studio/design/tokens/
-  colors.json          # semantic + raw mapping
-  type-scale.json
-  spacing.json
-  radius.json
-  elevation.json
-  motion.json
-  density.json
+  __init__.py      # public API re-exports, TOKEN_API_VERSION
+  color.py         # Color, parsing, alpha compositing, WCAG contrast, quantise, tiers
+  palette.py       # raw ramps, semantic tables for every theme, states, status, retrieval, gradients, aliases
+  states.py        # interaction-state token map (default/hover/focus/active/disabled/loading/error/empty)
+  typography.py    # browser type scale + terminal text roles
+  scales.py        # spacing, radius, elevation, density, z-layers, layout metrics, breakpoints
+  motion.py        # durations, easings, component recipes, transition primitives, reduced motion
+  themes.py        # Theme, ThemeManager, env detection, dotted token access, catalog
+  glyphs.py        # Unicode/ASCII state, component, border, spinner and progress glyphs
+  export.py        # --qw-* CSS, $qwan-* Textual, Rich styles, ANSI, gradients
+  assets.py        # JSON token mirror loader/validator
+  validation.py    # palette, contrast, scale, motion, glyph, tier, export checks
+  JSON mirrors:    # colors.json, type-scale.json, spacing.json, radius.json,
+                   # elevation.json, motion.json, density.json, states.json
 ```
+
+Consumers import from the package root or the focused submodule:
+
+```python
+from studio.design.tokens import (
+    ColorTier, Density, ThemeName, get_theme, theme_from_env,
+    state_glyph, progress_bar, quantize, contrast_ratio,
+    css_variables, render_css, textual_variables, render_textual_css,
+    rich_style, rich_styles, gradient_rule, validate_all, assert_valid,
+)
+```
+
+Token export contract:
+
+- CSS variables use `--qw-*` (canonical semantic names plus the browser
+  `tokens.css` aliases such as `--qw-bg-canvas`, `--qw-danger`,
+  `--qw-space-4`, `--qw-radius-md`, `--qw-dur-fast`, `--qw-ease-out`).
+- Textual variables use `$qwan-*` plus standard Textual aliases (`$primary`,
+  `$surface`, `$error`, `$footer-key-*`).
+- JSON mirrors are loaded by `assets.py` for tooling/docs/browser parity and
+  are checked against the Python tables; mismatches are validation errors.
+- Raw hex values exist only inside `palette.py` (and its JSON mirror); all
+  other Studio modules resolve semantic tokens.
