@@ -16,58 +16,161 @@ from typing import Any, Iterable, Mapping, Sequence
 ONBOARDING_SCHEMA_VERSION = 1
 STATE_VERSION = 1
 
-# Ordered first-run flow.  The splash doubles as the qwan.json explainer and
-# skip entry point; the final screen is the ready-to-go handoff.
-FLOW_STEPS: tuple[str, ...] = ("splash", "project", "preset", "knobs", "ready")
+# Ordered first-run flow.  The splash doubles as the qwan.json / RBNN /
+# instant-train explainer and skip entry point; the final screen is ready.
+FLOW_STEPS: tuple[str, ...] = ("splash", "project", "preset", "knobs", "retrieval", "ready")
 
 STEP_TITLES: dict[str, str] = {
     "splash": "Welcome",
     "project": "Project",
     "preset": "Preset",
     "knobs": "Review knobs",
+    "retrieval": "Retrieval network",
     "ready": "Ready",
 }
 
 STEP_EYEBROWS: dict[str, str] = {
     "splash": "FIRST RUN",
-    "project": "PROJECT SETUP",
+    "project": "PROJECT WIZARD",
     "preset": "STARTING POINT",
     "knobs": "qwan.json",
+    "retrieval": "RBNN + INSTANT-TRAIN",
     "ready": "READY TO GO",
 }
 
 STEP_DESCRIPTIONS: dict[str, str] = {
     "splash": "A calm first-run path from zero to a working local project.",
-    "project": "Name the project, pick a template, and choose where it lives.",
+    "project": "Name the project, pick a wizard template, and choose where it lives.",
     "preset": "Choose a proven starting point. Every value can be tuned later.",
     "knobs": "Review the handful of qwan.json knobs that matter right now.",
-    "ready": "Create the project and choose what to do next.",
+    "retrieval": "Introduce the RBNN neural retrieval network and instant-train, then create.",
+    "ready": "Project is ready: copy a command or open it in Studio.",
 }
 
 TEMPLATE_CHOICES: tuple[tuple[str, str], ...] = (
-    ("language-model", "Language model — embedding, residual blocks, LM head"),
-    ("classifier", "Classifier — dense MLP with cross-entropy loss"),
-    ("embedding", "Embedding encoder — token embedding plus normalization"),
-    ("blank", "Blank — minimal numeric graph to build on"),
+    ("chat", "Chat — local assistant with streaming replies and personality"),
+    ("rag", "RAG — corpus, RBNN neural retrieval network, cited answers"),
+    ("train", "Train — dataset, training loop, and instant-train warm start"),
+    ("agent", "Agent — local tools, adapters, and grounded multi-step work"),
+    ("custom", "Custom — minimal graph and directories to build your own"),
 )
 
 TEMPLATE_IDS: tuple[str, ...] = tuple(item[0] for item in TEMPLATE_CHOICES)
 
 TEMPLATE_ALIASES: dict[str, str] = {
-    "language-model": "language-model",
-    "language_model": "language-model",
-    "lm": "language-model",
-    "llm": "language-model",
-    "text": "language-model",
-    "classifier": "classifier",
-    "classification": "classifier",
-    "classify": "classifier",
-    "embedding": "embedding",
-    "embeddings": "embedding",
-    "embed": "embedding",
-    "blank": "blank",
-    "minimal": "blank",
-    "empty": "blank",
+    "chat": "chat",
+    "assistant": "chat",
+    "local-assistant": "chat",
+    "language-model": "chat",
+    "language_model": "chat",
+    "lm": "chat",
+    "llm": "chat",
+    "text": "chat",
+    "rag": "rag",
+    "retrieval": "rag",
+    "retrieval-notes": "rag",
+    "embedding": "rag",
+    "embeddings": "rag",
+    "embed": "rag",
+    "train": "train",
+    "training": "train",
+    "classifier": "train",
+    "classification": "train",
+    "classify": "train",
+    "agent": "agent",
+    "agents": "agent",
+    "tools": "agent",
+    "custom": "custom",
+    "custom-build": "custom",
+    "blank": "custom",
+    "minimal": "custom",
+    "empty": "custom",
+}
+
+# Human-facing template metadata used by onboarding and the studio wizard.
+TEMPLATE_INFO: dict[str, dict[str, Any]] = {
+    "chat": {
+        "title": "Chat",
+        "tagline": "A local conversational assistant.",
+        "description": (
+            "Transformer chat scaffold with streaming replies, personality "
+            "defaults, optional tools, and an instant-train warm start."
+        ),
+        "init_template": "language-model",
+        "supports_train": True,
+        "directories": ("data", "compiled", "out", "docs"),
+        "default_preset": "local-assistant",
+        "retrieval_default": "off",
+    },
+    "rag": {
+        "title": "RAG",
+        "tagline": "Corpus plus RBNN neural retrieval network.",
+        "description": (
+            "Retrieval-augmented project with corpus, chunking, a local RBNN "
+            "neural retrieval network index, citations, and grounded chat."
+        ),
+        "init_template": "embedding",
+        "supports_train": True,
+        "directories": ("corpus", "data", "artifacts", "compiled", "out", "docs"),
+        "default_preset": "neural-rag",
+        "retrieval_default": "hybrid",
+    },
+    "train": {
+        "title": "Train",
+        "tagline": "Dataset-first training project with instant-train defaults.",
+        "description": (
+            "Language-model or classifier scaffold with a train block, dataset "
+            "pipeline, checkpoint directory, and instant-train preset support."
+        ),
+        "init_template": "language-model",
+        "supports_train": True,
+        "directories": ("data", "out", "compiled", "docs", "artifacts"),
+        "default_preset": "instant-train",
+        "retrieval_default": "off",
+    },
+    "agent": {
+        "title": "Agent",
+        "tagline": "Tools, adapters, and local action loops.",
+        "description": (
+            "Agent scaffold with local tools registry, adapter directories, "
+            "retrieval grounding, audit-friendly logging, and safe defaults."
+        ),
+        "init_template": "language-model",
+        "supports_train": True,
+        "directories": ("data", "tools", "adapters", "compiled", "out", "docs"),
+        "default_preset": "agent-workbench",
+        "retrieval_default": "hybrid",
+    },
+    "custom": {
+        "title": "Custom",
+        "tagline": "Minimal directories and a blank graph to shape yourself.",
+        "description": (
+            "Minimal scaffold with project directories and a one-layer graph; "
+            "add your own model spec, training block, and retrieval settings."
+        ),
+        "init_template": "blank",
+        "supports_train": False,
+        "directories": ("data", "compiled", "out", "docs"),
+        "default_preset": "blank",
+        "retrieval_default": "off",
+    },
+}
+
+TEMPLATE_DIRECTORIES: dict[str, tuple[str, ...]] = {
+    key: tuple(value["directories"]) for key, value in TEMPLATE_INFO.items()
+}
+
+INIT_TEMPLATE_FOR: dict[str, str] = {
+    key: str(value["init_template"]) for key, value in TEMPLATE_INFO.items()
+}
+
+RETRIEVAL_MODES: tuple[str, ...] = ("hybrid", "dense", "bm25", "off")
+
+RETRIEVAL_MODE_DESCRIPTIONS: dict[str, str] = {
+    "hybrid": "RBNN hybrid index: lexical BM25 + dense neural retrieval, reranked and cited.",
+    "dense": "RBNN dense index: neural embedding similarity over local chunks.",
+    "bm25": "Classic lexical BM25 index: fast, deterministic, no embeddings.",
+    "off": "No retrieval index yet; enable it later in qwan.json or Studio.",
 }
 
 BOOL_TRUE = frozenset({"1", "true", "yes", "on", "y"})
@@ -435,7 +538,7 @@ class ProjectDraft:
 
     name: str = ""
     directory: str = ""
-    template: str = "language-model"
+    template: str = "chat"
     model_name: str = ""
     description: str = ""
     dataset: str = "data/train.bin"
@@ -445,6 +548,12 @@ class ProjectDraft:
     force: bool = False
     dry_run: bool = False
     preset_id: str = "local-assistant"
+    retrieval_enabled: bool = True
+    retrieval_mode: str = "hybrid"
+    retrieval_backend: str = "builtin"
+    corpus_path: str = "corpus"
+    instant_train: bool = True
+    open_in_studio: bool = True
     knobs: dict[str, Any] = field(default_factory=dict)
     skipped_review: bool = False
 
@@ -463,6 +572,14 @@ class ProjectDraft:
         base = self.name.strip() or "qwan-project"
         return base
 
+    def effective_retrieval_mode(self) -> str:
+        mode = (self.retrieval_mode or "hybrid").strip().lower()
+        if mode not in RETRIEVAL_MODES:
+            return "hybrid"
+        if not self.retrieval_enabled:
+            return "off"
+        return mode
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "name": self.name,
@@ -477,6 +594,12 @@ class ProjectDraft:
             "force": self.force,
             "dry_run": self.dry_run,
             "preset_id": self.preset_id,
+            "retrieval_enabled": self.retrieval_enabled,
+            "retrieval_mode": self.retrieval_mode,
+            "retrieval_backend": self.retrieval_backend,
+            "corpus_path": self.corpus_path,
+            "instant_train": self.instant_train,
+            "open_in_studio": self.open_in_studio,
             "knobs": dict(self.knobs),
             "skipped_review": self.skipped_review,
         }
@@ -491,7 +614,12 @@ class OnboardingProfile:
     preset_name: str = ""
     project_name: str = ""
     project_directory: str = ""
-    template: str = "language-model"
+    template: str = "chat"
+    retrieval_enabled: bool = True
+    retrieval_mode: str = "hybrid"
+    corpus_path: str = "corpus"
+    instant_train: bool = True
+    open_in_studio: bool = True
     knobs: dict[str, Any] = field(default_factory=dict)
     skipped_review: bool = False
     qwan_json_path: str = ""
@@ -505,6 +633,11 @@ class OnboardingProfile:
             "project_name": self.project_name,
             "project_directory": self.project_directory,
             "template": self.template,
+            "retrieval_enabled": self.retrieval_enabled,
+            "retrieval_mode": self.retrieval_mode,
+            "corpus_path": self.corpus_path,
+            "instant_train": self.instant_train,
+            "open_in_studio": self.open_in_studio,
             "knobs": dict(self.knobs),
             "skipped_review": self.skipped_review,
             "qwan_json_path": self.qwan_json_path,
@@ -523,6 +656,11 @@ class OnboardingProfile:
             project_name=_text(data.get("project_name"), ""),
             project_directory=_text(data.get("project_directory"), ""),
             template=_normalize_template_safe(data.get("template")),
+            retrieval_enabled=bool(data.get("retrieval_enabled")) if isinstance(data.get("retrieval_enabled"), bool) else True,
+            retrieval_mode=_text(data.get("retrieval_mode"), "hybrid") or "hybrid",
+            corpus_path=_text(data.get("corpus_path"), "corpus") or "corpus",
+            instant_train=bool(data.get("instant_train")) if isinstance(data.get("instant_train"), bool) else True,
+            open_in_studio=bool(data.get("open_in_studio")) if isinstance(data.get("open_in_studio"), bool) else True,
             knobs=dict(knobs) if isinstance(knobs, Mapping) else {},
             skipped_review=bool(data.get("skipped_review")) if isinstance(data.get("skipped_review"), bool) else False,
             qwan_json_path=_text(data.get("qwan_json_path"), ""),
@@ -723,9 +861,9 @@ def _timestamp(value: Any) -> float:
 
 def _normalize_template_safe(value: Any) -> str:
     try:
-        return normalize_template(str(value or "language-model"))
+        return normalize_template(str(value or "chat"))
     except OnboardingValidationError:
-        return "language-model"
+        return "chat"
 
 
 def normalize_template(raw: str) -> str:
@@ -737,6 +875,65 @@ def normalize_template(raw: str) -> str:
         return TEMPLATE_ALIASES[alt]
     choices = ", ".join(TEMPLATE_IDS)
     raise OnboardingValidationError([f"unknown template '{raw}'; choose one of: {choices}"])
+
+
+def template_info(raw: str) -> dict[str, Any]:
+    """Return metadata for a wizard template or a legacy alias."""
+    canonical = normalize_template(raw)
+    info = dict(TEMPLATE_INFO[canonical])
+    info["id"] = canonical
+    return info
+
+
+def template_directories(raw: str) -> tuple[str, ...]:
+    return TEMPLATE_DIRECTORIES[normalize_template(raw)]
+
+
+def init_template_for(raw: str) -> str:
+    """Map an onboarding wizard template to a commands.init template name."""
+    return INIT_TEMPLATE_FOR[normalize_template(raw)]
+
+
+def normalize_retrieval_mode(raw: str) -> str:
+    key = (raw or "").strip().lower().replace("_", "-")
+    aliases = {
+        "enabled": "hybrid",
+        "on": "hybrid",
+        "true": "hybrid",
+        "neural": "dense",
+        "vector": "dense",
+        "lexical": "bm25",
+        "none": "off",
+        "disabled": "off",
+        "false": "off",
+    }
+    key = aliases.get(key, key)
+    if key not in RETRIEVAL_MODES:
+        choices = ", ".join(RETRIEVAL_MODES)
+        raise OnboardingValidationError(
+            [f"unknown retrieval mode '{raw}'; choose one of: {choices}"]
+        )
+    return key
+
+
+def validate_retrieval_mode(value: str) -> list[str]:
+    try:
+        normalize_retrieval_mode(value)
+    except OnboardingValidationError as exc:
+        return list(exc.errors)
+    return []
+
+
+def validate_backend(value: str) -> list[str]:
+    raw = (value or "").strip().lower()
+    if raw in ("builtin", "ann", "exact", "disk"):
+        return []
+    return ["Retrieval backend must be one of: builtin, ann, exact, disk."]
+
+
+def open_in_studio_command(directory: str) -> str:
+    target = (directory or ".").strip() or "."
+    return f"qwan studio --workspace {target}"
 
 
 def slugify(value: str) -> str:
