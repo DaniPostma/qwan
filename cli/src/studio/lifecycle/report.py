@@ -274,6 +274,16 @@ def render_uninstall_result(result: UninstallResult) -> str:
     for error in result.errors:
         lines.append(f"  error:   {error}")
     lines.append(f"bytes freed: {human_bytes(result.bytes_freed)}")
+    if result.leftovers:
+        lines.append("leftovers:")
+        for item in result.leftovers:
+            lines.append(
+                f"  [{item.category}/{item.kind}] {item.path} "
+                f"({human_bytes(item.size_bytes)}; {item.reason})"
+            )
+        lines.append(f"leftover bytes: {human_bytes(result.leftover_bytes)}")
+    else:
+        lines.append("leftovers: none")
     if result.package_hint:
         lines.append(result.package_hint)
     return _ensure_newline("\n".join(lines))

@@ -451,6 +451,26 @@ class UninstallPlan:
 
 
 @dataclass
+class Leftover:
+    """A QWAN-related path that remains after uninstall."""
+
+    path: str
+    category: str = "other"
+    kind: str = "file"
+    size_bytes: int = 0
+    reason: str = "present after uninstall"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "category": self.category,
+            "kind": self.kind,
+            "size_bytes": int(self.size_bytes),
+            "reason": self.reason,
+        }
+
+
+@dataclass
 class UninstallResult:
     status: Status
     dry_run: bool
@@ -459,6 +479,8 @@ class UninstallResult:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     bytes_freed: int = 0
+    leftovers: list[Leftover] = field(default_factory=list)
+    leftover_bytes: int = 0
     package_hint: str = ""
     schema: str = REPORT_SCHEMA
 
@@ -472,6 +494,9 @@ class UninstallResult:
             "errors": list(self.errors),
             "warnings": list(self.warnings),
             "bytes_freed": self.bytes_freed,
+            "leftovers": [item.to_dict() for item in self.leftovers],
+            "leftover_count": len(self.leftovers),
+            "leftover_bytes": self.leftover_bytes,
             "package_hint": self.package_hint,
         }
 

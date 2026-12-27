@@ -64,6 +64,7 @@ from .tui import (
 from .uninstall import (
     UninstallOptions,
     build_uninstall_plan,
+    compute_leftovers,
     confirm_uninstall,
     execute_uninstall_plan,
 )
@@ -744,6 +745,8 @@ def _cmd_uninstall(inv: LifecycleInvocation) -> int:
             warnings=list(plan.warnings),
             package_hint="Nothing to remove. The Python package is not removed by this command.",
         )
+        result.leftovers = compute_leftovers(plan, dry_run=dry_run, env=inv.env, result=result)
+        result.leftover_bytes = sum(item.size_bytes for item in result.leftovers)
     else:
         confirmed = confirm_uninstall(
             plan,
@@ -759,7 +762,12 @@ def _cmd_uninstall(inv: LifecycleInvocation) -> int:
                 code="E_CANCELLED",
                 exit_code=EXIT_CANCELLED,
             )
-        result = execute_uninstall_plan(plan, dry_run=dry_run, force=bool(args.force))
+        result = execute_uninstall_plan(
+            plan,
+            dry_run=dry_run,
+            force=bool(args.force),
+            env=inv.env,
+        )
 
     if args.report:
         _export(result, args.report)

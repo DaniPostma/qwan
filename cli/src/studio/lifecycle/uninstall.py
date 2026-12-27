@@ -28,6 +28,7 @@ from .models import (
     EXIT_OK,
     EXIT_PERMISSION,
     EXIT_USAGE,
+    Leftover,
     LifecycleError,
     PreservedItem,
     Status,
@@ -495,11 +496,218 @@ def _remove_tree(path: Path) -> None:
     path.rmdir()
 
 
+def _scan_leftover_size(path: Path) -> tuple[str, int]:
+    try:
+        if path.is_symlink():
+            return "symlink", 0
+        if path.is_dir():
+            return "directory", path_size(path)
+        return "file", int(os.lstat(path).st_size)
+    except OSError:
+        return "file", 0
+
+
+def compute_leftovers(
+    plan: UninstallPlan,
+    *,
+    dry_run: bool,
+    env: Optional[Mapping[str, str]] = None,
+    result: Optional[UninstallResult] = None,
+) -> list[Leftover]:
+    """Scan recognised QWAN locations for paths remaining after uninstall.
+
+    For dry runs, paths that are scheduled for removal are excluded so the
+    report describes what would actually remain (kept config, skipped or
+    failed removals, marker blocks, and preserved entries).
+    """
+
+    source = os.environ if env is None else env
+    leftovers: dict[str, Leftover] = {}
+
+    def add(item: Leftover) -> None:
+        key = norm(item.path)
+        if not key:
+            return
+        existing = leftovers.get(key)
+        if existing is None:
+            leftovers[key] = item
+        elif item.size_bytes > existing.size_bytes:
+            existing.size_bytes = item.size_bytes
+
+    actions_by_path = {norm(action.path): action for action in plan.actions}
+    planned_dirs: list[str] = []
+    planned_paths: set[str] = set()
+    for action in plan.actions:
+        status = str(action.status or "").lower()
+        if dry_run:
+            if status.startswith("planned"):
+                if action.kind == ActionKind.DIRECTORY:
+                    planned_dirs.append(norm(action.path))
+                else:
+                    planned_paths.add(norm(action.path))
+        elif status == ActionStatus.REMOVED.value:
+            planned_paths.add(norm(action.path))
+
+    def covered(path: str) -> bool:
+        normalized = norm(path)
+        if normalized in planned_paths:
+            return True
+        for directory in planned_dirs:
+            if normalized == directory or is_within(normalized, directory):
+                return True
+        return False
+
+    def add_path(path_str: str, category: str, reason: str = "") -> None:
+        if not path_str:
+            return
+        path = Path(path_str)
+        if not path_exists(path):
+            return
+        normalized = norm(str(path))
+        if covered(normalized):
+            return
+        action = actions_by_path.get(normalized)
+        if action is not None and str(action.status).lower() in {ActionStatus.FAILED.value, ActionStatus.SKIPPED.value}:
+            if action.error and action.error != "already absent":
+                reason = action.error
+        kind, size = _scan_leftover_size(path)
+        add(
+            Leftover(
+                path=normalized,
+                category=category,
+                kind=kind,
+                size_bytes=size,
+                reason=reason or "present after uninstall",
+            )
+        )
+
+    # Global command shims.
+    command_dir = Path(plan.bin_dir or bin_dir(source))
+    for command in KNOWN_COMMANDS:
+        add_path(str(command_dir / command), "bin")
+
+    # Install manifests discovered/planned by the uninstaller.
+    for manifest in plan.manifests:
+        add_path(str(manifest), "manifest", "install manifest remains")
+
+    # Managed data/toolchain/studio asset roots.
+    for root_value in (
+        plan.data_dir,
+        str(qwan_home(source)),
+        str(toolchain_root(source)),
+        *[str(path) for path in studio_asset_dirs(source)],
+        str(logs_dir(source)),
+    ):
+        if not root_value:
+            continue
+        add_path(root_value, "data")
+
+    # Config/state/cache directories (kept or partially removed).
+    if plan.keep_config and plan.config_dir:
+        config_path = Path(plan.config_dir)
+        if path_exists(config_path) and not covered(str(config_path)):
+            kind, size = _scan_leftover_size(config_path)
+            add(
+                Leftover(
+                    path=norm(str(config_path)),
+                    category="config",
+                    kind=kind,
+                    size_bytes=size,
+                    reason="config kept by --keep-config (use --purge-config to remove)",
+                )
+            )
+    else:
+        add_path(plan.config_dir, "config")
+    if plan.keep_data:
+        for root_value in (plan.data_dir, plan.state_dir, plan.cache_dir):
+            if root_value and path_exists(root_value) and not covered(root_value):
+                kind, size = _scan_leftover_size(Path(root_value))
+                add(
+                    Leftover(
+                        path=norm(root_value),
+                        category="state" if root_value != plan.data_dir else "data",
+                        kind=kind,
+                        size_bytes=size,
+                        reason="data kept by --keep-data",
+                    )
+                )
+    else:
+        add_path(plan.state_dir, "state")
+        add_path(plan.cache_dir, "cache")
+
+    # Completion files.
+    for candidate in completion_candidates(source):
+        add_path(str(candidate), "completion")
+
+    # Shell rc marker blocks.
+    for rc_path_str in shell_rc_candidates(source):
+        rc_path = Path(rc_path_str)
+        if not rc_path.is_file() or covered(str(rc_path)):
+            continue
+        if any(str(rc_path) == str(action.path) and str(action.status).lower() == ActionStatus.REMOVED.value for action in plan.actions):
+            continue
+        try:
+            text = rc_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        marker_present = any(pair[0] in text or pair[1] in text for pair in _MARKER_PAIRS)
+        if marker_present:
+            add(
+                Leftover(
+                    path=norm(str(rc_path)),
+                    category="shell",
+                    kind="file",
+                    size_bytes=0,
+                    reason="QWAN PATH marker block remains",
+                )
+            )
+
+    # Preserved and kept entries that still exist.
+    preserved_paths: list[tuple[str, str, str]] = []
+    for item in plan.preserved:
+        preserved_paths.append((item.path, item.category, item.reason))
+    if result is not None:
+        for entry in result.kept:
+            if isinstance(entry, Mapping):
+                preserved_paths.append(
+                    (
+                        str(entry.get("path", "") or ""),
+                        str(entry.get("category", "other") or "other"),
+                        str(entry.get("reason", "preserved") or "preserved"),
+                    )
+                )
+    for path_str, category, reason in preserved_paths:
+        if not path_str:
+            continue
+        path = Path(path_str)
+        if not path_exists(path):
+            continue
+        normalized = norm(str(path))
+        if normalized in leftovers:
+            continue
+        # Avoid duplicating a child already covered by a leftover directory.
+        if any(existing != normalized and is_within(normalized, existing) for existing in leftovers):
+            continue
+        kind, size = _scan_leftover_size(path)
+        add(
+            Leftover(
+                path=normalized,
+                category=category,
+                kind=kind,
+                size_bytes=size,
+                reason=reason,
+            )
+        )
+
+    return sorted(leftovers.values(), key=lambda item: (item.category, item.path))
+
+
 def execute_uninstall_plan(
     plan: UninstallPlan,
     *,
     dry_run: Optional[bool] = None,
     force: Optional[bool] = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> UninstallResult:
     """Apply a plan (or simulate it) and return a structured result."""
 
@@ -585,6 +793,8 @@ def execute_uninstall_plan(
 
     if result.errors:
         result.status = Status.FAIL
+    result.leftovers = compute_leftovers(plan, dry_run=simulate, env=env, result=result)
+    result.leftover_bytes = sum(item.size_bytes for item in result.leftovers)
     result.package_hint = (
         "The Python package is not removed by this command. "
         "Uninstall qwan-cli with your Python installer (for example: pip uninstall qwan-cli)."
@@ -689,7 +899,7 @@ def uninstall(
         )
     # For shell rc actions, mark removal if the manifest declared the rc file
     # was created by the installer and becomes empty after stripping.
-    result = execute_uninstall_plan(plan, dry_run=opts.dry_run, force=opts.force)
+    result = execute_uninstall_plan(plan, dry_run=opts.dry_run, force=opts.force, env=env)
     return plan, result
 
 
@@ -697,6 +907,7 @@ __all__ = [
     "KNOWN_COMMANDS",
     "UninstallOptions",
     "build_uninstall_plan",
+    "compute_leftovers",
     "confirm_uninstall",
     "execute_uninstall_plan",
     "strip_qwan_blocks",
