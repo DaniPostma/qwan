@@ -28,7 +28,10 @@ from .models import (
     CreationOutcome,
     ProjectDraft,
     derive_model_name,
+    init_template_for,
     normalize_template,
+    template_directories,
+    template_info,
     validate_directory,
     validate_project_name,
 )
@@ -209,7 +212,7 @@ class InitAdapter:
             "name": draft.name.strip(),
             "directory": directory_value,
             "command": "init",
-            "template": normalize_template(draft.template),
+            "template": init_template_for(draft.template),
             "model_name": draft.effective_model_name(),
             "description": draft.description.strip() or None,
             "dataset": draft.dataset.strip() or "data/train.bin",
@@ -336,8 +339,44 @@ class InitAdapter:
                 )
             outcome = self._normalize_result(result)
             outcome.adapter = self.source
+            if outcome.ok:
+                self._ensure_directories(draft, outcome)
             return outcome
         return self._create_fallback(draft, progress)
+
+    def _extra_directories(self, draft: ProjectDraft) -> list[str]:
+        """Template directories plus corpus/assets needed by the chosen template."""
+        template = normalize_template(draft.template)
+        dirs = list(template_directories(template))
+        if draft.effective_retrieval_mode() != "off":
+            corpus = (draft.corpus_path or "corpus").strip().strip("/") or "corpus"
+            if corpus not in dirs:
+                dirs.append(corpus)
+        if draft.instant_train and "artifacts" not in dirs:
+            dirs.append("artifacts")
+        return dirs
+
+    def _ensure_directories(self, draft: ProjectDraft, outcome: CreationOutcome) -> None:
+        """Create template directories and record them on the outcome."""
+        dirs = self._extra_directories(draft)
+        if draft.dry_run:
+            for rel in dirs:
+                if rel not in outcome.created_dirs:
+                    outcome.created_dirs.append(rel)
+            return
+        root = Path(outcome.directory or self._resolved_directory(draft))
+        if not root.is_absolute():
+            root = self.cwd / root
+        for rel in dirs:
+            target = root / rel
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                outcome.ok = False
+                outcome.errors.append(f"failed to create directory '{rel}': {exc}")
+                continue
+            if rel not in outcome.created_dirs:
+                outcome.created_dirs.append(rel)
 
     def resolved_directory(self, draft: ProjectDraft) -> str:
         """Public form of the target directory resolution used by create()."""
@@ -366,6 +405,7 @@ class InitAdapter:
         layers = int(draft.knobs.get("model.architecture.num_layers", 2))
         vocab = int(draft.knobs.get("model.vocabulary.vocab_size", 4096))
         desc = draft.description.strip() or f"Project scaffolded by QWAN onboarding ({template})"
+        template_meta = template_info(template)
         qms_lines = [
             "qms 2.0;",
             "",
@@ -376,28 +416,7 @@ class InitAdapter:
             "    format_version = 2;",
             "  }",
         ]
-        if template == "classifier":
-            qms_lines.extend(
-                [
-                    f"  tensor w1 : f32 [64, 64] = zeros();",
-                    f"  tensor b1 : f32 [64] = zeros();",
-                    f"  tensor w2 : f32 [4, 64] = zeros();",
-                    f"  tensor b2 : f32 [4] = zeros();",
-                    "  graph main {",
-                    "    input x : f32 [batch, 64];",
-                    "    input targets : i32 [batch];",
-                    "    node h0 = linear(x, w1, b1) { has_bias = true; };",
-                    "    node h1 = gelu(h0) { approximate = \"none\"; };",
-                    "    node logits_node = linear(h1, w2, b2) { has_bias = true; };",
-                    "    node loss = cross_entropy(logits_node, targets) { reduction = \"mean\"; };",
-                    "    output logits = logits_node;",
-                    "    output train_loss = loss;",
-                    "  }",
-                    "}",
-                    "",
-                ]
-            )
-        elif template == "embedding":
+        if template == "rag":
             embed_dim = max(1, min(hidden, 4096))
             qms_lines.extend(
                 [
@@ -423,7 +442,7 @@ class InitAdapter:
                     "",
                 ]
             )
-        elif template == "blank":
+        elif template == "custom":
             qms_lines.extend(
                 [
                     "  tensor weight : f32 [64, 64] = zeros();",
@@ -516,7 +535,9 @@ class InitAdapter:
             f"name = {json.dumps(draft.name.strip() or 'qwan-project')}",
             f"model = {json.dumps(model_name)}",
             f"template = {json.dumps(template)}",
+            f"init_template = {json.dumps(init_template_for(template))}",
             f"description = {json.dumps(desc)}",
+            f"directories = {json.dumps(list(self._extra_directories(draft)))}",
             "",
             "[model]",
             f"spec = \"model.qms\"",
@@ -525,23 +546,48 @@ class InitAdapter:
             "[dataset]",
             f"path = {json.dumps(draft.dataset or 'data/train.bin')}",
             "",
+            "[retrieval]",
+            f"enabled = {'true' if draft.effective_retrieval_mode() != 'off' else 'false'}",
+            f"mode = {json.dumps(draft.effective_retrieval_mode())}",
+            f"backend = {json.dumps(draft.retrieval_backend or 'builtin')}",
+            f"corpus = {json.dumps(draft.corpus_path or 'corpus')}",
+            "",
+            "[training]",
+            f"instant_train = {'true' if draft.instant_train else 'false'}",
+            "",
         ]
         readme_lines = [
             f"# {draft.name.strip() or 'qwan-project'}",
             "",
             desc,
             "",
+            f"Template: **{template_meta['title']}** — {template_meta['tagline']}",
+            "",
             "## Next steps",
             "",
             "```sh",
+            f"qwan studio --workspace .",
             f"qwan compile model.qms --out compiled/{draft.name.strip() or 'qwan-project'}.qbin",
             "qwan doctor",
-            "qwan studio --workspace .",
-            "```",
-            "",
-            "Project knobs live in `qwan.json`; generated scaffold settings live in `qwan.toml`.",
-            "",
         ]
+        if draft.effective_retrieval_mode() != "off":
+            readme_lines.extend(
+                [
+                    f"qwan retrieval build --corpus {draft.corpus_path or 'corpus'}",
+                ]
+            )
+        if draft.instant_train:
+            readme_lines.append(
+                f"qwan train model.qms --dataset {draft.dataset or 'data/train.bin'}"
+            )
+        readme_lines.extend(
+            [
+                "```",
+                "",
+                "Project knobs live in `qwan.json`; generated scaffold settings live in `qwan.toml`.",
+                "",
+            ]
+        )
         gitignore = "\n".join(
             [
                 ".qwan/",
@@ -586,7 +632,9 @@ class InitAdapter:
                     "size": str(len(content.encode("utf-8"))),
                 }
             )
+        directories = self._extra_directories(draft)
         if draft.dry_run:
+            outcome.created_dirs.extend(directories)
             outcome.git_status = "would_initialize" if draft.git else "skipped"
             outcome.git_message = "dry run: no files written"
             if progress:
@@ -598,6 +646,16 @@ class InitAdapter:
             outcome.ok = False
             outcome.errors.append(f"failed to create project directory: {exc}")
             return outcome
+        for rel in directories:
+            if progress:
+                progress(f"Creating directory {rel}", 0.1)
+            try:
+                (target / rel).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                outcome.ok = False
+                outcome.errors.append(f"failed to create directory '{rel}': {exc}")
+                return outcome
+            outcome.created_dirs.append(rel)
         total = max(len(files), 1)
         for index, (rel, content) in enumerate(sorted(files.items())):
             if progress:
