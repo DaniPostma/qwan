@@ -328,7 +328,9 @@ def _prepare_step(
         if target == "preview":
             return True, []
         if args.skip_retrieval or args.skip_all:
-            if not handlers.skip_retrieval():
+            # Respect explicit retrieval/instant flags and knob overrides;
+            # defaults come from the preset when flags were omitted.
+            if not handlers.create():
                 return False, list(handlers.errors) or ["could not create project"]
         elif not handlers.next_step():
             return False, list(handlers.errors) or ["could not create project"]
