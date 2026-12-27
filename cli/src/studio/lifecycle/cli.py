@@ -444,11 +444,24 @@ def _cmd_update(inv: LifecycleInvocation) -> int:
     parser.add_argument("--state-file", default=None, metavar="PATH", help="override the rollback state file")
     parser.add_argument("--expected-sha256", "--sha256", dest="expected_sha256", default=None, metavar="HEX", help="explicit SHA-256 digest for the artifact")
     parser.add_argument("--checksum-file", default=None, metavar="PATH", help="explicit SHA256SUMS file")
+    parser.add_argument("--signature", default=None, metavar="SIG", help="detached Ed25519 signature (hex/base64 or path)")
+    parser.add_argument("--signature-file", default=None, metavar="PATH", help="file containing the detached Ed25519 signature")
+    parser.add_argument("--public-key", action="append", default=[], metavar="KEY", help="trusted Ed25519 public key (hex/base64, repeatable)")
+    parser.add_argument("--require-signature", action="store_true", help="fail when the artifact has no verified Ed25519 signature")
+    parser.add_argument("--tui", action="store_true", help="show update progress in the Textual TUI")
+    parser.add_argument("--no-progress", action="store_true", help="disable progress reporting")
     parser.add_argument("--timeout", type=float, default=30.0, metavar="SECONDS", help="download timeout")
     parser.add_argument("--local-version", default=None, metavar="VERSION", help="override detected local version")
     parser.add_argument("--component", action="append", default=[], metavar="NAME", help="component selection (only 'all' is supported by the staged bundle engine)")
     _add_output_flags(parser)
     args = _parse(parser, inv)
+
+    if args.tui and (args.json or inv.json_mode or args.plain or args.quiet):
+        raise LifecycleError(
+            "--tui cannot be combined with --json, --plain, or --quiet",
+            code="E_USAGE",
+            exit_code=EXIT_USAGE,
+        )
 
     for component in args.component:
         if str(component).strip().lower() != "all":
@@ -480,19 +493,80 @@ def _cmd_update(inv: LifecycleInvocation) -> int:
         timeout=float(args.timeout),
         local_version=args.local_version,
         env=dict(inv.env),
+        signature=args.signature,
+        signature_file=args.signature_file,
+        public_key=args.public_key[0] if args.public_key else None,
+        public_keys=list(args.public_key[1:]),
+        require_signature=bool(args.require_signature),
     )
-    try:
-        result = update_toolchain(opts)
-    except LifecycleError:
-        raise
-    except Exception as exc:
-        raise LifecycleError(
-            f"update failed: {type(exc).__name__}: {exc}",
-            code="E_UPDATE",
-            exit_code=EXIT_FAIL,
-        ) from exc
-
     json_output = bool(args.json or inv.json_mode)
+    reporter: Any = None
+    if args.tui:
+        try:
+            from commands.update.progress import run_textual_operation, textual_available as _update_textual_available
+        except Exception:
+            _update_textual_available = lambda: False  # type: ignore[assignment]
+        if not _update_textual_available():
+            raise LifecycleError(
+                "Textual is not installed; install textual or omit --tui",
+                code="E_TUI_UNAVAILABLE",
+                exit_code=TUI_UNAVAILABLE_EXIT,
+            )
+
+        def _operation(sink: Any) -> Any:
+            opts.progress = sink
+            return update_toolchain(opts)
+
+        try:
+            result = run_textual_operation("QWAN Studio update", _operation)
+        except LifecycleError:
+            raise
+        except Exception as exc:
+            raise LifecycleError(
+                f"update failed: {type(exc).__name__}: {exc}",
+                code="E_UPDATE",
+                exit_code=EXIT_FAIL,
+            ) from exc
+    else:
+        if not (json_output or args.quiet or args.no_progress):
+            try:
+                from commands.update.progress import make_reporter
+
+                reporter = make_reporter(
+                    prefer_rich=bool(not args.plain),
+                    quiet=False,
+                    stream=inv.stdout,
+                )
+                opts.progress = reporter
+            except Exception:
+                reporter = None
+        try:
+            result = update_toolchain(opts)
+        except LifecycleError as exc:
+            if reporter is not None:
+                try:
+                    reporter.error(str(exc))
+                except Exception:
+                    pass
+            raise
+        except Exception as exc:
+            if reporter is not None:
+                try:
+                    reporter.error(f"update failed: {type(exc).__name__}: {exc}")
+                except Exception:
+                    pass
+            raise LifecycleError(
+                f"update failed: {type(exc).__name__}: {exc}",
+                code="E_UPDATE",
+                exit_code=EXIT_FAIL,
+            ) from exc
+        finally:
+            if reporter is not None:
+                try:
+                    reporter.close()
+                except Exception:
+                    pass
+
     if args.report:
         _export(result, args.report)
     if json_output:
