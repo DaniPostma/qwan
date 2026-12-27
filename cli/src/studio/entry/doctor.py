@@ -21,11 +21,16 @@ from .errors import Diagnostic, EXIT_BACKEND, EXIT_PLATFORM
 from .projects import ProjectRef
 
 REQUIRED_COMPLETIONS = (
+    "qwan.bash",
+    "_qwan",
+    "qwan.fish",
+    "qwan.ps1",
     "qwan-studio.bash",
     "_qwan-studio",
     "qwan-studio.fish",
     "qwan-studio.ps1",
 )
+REQUIRED_COMMANDS = ("qwan", "qwan-studio")
 
 
 def _module_spec(name: str):
@@ -56,9 +61,17 @@ def _completion_dir_candidates() -> list[Path]:
     if data_dir:
         candidates.append(Path(data_dir).expanduser() / "share" / "completions")
         candidates.append(Path(data_dir).expanduser() / "completions")
+    prefix = os.environ.get("QWAN_PREFIX", "").strip()
+    if prefix:
+        root = Path(prefix).expanduser()
+        candidates.append(root / "share" / "qwan" / "completions")
+        candidates.append(root / "share" / "qwan" / "current" / "completions")
     home = Path(os.environ.get("HOME", "~")).expanduser()
     xdg_data = Path(os.environ.get("XDG_DATA_HOME", str(home / ".local" / "share"))).expanduser()
     candidates.append(xdg_data / "qwan" / "completions")
+    config = Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config"))).expanduser()
+    candidates.append(config / "fish" / "completions")
+    candidates.append(config / "powershell" / "completions")
     return candidates
 
 
@@ -159,33 +172,39 @@ def _check_completions() -> Diagnostic:
     )
 
 
-def _check_path(env: Mapping[str, str]) -> Diagnostic:
-    found = shutil.which("qwan-studio", path=env.get("PATH"))
+def _check_path_command(name: str, env: Mapping[str, str]) -> Diagnostic:
+    found = shutil.which(name, path=env.get("PATH"))
     if not found:
         return Diagnostic(
-            "path",
+            name,
             "warn",
-            "qwan-studio is not on PATH",
+            f"{name} is not on PATH",
             hint=(
-                "Add the shim directory to PATH (see scripts/install/shim/README.md) "
+                "Add the shim directory to PATH (see scripts/install/shim/path.sh) "
                 "and restart your shell"
             ),
             meta={"path": env.get("PATH", "")},
         )
     path = Path(found)
-    detail = f"qwan-studio resolves to {found}"
+    detail = f"{name} resolves to {found}"
     try:
         if not os.access(str(path), os.X_OK):
             return Diagnostic(
-                "path",
+                name,
                 "error",
                 detail + " (not executable)",
-                hint="chmod +x the qwan-studio shim or reinstall",
+                hint=f"chmod +x the {name} shim or reinstall",
                 exit_code=EXIT_BACKEND,
             )
     except OSError:
         pass
-    return Diagnostic("path", "ok", detail, meta={"resolved": found})
+    return Diagnostic(name, "ok", detail, meta={"resolved": found})
+
+
+def _check_path(env: Mapping[str, str]) -> Diagnostic:
+    """Backward-compatible single check for the primary `qwan` command."""
+
+    return _check_path_command("qwan", env)
 
 
 def _check_project(project: Optional[ProjectRef]) -> list[Diagnostic]:
@@ -238,7 +257,7 @@ def run_checks(
         _check_qwan_cli(),
         _check_lifecycle(),
         _check_completions(),
-        _check_path(source_env),
+        *(_check_path_command(name, source_env) for name in REQUIRED_COMMANDS),
     ]
     checks.extend(_check_project(project))
     return checks
@@ -332,6 +351,7 @@ def run_doctor(
 
 
 __all__ = [
+    "REQUIRED_COMMANDS",
     "REQUIRED_COMPLETIONS",
     "exit_code_for",
     "render_json",
