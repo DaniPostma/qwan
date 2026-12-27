@@ -1,7 +1,10 @@
 """Shell completion generators and dynamic callback for ``qwan-studio``.
 
-Static completion scripts for bash, zsh, fish and PowerShell live under
-``scripts/install/shim/completions/`` and call the hidden
+Static completion scripts for both the primary ``qwan`` CLI and
+``qwan-studio`` live under ``scripts/install/shim/completions/``.  This module
+generates the four ``qwan-studio`` scripts; the ``qwan`` scripts call the
+existing ``qwan completions __complete`` callback.  The Studio scripts call
+the hidden
 
     qwan-studio __complete --shell <shell> -- <words...>
 
@@ -34,6 +37,16 @@ COMPLETION_FILENAMES = {
     "zsh": "_qwan-studio",
     "fish": "qwan-studio.fish",
     "powershell": "qwan-studio.ps1",
+}
+CLI_COMPLETION_FILENAMES = {
+    "bash": "qwan.bash",
+    "zsh": "_qwan",
+    "fish": "qwan.fish",
+    "powershell": "qwan.ps1",
+}
+ALL_COMPLETION_FILENAMES = {
+    shell: (CLI_COMPLETION_FILENAMES[shell], COMPLETION_FILENAMES[shell])
+    for shell in ("bash", "zsh", "fish", "powershell")
 }
 
 ROUTE_CANDIDATES = (
@@ -447,7 +460,9 @@ def completion_install_dir(
 
 
 __all__ = [
+    "ALL_COMPLETION_FILENAMES",
     "CALLBACK_TOKENS",
+    "CLI_COMPLETION_FILENAMES",
     "COMPLETION_FILENAMES",
     "FLAG_CANDIDATES",
     "PROG",
