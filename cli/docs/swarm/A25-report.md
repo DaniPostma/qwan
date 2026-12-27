@@ -26,8 +26,10 @@ Deliver the consolidated A25 scope entirely inside `cli/`:
 - No TODO/FIXME stubs were introduced.
 - Every onboarding and wizard step permits skip/continue-with-defaults, and
   non-TTY/headless paths never block for input.
-- Commit floor: **25 new `A25:` commits** in this run (29 `A25:` commits in
-  repository history including 4 from prior runs).
+- Commit floor: **25 feature/fix `A25:` commits** in this run plus the report
+  and final coordination/status commits (well above the floor of 22 new
+  commits; 29 `A25:` commits in repository history including 4 from prior
+  runs before this run's finalization commits).
 
 ## 1. Settings schema and spec
 
@@ -170,7 +172,7 @@ Steps: `template → details → preset → preview → ready`.
 - Skip/continue-with-defaults is implemented at every step; headless and
   non-TTY paths never block.
 
-## Commit log (25 new `A25:` commits this run)
+## Commit log (25 feature/fix `A25:` commits this run; report and finalization commits follow)
 
 ```
 896deca A25: preserve explicit retrieval flags and overrides when skipping retrieval in wizard CLI
