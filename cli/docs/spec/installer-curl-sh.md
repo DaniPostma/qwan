@@ -6,11 +6,29 @@
 
 ## 1. Invocation
 
+Primary one-liner (source of truth in the GitHub repository):
+
 ```sh
-curl -fsSL https://qwan.dev/install.sh | sh
-curl -fsSL https://qwan.dev/install.sh | sh -s -- --version 2.0.0
-curl -fsSL https://qwan.dev/install.sh | sh -s -- --prefix "$HOME/.local" --no-path
+curl -fsSL https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.sh | sh
 ```
+
+Pinned release / options / no-pipe local use:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.sh | sh -s -- --product-version 2.0.0
+curl -fsSL https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.sh | sh -s -- --prefix "$HOME/.local" --no-path
+curl -fsSL https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.sh -o qwan-install.sh
+sh qwan-install.sh
+```
+
+Release artifacts are resolved from GitHub Releases
+(`https://github.com/DaniPostma/qwan/releases/download/<version>/...`) or the
+configured `QWAN_RELEASE_BASE_URL`; channel manifests live under
+`https://github.com/DaniPostma/qwan/releases/download/<channel>/manifest.json`.
+The `qwan.dev` vanity domain MAY mirror `install.sh` and release assets.
+The installer installs **both** global commands: `qwan` (primary full CLI)
+and `qwan-studio` (Studio TUI). `curl -fsSL` is required in documentation so
+HTTP errors fail the pipeline instead of feeding HTML/error text to `sh`.
 
 - The bootstrap script MUST be POSIX `sh` (no bash arrays, `[[`, `pipefail`,
   process substitution, or `local` outside functions; `local` in functions is
@@ -30,9 +48,9 @@ curl -fsSL https://qwan.dev/install.sh | sh -s -- --prefix "$HOME/.local" --no-p
 
 | Flag | Argument | Meaning |
 |---|---|---|
-| `--version VER` | version | Install/upgrade to `VER` (also prints installer version when used alone? No — `--installer-version` prints installer version; `--version` selects product version in `install.sh`, see note below). |
+| `--version VER` | version | Select product version when it parses as semver (see §2.1); without a value prints installer version. |
 | `--channel NAME` | stable/dev | Release channel (default `stable`); `dev` permits unsigned/dev artifacts per `installer-security.md`. |
-| `--prefix PATH` | path | Install root (default `~/.local`, `/usr/local` as root). |
+| `--prefix PATH` | path | Install root (default `~/.local`, `/usr/local` as root); installs `qwan` and `qwan-studio` under `<prefix>/bin`. |
 | `--no-path` | — | Do not modify shell rc files or user PATH. |
 | `--shell NAME` | bash/zsh/fish/powershell | Restrict PATH/completion edits to one shell. |
 | `--no-completions` | — | Skip completion installation. |
@@ -56,7 +74,7 @@ curl -fsSL https://qwan.dev/install.sh | sh -s -- --prefix "$HOME/.local" --no-p
 | `--uninstall` | — | Remove installation, PATH blocks, completions, state (per `installer-lifecycle.md`). |
 | `--keep-state` | — | With `--uninstall`, preserve `${XDG_STATE_HOME}/qwan`. |
 | `--purge-config` | — | With `--uninstall`, also remove user config file. |
-| `--installer-version` | — | Print installer script version and exit 0 (the existing spec's `--version` installer-version behavior is retained as this unambiguous alias; `install.sh --version` selects the QWAN product version when installing, and prints installer version only outside an install action? To avoid ambiguity: `--version` always prints installer version when no install context, and is an alias for `--product-version` when installing. See §2.1). |
+| `--installer-version` | — | Print installer script version and exit 0 (unambiguous alias; `--version` without a value behaves the same). |
 | `--product-version VER` | version | Explicit alias for product version selection, never ambiguous. |
 | `--help`, `-h` | — | Print usage and exit 0. |
 | `--quiet`, `-q` | — | Suppress progress except errors and final summary. |
@@ -86,7 +104,7 @@ product version. Normative resolution:
 | `QWAN_VERSION` | Default product version (same as `--product-version`). |
 | `QWAN_CHANNEL` | Default channel. |
 | `QWAN_PREFIX` | Default prefix. |
-| `QWAN_RELEASE_BASE_URL` | Base URL for releases (default `https://qwan.dev/releases`). |
+| `QWAN_RELEASE_BASE_URL` | Base URL for releases (default `https://github.com/DaniPostma/qwan/releases/download`). |
 | `QWAN_INSTALLER_URL` | Unused by `install.sh` itself; consumed by `qwan-studio --update` fallback. |
 | `QWAN_ARTIFACT` | Local artifact path (same as `--artifact`). |
 | `QWAN_SHA256` | Expected digest (same as `--sha256`). |
@@ -120,47 +138,82 @@ CLI flags override environment variables.
    exit 8 on failure and remove temp files.
 7. **Scan & extract** into staging under `<prefix>/share/qwan/versions/`;
    validate `manifest.json` file list/digests.
-8. **Activate**: move staging to `versions/<version>`, write shim atomically,
-   swap `current` (or `current.txt`), update `install.json`.
+8. **Activate**: move staging to `versions/<version>`, write both shims
+   (`qwan`, `qwan-studio`) atomically, swap `current` (or `current.txt`),
+   update `install.json` with `shims.qwan` and `shims.qwan-studio`.
 9. **PATH**: unless `--no-path`, edit detected/selected shell rc files with
-   marker block, record `path_edits` in `install.json`; print how to reload
-   current shell. `--dry-run` lists edits without writing.
+   marker block exposing `<prefix>/bin` (both commands), record `path_edits`
+   in `install.json`; print how to reload current shell. `--dry-run` lists
+   edits without writing.
 10. **Completions**: unless `--no-completions`, install static completion
-    scripts for detected shells (or forced `--completions`) per
-    `installer-completions.md`; record destinations.
-11. **Post-install**: verify shim executable and run a non-interactive smoke
-    check only when safe (`"$prefix/bin/qwan-studio" --version` with timeout;
-    skip when `--skip-python-check` or no Python). Smoke-check failure does
-    not roll back files but reports a warning/error per case.
-12. **Summary**: print installed version, prefix, active path, shell reload
-    hint, and `qwan-studio --help` hint. In `--json` mode emit one envelope
-    with `ok`, `version`, `prefix`, `shim`, `path_edits`, `completions`,
+    scripts for both `qwan` and `qwan-studio` for detected shells (or forced
+    `--completions`) per `installer-completions.md`; record destinations.
+11. **Post-install**: verify both shims executable and run non-interactive
+    smoke checks when safe: `"$prefix/bin/qwan" --version` and
+    `"$prefix/bin/qwan-studio" --version` (short timeout; skip when
+    `--skip-python-check` or no Python). Smoke-check failure does not roll
+    back files but reports a warning/error per case.
+12. **Summary**: print the brew/rustup-style success card (`installer-ux.md`)
+    with installed version, prefix, active paths for `qwan` and
+    `qwan-studio`, shell reload hint, and next-step hints (`qwan --help`,
+    `qwan init`, `qwan-studio`). In `--json` mode emit one envelope with `ok`,
+    `version`, `prefix`, `shims` (both paths), `path_edits`, `completions`,
     `signature`, `changed`.
 
 For `--uninstall`: steps parse → platform/prefix/lock → read manifest → dry
-plan or confirm → remove PATH blocks, completions, shim, payload, state
+plan or confirm → remove PATH blocks, completions, both shims, payload, state
 (unless keep) → summary. Does not require network, checksum, or signature.
 
-## 5. Progress output
+## 5. Progress output and UX
 
-Human progress is line-oriented to stderr or stdout and degrades when not a
-TTY (no ANSI unless `--color`/TTY and `NO_COLOR` unset):
+The installer should feel like a polished brew/rustup installer: a compact
+banner, clear step progress, calm colors, reassuring verification lines, and
+a final success card with copy-paste next steps. Full visual/behavioral
+details and fallback rules are in [`installer-ux.md`](installer-ux.md).
+
+Human progress is line-oriented on stderr or stdout and degrades gracefully
+when not a TTY or on minimal terminals (no braille spinners or ANSI required):
 
 ```
-==> Resolving qwan-studio 2.0.0 for linux amd64 (glibc)
-==> Downloading qwan-studio-2.0.0-linux-amd64.tar.gz (12.3 MiB)
-==> Verifying SHA-256 ... ok
-==> Verifying signature ... ok
-==> Extracting to /home/user/.local/share/qwan/versions/2.0.0
-==> Installing shim /home/user/.local/bin/qwan-studio
-==> Updating PATH in /home/user/.bashrc
-==> Installing completions for bash, zsh, fish, powershell
-Installed qwan-studio 2.0.0 to /home/user/.local
-Run 'qwan-studio --help' or 'qwan-studio' to open Studio.
+  QWAN installer 1.0.0
+
+  ▸ Detected        linux amd64 (glibc)
+  ▸ Target          qwan 2.0.0 (GitHub Releases)
+  ▸ Verifying       SHA-256 + OpenPGP signature
+  ▸ Installing      /home/user/.local/share/qwan/versions/2.0.0
+  ▸ Linking         qwan, qwan-studio -> /home/user/.local/bin
+  ▸ Configuring     PATH (/home/user/.bashrc), completions (bash, zsh, fish, powershell)
+
+  ✓ QWAN 2.0.0 installed
+
+  Commands installed
+    qwan          Primary CLI — run 'qwan --help' to get started
+    qwan-studio   Studio TUI — run 'qwan-studio' to open it
+
+  Next steps
+    source ~/.bashrc        # or open a new terminal
+    qwan init               # create a project
+    qwan-studio             # open the full-screen studio
+
+  Installed to /home/user/.local
 ```
 
-`--quiet` suppresses `==>` lines but never errors or the final one-line
-summary. Colors are disabled by `NO_COLOR`, `TERM=dumb`, or `--no-color`.
+Minimum requirements for the UX:
+
+- Banner includes installer version and target platform; suppressed with
+  `--quiet` or when stdout is not a TTY? The final summary stays visible.
+- Each phase announces start and result (`ok`/`skipped`/`failed`) with an
+  elapsed time only when `--verbose` or slow (>2s).
+- `--quiet` suppresses everything except errors and the one-line summary
+  `qwan 2.0.0 installed at /home/user/.local`.
+- Colors use a small palette (accent cyan/blue, green success, yellow warn,
+  red error) only on TTY and when `NO_COLOR`/`TERM=dumb` are absent; all
+  symbols have ASCII fallback (`-`, `*`, `v`, `x`) when the locale/terminal
+  is not UTF-8.
+- CI environments (`CI=true`, non-TTY) get deterministic plain lines without
+  spinners, animations, cursor movement, or clear-screen sequences.
+- No interactive prompts unless confirming destructive actions; a fresh
+  install never blocks waiting for input.
 
 ## 6. Exit codes and error messages
 
@@ -189,6 +242,8 @@ Representative errors:
 
 ## 7. Safety properties
 
+- `curl | sh` installs both `qwan` and `qwan-studio`; both must be present
+  and executable before success is reported.
 - `curl | sh` never invokes `sudo` implicitly or elevates privileges; root
   installs only happen when the user already invoked the installer as root
   or passed a root-writable prefix.

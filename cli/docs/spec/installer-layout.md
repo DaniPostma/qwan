@@ -29,7 +29,8 @@ inside it before downloading. Permission failure exits 6 with a hint to use
 ```
 <prefix>/
   bin/
-    qwan-studio                         # POSIX sh shim (or qwan-studio.ps1/.cmd on Windows)
+    qwan                                # primary CLI shim (POSIX sh; qwan.ps1/.cmd on Windows)
+    qwan-studio                         # Studio TUI shim (POSIX sh; .ps1/.cmd on Windows)
   share/
     qwan/
       install.json                      # installer state + manifest (mode 0644)
@@ -51,6 +52,10 @@ inside it before downloading. Permission failure exits 6 with a hint to use
               platform/ ...
               project/ ...
           completions/                  # copy of static completion scripts
+            qwan.bash
+            _qwan
+            qwan.fish
+            qwan.ps1
             qwan-studio.bash
             _qwan-studio
             qwan-studio.fish
@@ -76,7 +81,8 @@ version during an atomic upgrade.
 | Path | Mode | Notes |
 |---|---|---|
 | `<prefix>/bin` | `0755` | directory |
-| `<prefix>/bin/qwan-studio` | `0755` | executable shim |
+| `<prefix>/bin/qwan` | `0755` | executable shim (primary CLI) |
+| `<prefix>/bin/qwan-studio` | `0755` | executable shim (Studio TUI) |
 | `<prefix>/share/qwan` | `0755` | directory |
 | `versions/<v>` and children | dirs `0755`, files `0644` | shim/completions executable bits preserved |
 | `install.json` | `0644` | contains no secrets |
@@ -115,7 +121,7 @@ imports in future versions). macOS uses POSIX paths and the same `bin` /
 | Purpose | Path |
 |---|---|
 | Install root default | `%LOCALAPPDATA%\Programs\qwan` |
-| Shim | `%LOCALAPPDATA%\Programs\qwan\bin\qwan-studio.cmd` and `.ps1` |
+| Shims | `%LOCALAPPDATA%\Programs\qwan\bin\qwan.cmd`/`.ps1` and `qwan-studio.cmd`/`.ps1` |
 | Payload | `%LOCALAPPDATA%\Programs\qwan\share\qwan\versions\<v>` |
 | State | `%LOCALAPPDATA%\qwan\state` |
 | Data | `%LOCALAPPDATA%\qwan\data` |
@@ -139,14 +145,17 @@ Written atomically via `install.json.tmp` + rename, mode `0644`. Schema:
   "signature": {"present": true, "verified": true, "fingerprint": "<hex>"},
   "installed_at": "2026-01-01T00:00:00Z",
   "updated_at": "2026-01-01T00:00:00Z",
-  "shim": "/home/user/.local/bin/qwan-studio",
+  "shims": {
+    "qwan": "/home/user/.local/bin/qwan",
+    "qwan-studio": "/home/user/.local/bin/qwan-studio"
+  },
   "path_edits": [
     {"file": "/home/user/.bashrc", "marker": "qwan-studio", "added": true}
   ],
   "completions": [
     {"shell": "bash", "file": "/home/user/.local/share/qwan/completions/qwan-studio.bash"}
   ],
-  "managed_files": ["bin/qwan-studio", "share/qwan/current", "share/qwan/versions/2.0.0"]
+  "managed_files": ["bin/qwan", "bin/qwan-studio", "share/qwan/current", "share/qwan/versions/2.0.0"]
 }
 ```
 
@@ -158,8 +167,8 @@ user after install are ignored on uninstall (no error).
 
 **Installer owns and may remove on uninstall:**
 
-- `<prefix>/bin/qwan-studio` (only if it matches the QWAN shim marker or
-  `install.json` records it as managed);
+- `<prefix>/bin/qwan` and `<prefix>/bin/qwan-studio` (only if each matches
+  the QWAN shim marker or `install.json` records it as managed);
 - `<prefix>/share/qwan/versions/<installed versions>`;
 - `<prefix>/share/qwan/current` (or `current.txt`);
 - `<prefix>/share/qwan/install.json`;
@@ -178,8 +187,9 @@ user after install are ignored on uninstall (no error).
 
 ## 6. Runtime fallback when `install.json` is absent
 
-If `qwan-studio` runs from a source checkout (`cli/scripts/install/shim/`) or
-an editable install, no `install.json` is required. The shim locates
+If `qwan` or `qwan-studio` runs from a source checkout
+(`cli/scripts/install/shim/`) or an editable install, no `install.json` is
+required. The shims locate
 `cli/src` relative to itself or via `QWAN_CLI_SRC`, and `--doctor` reports
 `install_layout: source`. A deleted or corrupt `install.json` in an installed
 tree is reported as a warning; the shim still resolves `current -> versions/*`

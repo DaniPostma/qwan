@@ -114,13 +114,15 @@ architecture must match the artifact.
 
 ## 6. Windows native (tier 2)
 
-- Entry points: `irm https://qwan.dev/install.ps1 | iex` and
-  `install.cmd` wrapper. Both implement the same layout/security/idempotency
+- Entry points:
+  `irm https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.ps1 | iex`
+  and the `install.cmd` wrapper. Both implement the same layout/security/idempotency
   rules; download via `Invoke-WebRequest` with TLS 1.2+, SHA-256 via
   `Get-FileHash -Algorithm SHA256`, signature via `gpg`/`gpgv` if present
   (otherwise `--no-signature` policy applies as in `installer-security.md`).
-- Default prefix `%LOCALAPPDATA%\Programs\qwan`; `bin\qwan-studio.cmd` and
-  `bin\qwan-studio.ps1` are written. `current.txt` replaces symlink.
+- Default prefix `%LOCALAPPDATA%\Programs\qwan`; `bin\qwan.cmd`,
+  `bin\qwan.ps1`, `bin\qwan-studio.cmd`, and `bin\qwan-studio.ps1` are
+  written. `current.txt` replaces symlink.
 - PATH integration uses the user `Path` environment variable via
   `[Environment]::SetEnvironmentVariable(..., 'User')` (idempotent: only
   appended when absent) and updates the PowerShell profile block for the
@@ -132,8 +134,9 @@ architecture must match the artifact.
   path when detected; profile dot-sources it under a QWAN marker.
 - WSL is **not** treated as Windows native; see §4.
 - Windows tier 2 may rely on a system Python 3.10+ or the payload's bundled
-  runtime; no compiler is required either way. `qwan-studio.cmd` selects the
-  bundled runtime if present, then `py -3`, then `python`.
+  runtime; no compiler is required either way. Both `qwan.cmd` and
+  `qwan-studio.cmd` select the bundled runtime if present, then `py -3`, then
+  `python`.
 
 ## 7. FreeBSD (tier 2)
 

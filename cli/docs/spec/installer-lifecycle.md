@@ -8,12 +8,12 @@
 
 | Operation | Trigger | Effect |
 |---|---|---|
-| Fresh install | `install.sh` (no existing `install.json` or `qwan-studio` shim) | Verifies artifact, installs immutable version payload, links `current`, installs shim, optional PATH/completions, writes `install.json`. |
+| Fresh install | `install.sh` (no existing `install.json` or `qwan`/`qwan-studio` shims) | Verifies artifact, installs immutable version payload, links `current`, installs both `qwan` and `qwan-studio` shims, optional PATH/completions, writes `install.json`. |
 | Idempotent reinstall | Same version + same prefix + same artifact digest | No network if cached/offline; files with matching digests untouched; PATH/completions verified and repaired without duplication; `install.json` timestamp unchanged when nothing changed; exit 0. |
 | Upgrade | Newer version or `--update`/`--channel` | Stages new version beside old, verifies, switches `current` + shim atomically, records `previous_version`, retains previous version directory for rollback. |
 | Downgrade | `install.sh --version <older>` | Allowed with explicit `--version`; treated as an upgrade to the requested version, retaining one previous version. `--channel` resolution never auto-downgrades. |
 | Repair | `install.sh --repair` or `qwan-studio --doctor` hints | Reinstalls shim/completions/PATH markers from the active version without re-downloading; recreates a broken `current` link. |
-| Uninstall | `install.sh --uninstall` or `qwan-studio --uninstall` | Removes shim, payload versions, `current`, install manifest, marked PATH blocks, QWAN-installed completions, and runtime state (unless `--keep-state`); preserves projects/config. |
+| Uninstall | `install.sh --uninstall`, `qwan uninstall`, or `qwan-studio --uninstall` | Removes both shims (`qwan`, `qwan-studio`), payload versions, `current`, install manifest, marked PATH blocks, QWAN-installed completions, and runtime state (unless `--keep-state`); preserves projects/config. |
 | Rollback | `install.sh --rollback` | Switches `current` and shim back to `previous_version` if its immutable directory exists and passes manifest verification. |
 
 ## 2. Locking and concurrency
@@ -40,8 +40,9 @@ usable installation (or a cleanly repairable one):
 2. Extract + validate into `<prefix>/share/qwan/versions/.staging-<v>.<pid>`.
 3. Persist staged payload: `mv` staging to `versions/<v>` (same filesystem;
    if `versions/<v>` already exists with identical manifest, discard staging).
-4. Write new shim to `<prefix>/bin/.qwan-studio.tmp.<pid>` with mode 0755 and
-   `mv` over `<prefix>/bin/qwan-studio`.
+4. Write new shims to `<prefix>/bin/.qwan.tmp.<pid>` and
+   `<prefix>/bin/.qwan-studio.tmp.<pid>` with mode 0755 and `mv` each over
+   `<prefix>/bin/qwan` and `<prefix>/bin/qwan-studio`.
 5. Atomically replace `current`: create `current.tmp.<pid>` symlink to
    `versions/<v>` (relative), then `mv -Tf`/rename over `current` on POSIX.
    On Windows write `current.txt.tmp` then move over `current.txt`.
@@ -69,7 +70,8 @@ An install invocation is idempotent when re-run with identical inputs:
 - **Version directory:** if `versions/<v>/manifest.json` has the same sha256
   and manifest digest, do not re-extract; verify file digests (fast path:
   manifest self-digest and a `.verified` stamp containing the artifact SHA-256).
-- **Shim:** compare bytes (or recorded digest); write only if different.
+- **Shims:** compare bytes (or recorded digest) for both `qwan` and
+  `qwan-studio`; write only if different.
 - **Completions:** compare content per destination file; write only if
   different and preserve custom files not matching QWAN's generated header.
 - **PATH:** marker algorithm from `installer-path.md` replaces or leaves the
@@ -105,8 +107,9 @@ or `qwan-studio --uninstall`:
    version directories. If `install.json` is missing, fall back to the
    standard prefix/rc/completion locations inferred from `--prefix`/env,
    removing only QWAN-marked shims/blocks/files.
-3. Refuse to remove a file at `<prefix>/bin/qwan-studio` that lacks the QWAN
-   shim marker unless `--force` (protects unrelated user binaries).
+3. Refuse to remove files at `<prefix>/bin/qwan` or
+   `<prefix>/bin/qwan-studio` that lack the QWAN shim marker unless `--force`
+   (protects unrelated user binaries).
 4. Remove marked PATH blocks (idempotent, per `installer-path.md` §6).
 5. Remove completion files installed by QWAN (and only if their content
    carries the QWAN generated header or matches the shipped static file).
@@ -134,6 +137,7 @@ plan: install qwan-studio 2.0.0
   verify: sha256 <hex>, signature required
   prefix: /home/user/.local
   payload: extract to /home/user/.local/share/qwan/versions/2.0.0
+  shim: write /home/user/.local/bin/qwan (mode 0755)
   shim: write /home/user/.local/bin/qwan-studio (mode 0755)
   path: add block to /home/user/.bashrc
   completions: install bash, zsh, fish, powershell

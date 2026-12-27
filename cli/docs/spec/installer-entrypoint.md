@@ -1,4 +1,4 @@
-# `qwan-studio` Global Shim & Entrypoint Specification
+# Global `qwan` & `qwan-studio` Shim & Entrypoint Specification
 
 **Owner:** A01  
 **Status:** published  
@@ -8,7 +8,10 @@
 
 | File | Platform | Role |
 |---|---|---|
-| `cli/scripts/install/shim/qwan-studio` | POSIX sh (Linux/macOS/WSL/FreeBSD) | Resolves payload, selects Python 3.10+, execs `python -m studio.entry`. |
+| `cli/scripts/install/shim/qwan` | POSIX sh (Linux/macOS/WSL/FreeBSD) | Primary CLI shim: resolves payload, selects Python 3.10+, execs `python -m qwan_cli`. |
+| `cli/scripts/install/shim/qwan.ps1` | PowerShell 5+/7 (Windows/POSIX) | PowerShell primary CLI shim, invokes `python -m qwan_cli`. |
+| `cli/scripts/install/shim/qwan.cmd` | cmd.exe (Windows) | Thin batch wrapper delegating to `qwan.ps1` or Python. |
+| `cli/scripts/install/shim/qwan-studio` | POSIX sh (Linux/macOS/WSL/FreeBSD) | Studio TUI shim: resolves payload, selects Python 3.10+, execs `python -m studio.entry`. |
 | `cli/scripts/install/shim/qwan-studio.ps1` | PowerShell 5+/7 (Windows/POSIX) | Same resolution in PowerShell, invokes `python -m studio.entry`. |
 | `cli/scripts/install/shim/qwan-studio.cmd` | cmd.exe (Windows) | Thin batch wrapper delegating to `qwan-studio.ps1` or Python. |
 | `cli/scripts/install/shim/path.sh` | sh/bash/zsh | Idempotent PATH block helper (`--install/--remove/--check/--print/--dry-run`). |
@@ -17,15 +20,19 @@
 | `cli/scripts/install/shim/completions/*` | four shells | Static completion scripts (see `installer-completions.md`). |
 | `cli/scripts/install/shim/install-completions.sh` | POSIX sh | Copies/removes completions idempotently. |
 
-Installed shim contains a marker comment
-`# QWAN_STUDIO_SHIM (managed by qwan installer)` (PowerShell `# QWAN_STUDIO_SHIM ...`)
-so upgrade/uninstall can identify it and refuse to overwrite unrelated
-binaries.
+Installed `qwan` shim contains marker comment
+`# QWAN_SHIM (managed by qwan installer)`; the `qwan-studio` shim contains
+`# QWAN_STUDIO_SHIM (managed by qwan installer)` (PowerShell uses the same
+marker text in comments). The installer uses these markers so upgrade and
+uninstall can identify its files and refuse to overwrite unrelated binaries.
 
 ## 2. POSIX shim resolution
 
-`qwan-studio` is a POSIX `sh` script (`#!/bin/sh`, `set -eu`) that MUST work
-when invoked through any symlink or copied into `<prefix>/bin`.
+Both `qwan` and `qwan-studio` are POSIX `sh` scripts (`#!/bin/sh`, `set -eu`)
+that MUST work when invoked through any symlink or copied into `<prefix>/bin`.
+Each shim differs only in its marker and module target: `qwan` execs
+`python -m qwan_cli "$@"` (primary full CLI), while `qwan-studio` execs
+`python -m studio.entry "$@"` (Studio TUI entry).
 
 Resolution order for the payload (`CLI_SRC`):
 
@@ -49,9 +56,11 @@ than a shell traceback.
 If no payload is found:
 
 ```
-qwan-studio: cannot locate QWAN Studio payload (set QWAN_CLI_SRC or reinstall)
+qwan: cannot locate QWAN payload (set QWAN_CLI_SRC or reinstall)
   hint: reinstall with the QWAN installer, or set QWAN_CLI_SRC to cli/src
 ```
+
+(`qwan-studio` prints the same with its own name.)
 
 Exit code 4.
 
@@ -78,7 +87,8 @@ Execution:
 PYTHONDONTWRITEBYTECODE="${PYTHONDONTWRITEBYTECODE-}"
 PYTHONPATH="$CLI_SRC${CLI_VENDOR:+:$CLI_VENDOR}${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONPATH
-exec "$python" -m studio.entry "$@"
+exec "$python" -m qwan_cli "$@"          # qwan shim
+exec "$python" -m studio.entry "$@"      # qwan-studio shim
 ```
 
 If the payload contains `cli/vendor` (prebuilt bundled dependencies), it is
@@ -87,23 +97,48 @@ preserves signals and exit codes; the shim adds no extra wrapper process.
 
 ## 4. PowerShell / cmd shims
 
-`qwan-studio.ps1` mirrors the resolution order using `$env:QWAN_CLI_SRC`,
-`$env:QWAN_HOME`, `$PSScriptRoot\..\share\qwan\current\cli\src` (and
-`current.txt` fallback), `$env:QWAN_PREFIX`, and source checkout
-`$PSScriptRoot\..\..\..\src`; Python selected from `$env:QWAN_STUDIO_PYTHON`,
-bundled `venv\Scripts\python.exe`, `py -3`, `python`. It sets
-`$env:PYTHONPATH` for the child process only and invokes
-`& $python -m studio.entry @args`; it preserves `$LASTEXITCODE` and exits
-with it. `qwan-studio.cmd` tries bundled Python, `py -3`, `python`, then
-delegates to PowerShell if present, passing all arguments (`%*`) and exit
-code unchanged.
+`qwan.ps1` and `qwan-studio.ps1` mirror the resolution order using
+`$env:QWAN_CLI_SRC`, `$env:QWAN_HOME`,
+`$PSScriptRoot\..\share\qwan\current\cli\src` (and `current.txt` fallback),
+`$env:QWAN_PREFIX`, and source checkout `$PSScriptRoot\..\..\..\src`; Python
+selected from `$env:QWAN_STUDIO_PYTHON`/`$env:QWAN_PYTHON`, bundled
+`venv\Scripts\python.exe`, `py -3`, `python`. Each sets `$env:PYTHONPATH`
+for the child process only and invokes `& $python -m studio.entry @args`
+(`qwan.ps1` uses `-m qwan_cli`); it preserves `$LASTEXITCODE` and exits with
+it. `qwan.cmd`/`qwan-studio.cmd` try bundled Python, `py -3`, `python`, then
+delegate to their PowerShell shim if present, passing all arguments (`%*`)
+and exit code unchanged.
 
-## 5. Entrypoint routes
+## 5. Entrypoint routes for `qwan` (primary CLI)
+
+The `qwan` shim launches `python -m qwan_cli`, the full CLI documented in
+`cli/README.md`. Global command coverage:
+
+| Shape | Behavior |
+|---|---|
+| `qwan --help`, `qwan -h` | CLI help catalog/usage; exit 0. |
+| `qwan --version`, `qwan -V` | Prints runtime version (`2.0.0`) and metadata; `--json` supported. |
+| `qwan doctor` / `qwan diag` | Full CLI diagnostics (install, config, toolchain); supports `--json`/`--plain`. |
+| `qwan update` / `qwan upgrade` | Self-update through CLI update command (dry-run/flags per update docs); delegates to installer payload/manifest flow. |
+| `qwan uninstall` | Uninstalls CLI/global commands; delegates to installer/lifecycle removing both `qwan` and `qwan-studio`. |
+| `qwan install ...` | Project/dependency install flow (distinct from installing the CLI itself). |
+| `qwan studio ...` / `qwan tui` | Opens Studio through the CLI dispatcher. |
+| `qwan init`, `compile`, `train`, `run`, `chat`, `inspect`, `serve`, `bench`, `config`, `models`, `pack`, `unpack`, `completions`, ... | All existing CLI commands and aliases remain unchanged. |
+
+`qwan` inherits the CLI's exit-code/JSON/human error behavior from
+`cli/src/qwan_cli/main.py` (including `E_TUI_UNAVAILABLE` exit 12 when UI
+pairs are missing for TUI commands). Installer-side health checks (`qwan
+--doctor`) should surface missing shims/completions/PATH for both commands.
+`qwan completions` continues to generate completion scripts; the installer's
+static `qwan.*` scripts match that format and call `qwan completions
+__complete`.
+
+## 6. Entrypoint routes for `qwan-studio`
 
 Implemented in `cli/src/studio/entry/` (stdlib-only at import time; Textual
 and Rich imported lazily only when opening the full-screen TUI).
 
-### 5.1 Argument parsing
+### 6.1 Argument parsing
 
 - Route aliases as first token: `help`, `version`, `doctor`, `update`,
   `uninstall`.
@@ -124,7 +159,7 @@ and Rich imported lazily only when opening the full-screen TUI).
   `--model`, `--screen`, `--keys`, `--no-onboarding` are forwarded to the
   Studio shell.
 
-### 5.2 Route behaviour
+### 6.2 Route behaviour
 
 | Route | Behaviour |
 |---|---|
@@ -143,7 +178,7 @@ Return values `None`, `int`, `bool`, object with `exit_code`/`ok`, or
 `(exit_code, message)` are normalized. `NotImplementedError`/missing module
 falls through to the fallback chain.
 
-### 5.3 TUI launch
+### 6.3 TUI launch
 
 `launch_studio` builds shell tokens:
 
@@ -161,7 +196,7 @@ exception in the UI path is caught and rendered as the plain fallback unless
 `QWAN_STUDIO_TIMEOUT` applies to lifecycle subprocesses, not to the
 interactive TUI.
 
-## 6. JSON envelopes and errors
+## 7. JSON envelopes and errors
 
 Success envelopes use the QWAN CLI shape:
 
@@ -178,7 +213,7 @@ Exit codes: 0 OK, 1 failed/internal, 2 usage/conflict, 3 config, 4 not found,
 9 cancelled/timeout, 12 TUI unavailable, 14 platform/Python, 130 interrupted.
 `QWAN_DEBUG=1` adds tracebacks/detail.
 
-## 7. Environment variables
+## 8. Environment variables
 
 | Variable | Consumer | Effect |
 |---|---|---|
@@ -196,10 +231,12 @@ Exit codes: 0 OK, 1 failed/internal, 2 usage/conflict, 3 config, 4 not found,
 | `QWAN_DEBUG` | errors/doctor | Tracebacks and detailed error output. |
 | `NO_COLOR`, `TERM=dumb` | shell rendering | Disable color. |
 
-## 8. `python -m studio.entry` and console scripts
+## 9. `python -m qwan_cli`, `python -m studio.entry`, and console scripts
 
+`python -m qwan_cli` runs the primary CLI and raises `SystemExit(code)`.
 `python -m studio.entry` executes `studio.entry.__main__` -> `cli.main()`
 and raises `SystemExit(code)`. `studio.entry.main(argv)` accepts an explicit
-argument list and returns an int for embedding/tests. `qwan-studio` shim
-execs this module; no setuptools console script is required for the global
-command (packaging may also expose one).
+argument list and returns an int for embedding/tests. The global `qwan` shim
+execs `python -m qwan_cli`; the `qwan-studio` shim execs
+`python -m studio.entry`. No setuptools console script is required for the
+global commands (packaging may also expose `qwan`/`qwan-tui`).

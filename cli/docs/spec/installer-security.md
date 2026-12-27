@@ -184,8 +184,8 @@ access by default:
   and key payload files against recorded digests, reporting mismatches as
   errors (exit 8 if run as a gate);
 - reports whether `signature.verified` is true for the active version;
-- checks that the shim at `install.json.shim` exists, is executable, and
-  contains the QWAN shim marker;
+- checks that both shims recorded in `install.json.shims` (`qwan` and
+  `qwan-studio`) exist, are executable, and contain the QWAN shim marker;
 - `--doctor --online` (future-compatible extension point implemented only
   when lifecycle provides it) may check the release key status; offline
   behavior is the default and never contacts the network implicitly.

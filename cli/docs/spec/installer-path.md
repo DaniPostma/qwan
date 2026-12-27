@@ -6,9 +6,11 @@
 
 ## 1. Goal
 
-Make `qwan-studio` invocable as a bare global command from a new interactive
-shell without duplicating PATH entries, clobbering user configuration, or
-requiring a shell restart when the user sources a documented helper.
+Make both `qwan` (primary CLI) and `qwan-studio` (Studio TUI) invocable as
+bare global commands from a new interactive shell without duplicating PATH
+entries, clobbering user configuration, or requiring a shell restart when the
+user sources a documented helper. Both shims live in the same `<prefix>/bin`
+directory, so a single PATH entry exposes both commands.
 
 The installer owns exactly one marked block per shell rc file:
 
@@ -38,12 +40,12 @@ sets one), the installer probes in this order:
 4. `/usr/local/bin` (only when running as root or when the prefix is
    `/usr/local`).
 
-If a previously installed `qwan-studio` shim is found earlier on `PATH` than
-the chosen target, the installer reports a conflict and exits 5 unless
-`--force` is supplied; with `--force` it replaces the old shim only when the
-old file is a QWAN-managed shim (contains the `QWAN_STUDIO_SHIM` marker) or
-`install.json` lists it. Otherwise it warns and leaves the unrelated file
-untouched.
+If a previously installed `qwan` or `qwan-studio` shim is found earlier on
+`PATH` than the chosen target, the installer reports a conflict and exits 5
+unless `--force` is supplied; with `--force` it replaces the old shim only
+when the old file is a QWAN-managed shim (contains the `QWAN_SHIM` /
+`QWAN_STUDIO_SHIM` marker) or `install.json` lists it. Otherwise it warns and
+leaves the unrelated file untouched.
 
 ## 3. Shell rc files
 
@@ -143,8 +145,8 @@ the directory to PATH.
   still installed, and the rc block is still written if absent because a
   fresh shell may not inherit the current session's PATH. The runtime guard
   inside the block prevents the directory from being appended twice.
-- If another executable named `qwan-studio` resolves earlier on PATH, warn.
-  `--force` overrides only QWAN-managed shims.
+- If another executable named `qwan` or `qwan-studio` resolves earlier on
+  PATH, warn. `--force` overrides only QWAN-managed shims.
 - If `--no-path` is given, existing QWAN PATH blocks are left untouched
   (fresh install) unless `--uninstall` is in progress, in which case
   uninstall always removes QWAN blocks regardless of `--no-path`.
@@ -155,7 +157,7 @@ Installing cannot change the parent shell's environment. On success the
 installer prints:
 
 ```
-Add the shim to your current shell:
+Add qwan and qwan-studio to your current shell:
   . "<prefix>/share/qwan/env.sh"          # bash/zsh/sh
   source "<prefix>/share/qwan/env.fish"   # fish
   . "<prefix>/share/qwan/env.ps1"         # PowerShell
@@ -166,7 +168,8 @@ shell-specific helper under `cli/scripts/install/shim/` can be sourced
 directly from a checkout:
 
 - `shim/path.sh` — `qwan_studio_path_init [prefix]`, `--install`,
-  `--remove`, `--check`, `--print`, `--dry-run`;
+  `--remove`, `--check`, `--print`, `--dry-run`; the bin directory exposes
+  both `qwan` and `qwan-studio`;
 - `shim/path.fish` — fish equivalent sourced in `config.fish`;
 - `shim/path.ps1` — PowerShell equivalent.
 
@@ -174,7 +177,7 @@ directly from a checkout:
 
 Uninstall removes every complete block between the QWAN markers from each rc
 file recorded in `install.json` and re-scans the default rc-file set for
-leftovers. Removal strips at most one surrounding blank line introduced by
+leftovers (covering both `qwan` and `qwan-studio`). Removal strips at most one surrounding blank line introduced by
 the installer, preserves all other content byte-for-byte, and never deletes
 the rc file even if it becomes empty. Non-existent files and files where the
 user already removed the block are skipped without error. Malformed markers

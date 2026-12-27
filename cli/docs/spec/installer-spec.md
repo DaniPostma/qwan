@@ -28,12 +28,17 @@ summary.
 | [`installer-platforms.md`](installer-platforms.md) | Linux/macOS/WSL/Windows platform and architecture matrix, detection, fallbacks. |
 | [`installer-curl-sh.md`](installer-curl-sh.md) | `curl | sh` entry flow, flags, environment variables, exit codes, failure handling. |
 | [`installer-completions.md`](installer-completions.md) | bash/zsh/fish/PowerShell completions, install locations, dynamic callback protocol. |
-| [`installer-entrypoint.md`](installer-entrypoint.md) | `qwan-studio` global shim resolution and CLI/TUI route semantics. |
+| [`installer-entrypoint.md`](installer-entrypoint.md) | Global `qwan` and `qwan-studio` shim resolution and CLI/TUI route semantics. |
+| [`installer-ux.md`](installer-ux.md) | Brew/rustup-style installer UX: banner, progress, colors, summary card, quiet/CI modes. |
 
 ## 1. Layout summary
 
+Two global commands are installed together: **`qwan`** (primary full CLI) and
+**`qwan-studio`** (full-screen Studio TUI launcher).
+
 ```
-<prefix>/bin/qwan-studio                     # executable shim (POSIX sh / .ps1 / .cmd)
+<prefix>/bin/qwan                            # executable shim for full CLI (primary command)
+<prefix>/bin/qwan-studio                     # executable shim for Studio TUI
 <prefix>/share/qwan/versions/<version>/      # immutable extracted release payload
 <prefix>/share/qwan/current -> versions/<v>  # atomic active-release symlink (POSIX)
 <prefix>/share/qwan/install.json             # installer state/manifest (written atomically)
@@ -52,7 +57,8 @@ tree, permissions and ownership are specified in `installer-layout.md`.
 ## 2. PATH summary
 
 - Preferred binary directories, in probe order: `~/.local/bin`, `~/.bin`,
-  `/usr/local/bin`; `<prefix>/bin` is authoritative for the installed shim.
+  `/usr/local/bin`; `<prefix>/bin` is authoritative for the installed shims
+  (`qwan` and `qwan-studio`). One PATH entry exposes both commands.
 - PATH modification is **opt-in per shell rc file** and is always enclosed in
   markers `# >>> qwan-studio >>>` / `# <<< qwan-studio <<<` so that reruns
   replace rather than duplicate lines.
@@ -71,8 +77,9 @@ tree, permissions and ownership are specified in `installer-layout.md`.
 - `<os>` ∈ `linux`, `darwin`, `windows`, `freebsd`; `<arch>` ∈ `amd64`,
   `arm64` (mapping from `uname -m`/`PROCESSOR_ARCHITECTURE` in
   `installer-platforms.md`).
-- Tarball root contains `qwan-studio` shim, `cli/src/` Python source tree (or
-  bundled frozen launcher), `VERSION`, `manifest.json`, `LICENSE`, `README.md`.
+- Tarball root contains `qwan` and `qwan-studio` shims (plus `.ps1`/`.cmd`),
+  `cli/src/` Python source tree (or bundled frozen launcher), `VERSION`,
+  `manifest.json`, `LICENSE`, `README.md`.
   It MUST contain all runtime assets; installation MUST NOT invoke a compiler.
 - Integrity: detached `SHA-256` file `*.tar.gz.sha256` and detached GPG
   signature `*.tar.gz.sig` over the tarball, plus the same digest in
@@ -99,8 +106,13 @@ are in `installer-platforms.md`.
 ## 5. `curl | sh` summary
 
 ```sh
-curl -fsSL https://qwan.dev/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.sh | sh
 ```
+
+Release artifacts are fetched from GitHub Releases
+(`https://github.com/DaniPostma/qwan/releases`); the installer source of truth
+is `cli/scripts/install/install.sh` on `main`. The `qwan.dev` vanity URL MAY
+redirect to the same script but is not required.
 
 - POSIX `sh` compatible; no bashisms in the bootstrap path.
 - `curl | sh` supports arguments through `sh -s -- <flags>`; all documented
@@ -113,18 +125,35 @@ curl -fsSL https://qwan.dev/install.sh | sh
   skips them.
 - `--dry-run`, `--force`, `--version`, `--prefix`, `--no-path`,
   `--uninstall`, `--keep-state`, `--channel` and `--yes` are supported.
-- Prints installed version and `qwan-studio --help` hint on success.
+- Prints a brew/rustup-style summary card with installed version and hints
+  for `qwan --help`, `qwan init`, and `qwan-studio` on success (see
+  `installer-ux.md`).
 - Exit codes follow the QWAN CLI contract: 0 ok, 1 generic, 2 usage, 3 config,
   4 not found, 5 conflict, 6 permission, 7 backend, 8 integrity, 9 cancelled,
   10 transport, 11 partial, 14 platform.
 
-## 6. `qwan-studio` global command summary
+## 6. Global command summary (`qwan` + `qwan-studio`)
 
-Shim lives at `cli/scripts/install/shim/qwan-studio` and delegates to the
-stdlib-only package `cli/src/studio/entry/` via `python -m studio.entry`.
+Two shims live in `cli/scripts/install/shim/`:
+
+- **`qwan`** — primary global command; delegates to `qwan_cli.main` via
+  `python -m qwan_cli` and exposes the complete CLI (`init`, `compile`,
+  `train`, `run`, `chat`, `inspect`, `doctor`, `install`, `update`, `serve`,
+  `bench`, `config`, `models`, `pack`, `unpack`, `studio`, `uninstall`,
+  `version`, `help`, `completions`, ...). `qwan --help`, `qwan --version`,
+  `qwan doctor`, `qwan update`, and `qwan uninstall` are first-class routes.
+- **`qwan-studio`** — Studio launcher; delegates to the stdlib-only package
+  `cli/src/studio/entry/` via `python -m studio.entry`.
+
+Both shims use the same payload/Python resolution logic, PATH entry,
+completion installation, integrity checks, and lifecycle scripts.
 
 | Shape | Behavior |
 |---|---|
+| `qwan ...` | Full QWAN CLI (primary command); all documented subcommands and aliases. |
+| `qwan --help`, `qwan --version` | Standard CLI help/version. |
+| `qwan doctor`, `qwan update`, `qwan uninstall` | Existing CLI doctor/update/uninstall commands (and lifecycle shims delegate to them). |
+| `qwan studio ...` | Opens the Studio TUI through the main CLI dispatcher. |
 | `qwan-studio` | Opens full-screen Textual Studio TUI on the restored/default project; plain overview fallback when no TTY or UI stack is missing. |
 | `qwan-studio <project>` | Resolves a path, config file, model file, recent name, or bare name under cwd/`QWAN_PROJECT_DIRS`; opens it in the TUI. |
 | `qwan-studio --project PATH` / `-p PATH` | Same as positional project; combines with neither a positional project nor lifecycle routes. |
@@ -141,29 +170,32 @@ Detailed argument-splitting rules, env vars (`QWAN_STUDIO_PYTHON`,
 
 ## 7. Completions summary
 
-Static scripts are shipped in `cli/scripts/install/shim/completions/`:
+Static scripts are shipped in `cli/scripts/install/shim/completions/` for
+both commands:
 
-- `qwan-studio.bash` — registers `complete -F _qwan_studio_completions -- qwan-studio`.
-- `_qwan-studio` — zsh `#compdef qwan-studio` function using `_describe`.
-- `qwan-studio.fish` — fish function calling `complete -f -a '(__qwan_studio_complete)'`.
-- `qwan-studio.ps1` — `Register-ArgumentCompleter -Native -CommandName qwan-studio`.
+- `qwan.bash`, `_qwan`, `qwan.fish`, `qwan.ps1` — primary CLI completions;
+  invoke `qwan completions __complete --shell <shell> -- <words...>`.
+- `qwan-studio.bash`, `_qwan-studio`, `qwan-studio.fish`, `qwan-studio.ps1`
+  — Studio entry completions; invoke
+  `qwan-studio __complete --shell <shell> -- <words...>`.
 
-All four invoke the hidden callback `qwan-studio __complete --shell <shell> -- <words...>`
-and consume TSV records `value<TAB>description<TAB>kind`. Completion install
-locations and removal rules are in `installer-completions.md`.
+All eight consume TSV records `value<TAB>description<TAB>kind`. Completion
+install locations and removal rules are in `installer-completions.md`.
 
 ## 8. Idempotency and no-compile rules
 
 - Running the installer twice with the same version and prefix MUST be a
-  no-op for files whose content already matches, MUST NOT duplicate PATH
-  blocks or completion entries, and MUST NOT require network access when
-  `--offline` is passed with a valid cached artifact.
+  no-op for files whose content already matches (including both `qwan` and
+  `qwan-studio` shims), MUST NOT duplicate PATH blocks or completion entries,
+  and MUST NOT require network access when `--offline` is passed with a valid
+  cached artifact.
 - Running install for a newer version stages the new payload beside the old
   one and swaps `current` atomically; a failed verification leaves the old
   version active and exits with integrity/platform/transport error.
-- Uninstall removes the shim, the completion scripts installed by QWAN, the
-  marked PATH blocks, the payload and (unless `--keep-state`) runtime state;
-  it leaves user projects and unrelated config untouched.
+- Uninstall removes both shims (`qwan`, `qwan-studio`), the completion
+  scripts installed by QWAN, the marked PATH blocks, the payload and (unless
+  `--keep-state`) runtime state; it leaves user projects and unrelated config
+  untouched.
 - No installer step may invoke `pip install`, `build`, `make`, `setuptools`,
   `cargo`, or any compiler. Python bytecode caching at runtime is normal and
   not an installer build step.
@@ -173,5 +205,5 @@ locations and removal rules are in `installer-completions.md`.
 - No builds, no tests, no checks in this run.
 - No third-party AI in any installer code, docs, or examples.
 - All files under `cli/scripts/install/` are authoring-only in this run.
-- Uninstall must remove the global `qwan-studio` command and leave no
-  orphaned PATH entries.
+- Uninstall must remove the global `qwan` and `qwan-studio` commands and
+  leave no orphaned PATH entries.
