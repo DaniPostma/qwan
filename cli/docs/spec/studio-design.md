@@ -1,17 +1,70 @@
 # QWAN Studio Design Specification
 
-**Owner:** A07  
-**Status:** published  
+**Owner:** A04 (consolidated design architect/spec; supersedes the A07 draft header)  
+**Status:** normative  
 **Path:** `cli/docs/spec/studio-design.md`  
-**Scope:** All UI work lives inside `cli/src/studio/`. This spec is the executable checklist for the visual bar.
+**Version:** 2.0  
+**Scope:** Every Studio surface — browser, Textual TUI, and plain/16-colour
+terminal fallback — lives inside `cli/src/studio/` and consumes the tokens in
+`cli/src/studio/design/tokens/`. This document is the executable checklist for
+the Studio visual bar.
 
 ## 1. Design Principles (the three fuses)
 
-- **Anthropic:** clean, warm, minimal, generous spacing, thoughtful typography.
-- **NVIDIA:** technical, dense, data‑rich, sharp, confident language, data‑first.
-- **Google:** material, card‑based, clean, accessible, structured layout.
+- **Anthropic — warmth and clarity:** clean, warm, minimal; generous spacing;
+  thoughtful typography; plain language; calm hierarchy before decoration.
+- **NVIDIA — technical density and speed:** technical, dense, data-rich, sharp,
+  confident language; data-first layouts; live values over static prose;
+  unmistakable signal for model/retrieval runtime state.
+- **Google — material structure and access:** material, card-based, clean,
+  accessible, structured layout; predictable focus, motion, and elevation;
+  every interactive control works with pointer, keyboard, and screen reader
+  semantics.
 
-> The goal is to fuse the three into a product that feels simultaneously warm, data‑rich, and material‑polished.
+> The goal is to fuse the three into a product that feels simultaneously warm,
+> data-rich, and material-polished: the **QWAN Studio** — a retrieval-first
+> neural retrieval workbench, not a generic dashboard.
+
+### 1.1 Non-negotiable behaviour
+
+1. **Retrieval is the hero.** The default view shows the neural retrieval
+   network and its live state; retrieval categories (neural, trace, graph,
+   index) use the shared category tokens everywhere.
+2. **Density with air.** Data tables, sparklines, and metrics are dense, but
+   panels breathe on the 4/8/16/24/32 grid and never touch the viewport edge.
+3. **Every screen has a shape.** Header (title + context), body (primary work
+   surface + optional context pane), footer (status bar + key hints). No blank
+   slates; an empty state always offers a next action.
+4. **Honest state.** Loading, empty, degraded, and error states are distinct
+   and always explain *what is happening* and *what the user can do next*.
+   Unavailable data is never rendered as a plausible zero.
+5. **Local-first and self-contained.** No remote assets, fonts, telemetry, or
+   hosted model calls. All visuals resolve from local tokens and glyphs.
+6. **Accessible by construction.** Contrast, focus rings, keyboard parity,
+   reduced motion, colour-blind-safe meaning, and ASCII fallbacks are token
+   defaults, not per-screen fixes.
+7. **One vocabulary.** Views and widgets never hard-code hex colours, pixel
+   spacing, durations, or glyphs; they resolve semantic tokens through
+   `studio.design.tokens`.
+
+### 1.2 Voice and language
+
+- Sentence case for titles, labels, buttons, and hints. Uppercase is reserved
+  for short eyebrow labels and table headers (tracked out by the type token).
+- Verbs first: “Run retrieval”, “Inspect index”, “Fix config”; avoid “Submit”.
+- Errors name the problem, the cause when known, and the fix. Never ship
+  “error: failed” or “Something went wrong”.
+- Numbers carry units and alignment: metrics are tabular/monospaced, right
+  aligned in tables, with units rendered in the secondary tone.
+- Commands and identifiers use `code`/`code_inline` roles; keyboard chords use
+  `keycap` chips.
+
+### 1.3 Design-token authority
+
+`cli/src/studio/design/tokens/` is the single source of truth for visual
+constants. This spec may name token roles; implementation values live in the
+package and are exported as CSS custom properties (`--qw-*`), Textual
+variables (`$qwan-*`), Rich styles, and JSON snapshots.
 
 ## 2. Token taxonomy
 
