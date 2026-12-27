@@ -226,7 +226,9 @@ def _cmd_doctor(inv: LifecycleInvocation) -> int:
     parser.add_argument("--group", "-g", action="append", default=[], metavar="GROUP", help="only run checks in GROUP (repeatable)")
     parser.add_argument("--verbose", "-v", action="store_true", help="include details for passing checks")
     parser.add_argument("--strict", action="store_true", help="warnings count as failure")
-    parser.add_argument("--fix", action="store_true", help="apply safe automatic fixes (directories, stale temp files/locks)")
+    parser.add_argument("--fix", action="store_true", help="plan safe automatic fixes (dry-run unless --apply is also given)")
+    parser.add_argument("--apply", action="store_true", help="apply safe automatic fixes (implies --fix); manual fixes are never applied")
+    parser.add_argument("--dry-run", action="store_true", help="force dry-run fix planning (default for --fix without --apply)")
     parser.add_argument("--watch", action="store_true", help="re-check periodically")
     parser.add_argument("--interval", type=float, default=None, metavar="SECONDS", help="watch interval (0.5..60.0)")
     parser.add_argument("--tui", action="store_true", help="use the one-shot Textual diagnostic dashboard")
@@ -266,13 +268,16 @@ def _cmd_doctor(inv: LifecycleInvocation) -> int:
     groups = list(args.group)
     workspace = args.project or inv.project or os.getcwd()
 
+    fix_requested = bool(args.fix or args.apply)
+
     def apply_fixes() -> list[Any]:
-        if not args.fix:
+        if not fix_requested:
             return []
+        effective_dry_run = bool(args.dry_run or inv.dry_run or not args.apply)
         return apply_safe_fixes(
             env=inv.env,
             workspace=workspace,
-            dry_run=inv.dry_run,
+            dry_run=effective_dry_run,
         )
 
     def produce_report():
