@@ -6,8 +6,8 @@
 - A04: Packaging - pending
 - A05: Self-Update/Doctor/Uninstall - pending
 - A06: Doctor Command - pending
-- A07: Design Architect - pending
-- A08: Design Tokens - pending
+- A07: Design Architect - claimed by A04 consolidated run: cli/docs/spec/studio-design.md, cli/docs/swarm/A04-report.md
+- A08: Design Tokens - claimed by A04 consolidated run: cli/src/studio/design/tokens/
 - A09: Widget Library - pending
 - A10: Layout Engine - pending
 - A11: Motion Engine - pending
