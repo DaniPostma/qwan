@@ -488,3 +488,399 @@ print_error_block() {
 usage_error() {
   fail_error "E_USAGE" 2 "$1" "${2:-Run with --help for usage.}"
 }
+
+# ---------------------------------------------------------------------------
+# Usage and option parsing
+# ---------------------------------------------------------------------------
+
+usage() {
+  cat <<'EOF'
+QWAN installer — prebuilt local-first CLI + Studio TUI installer
+
+Primary one-liner:
+  curl -fsSL https://raw.githubusercontent.com/DaniPostma/qwan/main/cli/scripts/install/install.sh | sh
+  curl -fsSL .../install.sh | sh -s -- --product-version 2.0.0 --prefix "$HOME/.local"
+
+Installs BOTH global commands:
+  qwan          Full CLI (python -m qwan_cli)
+  qwan-studio   Studio TUI (python -m studio.entry)
+
+The installer NEVER compiles or builds anything. It downloads a verified
+prebuilt release archive, installs it under <prefix>/share/qwan, links both
+shims into <prefix>/bin, configures shell PATH blocks, and installs shell
+completions for bash, zsh, fish, and PowerShell.
+
+Release selection:
+  --product-version VER   Select product version (semver, preferred).
+  --version VER           Select product version when VER is semver.
+  --version               With no value (or --installer-version), print the
+                          installer version and exit.
+  --channel NAME          Release channel: stable (default) or dev.
+  --release-base-url URL  Override release download base URL
+                          (env: QWAN_RELEASE_BASE_URL).
+  --artifact PATH         Install a local prebuilt archive (still verified).
+  --sha256 HEX            Pin expected archive SHA-256 (64 hex).
+
+Install location and shell integration:
+  --prefix PATH           Install prefix (default ~/.local, /usr/local as root).
+  --no-path               Do not edit shell rc files; print reload guidance.
+  --shell NAME            Restrict PATH/completion edits: bash|zsh|fish|powershell.
+  --no-completions        Skip installing completion scripts.
+  --completions           Force completion installation for all four shells.
+  --rc-file FILE          Additional explicit rc/profile file for PATH block.
+
+Verification and transport:
+  --no-signature          Skip OpenPGP verification (SHA-256 still mandatory).
+  --allow-unsigned        Permit an unsigned dev/local artifact.
+  --insecure              Dev only; allows HTTP and skips signature, never
+                          SHA-256. Requires --channel dev or --artifact.
+  --allow-http            Allow http:// release URLs with a warning.
+  --offline               Use only cached/local assets; never access network.
+  --libc LIBC             Override Linux libc detection: glibc|musl.
+  --skip-python-check     Do not fail when Python 3.10+ is unavailable.
+  --python PATH           Python 3.10+ interpreter to validate/record.
+  --force-platform        Allow a cross-target artifact (testing only).
+
+Lifecycle:
+  --dry-run               Print the action plan; make no writes or downloads
+                          (unless --verify-download is also passed).
+  --verify-download       With --dry-run, download and verify the archive.
+  --update                Upgrade/install with confirmation policy.
+  --rollback              Switch back to previous_version on disk.
+  --repair                Repair shims/completions/PATH without downloading.
+  --uninstall             Remove both commands, payloads, PATH blocks,
+                          completions, and state (unless --keep-state).
+  --keep-state            With --uninstall, keep state and cache directories.
+  --purge-config          With --uninstall, also remove user config file.
+  --keep-versions N       Retained immutable versions after upgrade (default 2).
+  --force, -f             Overwrite QWAN-managed conflicts and same-version
+                          payloads; never removes unrelated files.
+  --yes, -y               Assume yes for destructive confirmations.
+
+Output:
+  --quiet, -q             Suppress progress; errors and final summary remain.
+  --verbose, -v           Show URLs, commands, decisions, and timings.
+  --json                  Emit one JSON envelope on stdout (progress stderr).
+  --no-color              Disable ANSI color; NO_COLOR is also honored.
+  --ascii                 Use ASCII glyph fallbacks.
+  --help, -h              Show this help and exit 0.
+  --installer-version     Print installer version and exit 0.
+
+Environment:
+  QWAN_VERSION, QWAN_CHANNEL, QWAN_PREFIX, QWAN_RELEASE_BASE_URL,
+  QWAN_ARTIFACT, QWAN_SHA256, QWAN_NO_PATH=1, QWAN_NO_SIGNATURE=1,
+  QWAN_OFFLINE=1, QWAN_YES=1, QWAN_PYTHON, QWAN_INSTALL_LOCK_TIMEOUT,
+  QWAN_DEBUG=1, QWAN_OS, QWAN_ARCH, QWAN_LIBC, QWAN_RELEASE_KEY,
+  QWAN_RELEASE_KEY_URL, QWAN_RELEASE_KEY_FINGERPRINT.
+
+Exit codes: 0 ok, 1 generic, 2 usage, 3 config/state, 4 not found, 5 conflict/
+locked, 6 permission, 7 missing tool, 8 integrity, 9 cancelled, 10 transport/
+offline miss, 11 partial, 14 platform/Python, 130 interrupted.
+EOF
+}
+
+print_installer_version() {
+  printf 'qwan-installer %s\n' "$INSTALLER_VERSION"
+}
+
+is_semver() {
+  printf '%s\n' "$1" | awk '
+    /^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$/ { ok=1 }
+    END { exit ok ? 0 : 1 }
+  '
+}
+
+is_nonnegative_int() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+normalize_shell_name() {
+  case "$1" in
+    bash|zsh|fish|powershell) printf '%s' "$1" ;;
+    pwsh|ps|ps1) printf '%s' "powershell" ;;
+    *) return 1 ;;
+  esac
+}
+
+parse_args() {
+  # Environment defaults; CLI flags below override these.
+  if [ -n "${QWAN_VERSION:-}" ]; then
+    PRODUCT_VERSION="$QWAN_VERSION"
+    PRODUCT_VERSION_FROM_ENV=1
+  fi
+  if [ -n "${QWAN_CHANNEL:-}" ]; then CHANNEL="$QWAN_CHANNEL"; fi
+  if [ -n "${QWAN_PREFIX:-}" ]; then
+    PREFIX_OPT="$QWAN_PREFIX"
+    PREFIX_FROM_ENV=1
+  fi
+  if [ -n "${QWAN_ARTIFACT:-}" ]; then ARTIFACT_OPT="$QWAN_ARTIFACT"; fi
+  if [ -n "${QWAN_SHA256:-}" ]; then SHA256_OPT="$QWAN_SHA256"; fi
+  if [ "${QWAN_NO_PATH:-0}" = "1" ]; then NO_PATH=1; fi
+  if [ "${QWAN_NO_SIGNATURE:-0}" = "1" ]; then NO_SIGNATURE=1; fi
+  if [ "${QWAN_OFFLINE:-0}" = "1" ]; then OFFLINE=1; fi
+  if [ "${QWAN_YES:-0}" = "1" ]; then YES=1; fi
+  if [ -n "${QWAN_PYTHON:-}" ]; then PYTHON_OPT="$QWAN_PYTHON"; fi
+  if [ "${QWAN_DEBUG:-0}" = "1" ]; then DEBUG=1; VERBOSE=1; fi
+  if [ -n "${QWAN_INSTALL_LOCK_TIMEOUT:-}" ]; then LOCK_TIMEOUT="$QWAN_INSTALL_LOCK_TIMEOUT"; fi
+
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --help|-h)
+        usage
+        exit 0
+        ;;
+      --installer-version)
+        print_installer_version
+        exit 0
+        ;;
+      --version|-V)
+        if [ "$1" = "-V" ]; then
+          print_installer_version
+          exit 0
+        fi
+        if [ "$#" -ge 2 ]; then
+          case "$2" in
+            -*)
+              print_installer_version
+              exit 0
+              ;;
+            *)
+              if is_semver "$2"; then
+                PRODUCT_VERSION="$2"
+                PRODUCT_VERSION_FROM_ENV=0
+                shift 2
+                continue
+              fi
+              usage_error "--version value must be a semantic version (for example 2.0.0)"
+              ;;
+          esac
+        fi
+        print_installer_version
+        exit 0
+        ;;
+      --version=*)
+        _ver="${1#*=}"
+        [ -n "$_ver" ] || usage_error "--version requires a value"
+        is_semver "$_ver" || usage_error "--version value must be a semantic version: $_ver"
+        PRODUCT_VERSION="$_ver"
+        PRODUCT_VERSION_FROM_ENV=0
+        ;;
+      --product-version)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        [ -n "$2" ] || usage_error "$1 requires a non-empty value"
+        is_semver "$2" || usage_error "--product-version must be a semantic version: $2"
+        PRODUCT_VERSION="$2"
+        PRODUCT_VERSION_FROM_ENV=0
+        shift
+        ;;
+      --product-version=*)
+        _ver="${1#*=}"
+        [ -n "$_ver" ] || usage_error "--product-version requires a value"
+        is_semver "$_ver" || usage_error "--product-version must be a semantic version: $_ver"
+        PRODUCT_VERSION="$_ver"
+        PRODUCT_VERSION_FROM_ENV=0
+        ;;
+      --channel)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        CHANNEL="$2"
+        shift
+        ;;
+      --channel=*)
+        CHANNEL="${1#*=}"
+        ;;
+      --release-base-url|--release-url)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        RELEASE_BASE_URL_OPT="$2"
+        shift
+        ;;
+      --release-base-url=*|--release-url=*)
+        RELEASE_BASE_URL_OPT="${1#*=}"
+        ;;
+      --prefix|-p)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        [ -n "$2" ] || usage_error "$1 requires a non-empty value"
+        PREFIX_OPT="$2"
+        PREFIX_FROM_ENV=0
+        shift
+        ;;
+      --prefix=*)
+        PREFIX_OPT="${1#*=}"
+        [ -n "$PREFIX_OPT" ] || usage_error "--prefix requires a non-empty value"
+        PREFIX_FROM_ENV=0
+        ;;
+      --no-path) NO_PATH=1 ;;
+      --shell)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        SHELL_FILTER="$(normalize_shell_name "$2")" || usage_error "unsupported shell: $2 (use bash, zsh, fish, powershell)"
+        shift
+        ;;
+      --shell=*)
+        SHELL_FILTER="$(normalize_shell_name "${1#*=}")" || usage_error "unsupported shell: ${1#*=} (use bash, zsh, fish, powershell)"
+        ;;
+      --no-completions) NO_COMPLETIONS=1 ;;
+      --completions) FORCE_COMPLETIONS=1; NO_COMPLETIONS=0 ;;
+      --dry-run|-n) DRY_RUN=1 ;;
+      --verify-download) VERIFY_DOWNLOAD=1 ;;
+      --yes|-y) YES=1 ;;
+      --force|-f) FORCE=1 ;;
+      --force-platform) FORCE_PLATFORM=1 ;;
+      --artifact)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        [ -n "$2" ] || usage_error "$1 requires a non-empty value"
+        ARTIFACT_OPT="$2"
+        shift
+        ;;
+      --artifact=*)
+        ARTIFACT_OPT="${1#*=}"
+        [ -n "$ARTIFACT_OPT" ] || usage_error "--artifact requires a non-empty value"
+        ;;
+      --sha256)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        [ -n "$2" ] || usage_error "$1 requires a non-empty value"
+        SHA256_OPT="$2"
+        shift
+        ;;
+      --sha256=*)
+        SHA256_OPT="${1#*=}"
+        [ -n "$SHA256_OPT" ] || usage_error "--sha256 requires a non-empty value"
+        ;;
+      --no-signature) NO_SIGNATURE=1 ;;
+      --allow-unsigned) ALLOW_UNSIGNED=1 ;;
+      --insecure) INSECURE=1 ;;
+      --allow-http) ALLOW_HTTP=1 ;;
+      --offline) OFFLINE=1 ;;
+      --libc)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        LIBC_OPT="$2"
+        shift
+        ;;
+      --libc=*)
+        LIBC_OPT="${1#*=}"
+        ;;
+      --python)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        [ -n "$2" ] || usage_error "$1 requires a non-empty value"
+        PYTHON_OPT="$2"
+        shift
+        ;;
+      --python=*)
+        PYTHON_OPT="${1#*=}"
+        [ -n "$PYTHON_OPT" ] || usage_error "--python requires a non-empty value"
+        ;;
+      --skip-python-check) SKIP_PYTHON_CHECK=1 ;;
+      --update) [ "$ACTION" = "install" ] || usage_error "conflicting lifecycle action: --update"; ACTION="update" ;;
+      --upgrade) [ "$ACTION" = "install" ] || usage_error "conflicting lifecycle action: --upgrade"; ACTION="update" ;;
+      --rollback) [ "$ACTION" = "install" ] || usage_error "conflicting lifecycle action: --rollback"; ACTION="rollback" ;;
+      --repair) [ "$ACTION" = "install" ] || usage_error "conflicting lifecycle action: --repair"; ACTION="repair" ;;
+      --uninstall) [ "$ACTION" = "install" ] || usage_error "conflicting lifecycle action: --uninstall"; ACTION="uninstall" ;;
+      --keep-state) KEEP_STATE=1 ;;
+      --purge-config) PURGE_CONFIG=1 ;;
+      --keep-versions)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        KEEP_VERSIONS="$2"
+        KEEP_VERSIONS_SET=1
+        shift
+        ;;
+      --keep-versions=*)
+        KEEP_VERSIONS="${1#*=}"
+        KEEP_VERSIONS_SET=1
+        ;;
+      --rc-file)
+        [ "$#" -ge 2 ] || usage_error "$1 requires a value"
+        [ -n "$2" ] || usage_error "$1 requires a non-empty value"
+        RC_FILE_OPT="$2"
+        shift
+        ;;
+      --rc-file=*)
+        RC_FILE_OPT="${1#*=}"
+        [ -n "$RC_FILE_OPT" ] || usage_error "--rc-file requires a non-empty value"
+        ;;
+      --quiet|-q) QUIET=1 ;;
+      --verbose|-v) VERBOSE=1 ;;
+      --json) JSON_MODE=1 ;;
+      --no-color) NO_COLOR_FLAG=1 ;;
+      --ascii) ASCII_FLAG=1 ;;
+      --windows-interop-path) WINDOWS_INTEROP_PATH=1 ;;
+      --)
+        shift
+        [ "$#" -eq 0 ] || usage_error "unexpected positional argument: $1"
+        break
+        ;;
+      -*)
+        usage_error "unknown option: $1"
+        ;;
+      *)
+        usage_error "unexpected positional argument: $1"
+        ;;
+    esac
+    shift
+  done
+
+  case "$CHANNEL" in
+    stable|dev) ;;
+    *) usage_error "unsupported channel: $CHANNEL (use stable or dev)" ;;
+  esac
+
+  if [ -n "$PRODUCT_VERSION" ] && ! is_semver "$PRODUCT_VERSION"; then
+    usage_error "invalid product version: $PRODUCT_VERSION (expected semver)"
+  fi
+
+  if [ -n "$LIBC_OPT" ]; then
+    case "$LIBC_OPT" in
+      glibc|musl) LIBC="$LIBC_OPT" ;;
+      *) usage_error "unsupported libc: $LIBC_OPT (use glibc or musl)" ;;
+    esac
+  fi
+
+  if [ -n "$SHA256_OPT" ]; then
+    _norm="$(printf '%s' "$SHA256_OPT" | tr 'A-F' 'a-f' | tr -d ' \t\r\n')"
+    case "$_norm" in
+      *[!0-9a-f]*) usage_error "--sha256 must be 64 hexadecimal characters" ;;
+    esac
+    [ "${#_norm}" -eq 64 ] || usage_error "--sha256 must be 64 hexadecimal characters"
+    SHA256_OPT="$_norm"
+  fi
+
+  if ! is_nonnegative_int "$KEEP_VERSIONS"; then
+    usage_error "--keep-versions must be a non-negative integer"
+  fi
+  if ! is_nonnegative_int "$LOCK_TIMEOUT"; then
+    usage_error "QWAN_INSTALL_LOCK_TIMEOUT must be a non-negative integer"
+  fi
+
+  if [ "$INSECURE" -eq 1 ]; then
+    if [ "$CHANNEL" != "dev" ] && [ -z "$ARTIFACT_OPT" ]; then
+      usage_error "--insecure requires --channel dev or --artifact"
+    fi
+    NO_SIGNATURE=1
+    ALLOW_HTTP=1
+  fi
+
+  if [ "$QUIET" -eq 1 ] && [ "$VERBOSE" -eq 1 ]; then
+    usage_error "--quiet cannot be combined with --verbose"
+  fi
+
+  case "$ACTION" in
+    uninstall)
+      if [ -n "$ARTIFACT_OPT" ] || [ -n "$SHA256_OPT" ]; then
+        usage_error "--artifact/--sha256 cannot be combined with --uninstall"
+      fi
+      if [ -n "$PRODUCT_VERSION" ]; then
+        usage_error "--product-version/--version cannot be combined with --uninstall"
+      fi
+      ;;
+    rollback|repair)
+      if [ -n "$ARTIFACT_OPT" ] || [ -n "$SHA256_OPT" ] || [ -n "$PRODUCT_VERSION" ]; then
+        usage_error "$ACTION does not download an artifact; remove --artifact/--sha256/--version"
+      fi
+      ;;
+  esac
+
+  if [ "$JSON_MODE" -eq 1 ] && [ "$VERBOSE" -eq 0 ]; then
+    QUIET=1
+  fi
+}
+
