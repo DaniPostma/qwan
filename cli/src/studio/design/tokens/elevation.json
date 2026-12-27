@@ -1,0 +1,154 @@
+{
+  "schema": "qwan.studio.tokens.elevation/1",
+  "shadows": {
+    "xs": {
+      "level": 1,
+      "offset_x": 0,
+      "offset_y": 1,
+      "blur": 2,
+      "spread": 0,
+      "alpha": 0.35,
+      "glow": false,
+      "terminal_border": "border_subtle",
+      "terminal_bg": "surface",
+      "terminal_scrim": false,
+      "description": "Subtle lift for inputs and chips."
+    },
+    "sm": {
+      "level": 2,
+      "offset_x": 0,
+      "offset_y": 2,
+      "blur": 8,
+      "spread": 0,
+      "alpha": 0.35,
+      "glow": false,
+      "terminal_border": "border",
+      "terminal_bg": "surface_raised",
+      "terminal_scrim": false,
+      "description": "Cards, dropdowns and small panels."
+    },
+    "md": {
+      "level": 3,
+      "offset_x": 0,
+      "offset_y": 10,
+      "blur": 28,
+      "spread": 0,
+      "alpha": 0.42,
+      "glow": false,
+      "terminal_border": "border_strong",
+      "terminal_bg": "elevated",
+      "terminal_scrim": false,
+      "description": "Popovers, menus and palettes."
+    },
+    "lg": {
+      "level": 4,
+      "offset_x": 0,
+      "offset_y": 24,
+      "blur": 64,
+      "spread": 0,
+      "alpha": 0.55,
+      "glow": false,
+      "terminal_border": "border_strong",
+      "terminal_bg": "elevated",
+      "terminal_scrim": true,
+      "description": "Modals and full overlays with scrim."
+    },
+    "glow": {
+      "level": 2,
+      "offset_x": 0,
+      "offset_y": 0,
+      "blur": 28,
+      "spread": 0,
+      "alpha": 0.24,
+      "glow": true,
+      "terminal_border": "border_accent",
+      "terminal_bg": "surface",
+      "terminal_scrim": false,
+      "description": "Accent focus/active halo (truecolor only)."
+    }
+  },
+  "shadow_rgb": {
+    "dark": [
+      2,
+      6,
+      12
+    ],
+    "light": [
+      24,
+      39,
+      58
+    ],
+    "high-contrast": [
+      0,
+      0,
+      0
+    ],
+    "mono": [
+      0,
+      0,
+      0
+    ]
+  },
+  "shadow_alpha": {
+    "dark": {
+      "xs": 0.35,
+      "sm": 0.35,
+      "md": 0.42,
+      "lg": 0.55,
+      "glow": 0.24
+    },
+    "light": {
+      "xs": 0.08,
+      "sm": 0.1,
+      "md": 0.14,
+      "lg": 0.22,
+      "glow": 0.12
+    },
+    "high-contrast": {
+      "xs": 0.0,
+      "sm": 0.0,
+      "md": 0.0,
+      "lg": 0.0,
+      "glow": 0.0
+    },
+    "mono": {
+      "xs": 0.0,
+      "sm": 0.0,
+      "md": 0.0,
+      "lg": 0.0,
+      "glow": 0.0
+    }
+  },
+  "terminal_hints": {
+    "xs": {
+      "level": 1,
+      "border_token": "border_subtle",
+      "background_token": "surface",
+      "scrim": false
+    },
+    "sm": {
+      "level": 2,
+      "border_token": "border",
+      "background_token": "surface_raised",
+      "scrim": false
+    },
+    "md": {
+      "level": 3,
+      "border_token": "border_strong",
+      "background_token": "elevated",
+      "scrim": false
+    },
+    "lg": {
+      "level": 4,
+      "border_token": "border_strong",
+      "background_token": "elevated",
+      "scrim": true
+    },
+    "glow": {
+      "level": 2,
+      "border_token": "border_accent",
+      "background_token": "surface",
+      "scrim": false
+    }
+  }
+}

@@ -1,0 +1,213 @@
+{
+  "schema": "qwan.studio.tokens.motion/1",
+  "durations_ms": {
+    "instant": 60,
+    "fast": 120,
+    "base": 180,
+    "slow": 280,
+    "slower": 450,
+    "none": 0
+  },
+  "easings": {
+    "standard": {
+      "css": "cubic-bezier(0.2, 0.7, 0.2, 1)",
+      "points": [
+        0.2,
+        0.7,
+        0.2,
+        1.0
+      ],
+      "description": "General-purpose UI transition.",
+      "terminal_recommended": true
+    },
+    "out": {
+      "css": "cubic-bezier(0.16, 1, 0.3, 1)",
+      "points": [
+        0.16,
+        1.0,
+        0.3,
+        1.0
+      ],
+      "description": "Decelerate into place (enter, expand, toast slide-in).",
+      "terminal_recommended": true
+    },
+    "in": {
+      "css": "cubic-bezier(0.5, 0, 0.75, 0)",
+      "points": [
+        0.5,
+        0.0,
+        0.75,
+        0.0
+      ],
+      "description": "Accelerate away (exit, collapse).",
+      "terminal_recommended": true
+    },
+    "spring": {
+      "css": "cubic-bezier(0.34, 1.56, 0.64, 1)",
+      "points": [
+        0.34,
+        1.56,
+        0.64,
+        1.0
+      ],
+      "description": "Playful overshoot; browser Studio only, never terminal.",
+      "terminal_recommended": false
+    },
+    "linear": {
+      "css": "linear",
+      "points": [
+        0.0,
+        0.0,
+        1.0,
+        1.0
+      ],
+      "description": "Constant-rate progress and spinners.",
+      "terminal_recommended": true
+    },
+    "none": {
+      "css": "steps(1, end)",
+      "points": [
+        0.0,
+        0.0,
+        1.0,
+        1.0
+      ],
+      "description": "Instant state swap (focus ring, reduced motion).",
+      "terminal_recommended": false
+    }
+  },
+  "component_motion": {
+    "focus": {
+      "duration": "instant",
+      "easing": "none",
+      "description": "Focus ring/marker change.",
+      "terminal_note": "No animated focus trail."
+    },
+    "hover": {
+      "duration": "fast",
+      "easing": "out",
+      "description": "Hover background/underline.",
+      "terminal_note": "Optional; instant on 16-colour."
+    },
+    "panel": {
+      "duration": "base",
+      "easing": "standard",
+      "description": "Sidebar/context panel resize.",
+      "terminal_note": "Clip content; never reflow-thrash."
+    },
+    "modal_open": {
+      "duration": "base",
+      "easing": "out",
+      "description": "Modal enter (fade scrim, 2-cell settle).",
+      "terminal_note": "160 ms capped in terminal."
+    },
+    "modal_close": {
+      "duration": "fast",
+      "easing": "in",
+      "description": "Modal exit.",
+      "terminal_note": "Esc closes instantly from current frame."
+    },
+    "palette_open": {
+      "duration": "fast",
+      "easing": "out",
+      "description": "Command palette enter.",
+      "terminal_note": "Opacity/one-row settle only."
+    },
+    "palette_close": {
+      "duration": "instant",
+      "easing": "in",
+      "description": "Command palette exit.",
+      "terminal_note": "60 ms."
+    },
+    "toast_enter": {
+      "duration": "base",
+      "easing": "out",
+      "description": "Toast slide in from right + fade.",
+      "terminal_note": "Slide 4 cells; reduced motion instant."
+    },
+    "toast_exit": {
+      "duration": "base",
+      "easing": "in",
+      "description": "Toast fade/slide out.",
+      "terminal_note": "Reduced motion instant."
+    },
+    "tree_toggle": {
+      "duration": "fast",
+      "easing": "out",
+      "description": "Tree row expand/collapse.",
+      "terminal_note": "Instant in ASCII/reduced motion."
+    }
+  },
+  "terminal_component_ms": {
+    "focus": 60,
+    "hover": 120,
+    "panel": 180,
+    "modal_open": 160,
+    "modal_close": 100,
+    "palette_open": 120,
+    "palette_close": 60,
+    "toast_enter": 160,
+    "toast_exit": 160,
+    "tree_toggle": 120,
+    "spinner_frame": 100,
+    "progress_refresh": 100,
+    "streaming_coalesce": 33,
+    "signal_loop": 1200
+  },
+  "toast_dwell_ms": {
+    "info": 4000,
+    "success": 4000,
+    "warning": 6000,
+    "error": null
+  },
+  "transition_primitives": {
+    "fade": {
+      "css_property": "opacity",
+      "from": "0",
+      "to": "1",
+      "duration": "base",
+      "easing": "out",
+      "reduced_value": "1",
+      "browser_only": false,
+      "description": "Opacity enter/exit for overlays, toasts and panels."
+    },
+    "slide": {
+      "css_property": "transform",
+      "from": "translateY(4px)",
+      "to": "translateY(0)",
+      "duration": "base",
+      "easing": "out",
+      "reduced_value": "none",
+      "browser_only": false,
+      "description": "Short directional settle (max 4 terminal cells)."
+    },
+    "pop": {
+      "css_property": "transform",
+      "from": "scale(0.96)",
+      "to": "scale(1)",
+      "duration": "fast",
+      "easing": "spring",
+      "reduced_value": "none",
+      "browser_only": true,
+      "description": "Playful scale-in for browser popovers; never terminal."
+    },
+    "expand": {
+      "css_property": "grid-template-rows",
+      "from": "0fr",
+      "to": "1fr",
+      "duration": "base",
+      "easing": "standard",
+      "reduced_value": "1fr",
+      "browser_only": false,
+      "description": "Disclosure/tree/accordion expand and collapse."
+    }
+  },
+  "cadence_ms": {
+    "stagger": 40,
+    "signal_loop": 1200,
+    "spinner_interval": 100,
+    "cursor_blink": 530,
+    "streaming_coalesce": 33,
+    "progress_refresh": 100
+  }
+}

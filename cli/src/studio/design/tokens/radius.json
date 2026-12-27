@@ -1,0 +1,21 @@
+{
+  "schema": "qwan.studio.tokens.radius/1",
+  "px": {
+    "none": 0,
+    "xs": 4,
+    "sm": 6,
+    "md": 8,
+    "lg": 12,
+    "xl": 16,
+    "2xl": 22,
+    "full": 999,
+    "pill": 999
+  },
+  "aliases": {
+    "2xs": "xs",
+    "3xs": "xs",
+    "round": "full",
+    "circle": "full",
+    "4xl": "pill"
+  }
+}

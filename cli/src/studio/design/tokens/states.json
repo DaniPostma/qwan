@@ -1,0 +1,236 @@
+{
+  "schema": "qwan.studio.tokens.states/1",
+  "state_order": [
+    "idle",
+    "queued",
+    "running",
+    "success",
+    "warning",
+    "error",
+    "cancelled",
+    "disabled",
+    "selected",
+    "focused"
+  ],
+  "states": {
+    "idle": {
+      "fg_token": "status_idle",
+      "bg_token": "neutral_soft",
+      "label": "idle"
+    },
+    "queued": {
+      "fg_token": "info",
+      "bg_token": "info_soft",
+      "label": "queued"
+    },
+    "running": {
+      "fg_token": "accent",
+      "bg_token": "accent_soft",
+      "label": "running"
+    },
+    "success": {
+      "fg_token": "success",
+      "bg_token": "success_soft",
+      "label": "passed"
+    },
+    "warning": {
+      "fg_token": "warning",
+      "bg_token": "warning_soft",
+      "label": "warning"
+    },
+    "error": {
+      "fg_token": "error",
+      "bg_token": "error_soft",
+      "label": "failed"
+    },
+    "cancelled": {
+      "fg_token": "text_muted",
+      "bg_token": "neutral_soft",
+      "label": "cancelled"
+    },
+    "disabled": {
+      "fg_token": "text_subtle",
+      "bg_token": "neutral_soft",
+      "label": "disabled"
+    },
+    "selected": {
+      "fg_token": "text",
+      "bg_token": "selection",
+      "label": "selected"
+    },
+    "focused": {
+      "fg_token": "focus_ring",
+      "bg_token": "focus_soft",
+      "label": "focused"
+    }
+  },
+  "status_bar_keys": [
+    "bg",
+    "fg",
+    "muted",
+    "ok",
+    "warn",
+    "error",
+    "info",
+    "idle"
+  ],
+  "retrieval_categories": {
+    "neural": {
+      "label": "Neural",
+      "color_token": "retrieval_neural",
+      "soft_token": "retrieval_neural_soft",
+      "glyph": "\u25c8",
+      "ascii_glyph": "N",
+      "description": "Dense embedding / neural retrieval hits."
+    },
+    "trace": {
+      "label": "Trace",
+      "color_token": "retrieval_trace",
+      "soft_token": "retrieval_trace_soft",
+      "glyph": "\u2301",
+      "ascii_glyph": "T",
+      "description": "Reasoning trace, citation and provenance links."
+    },
+    "graph": {
+      "label": "Graph",
+      "color_token": "retrieval_graph",
+      "soft_token": "retrieval_graph_soft",
+      "glyph": "\u2b21",
+      "ascii_glyph": "G",
+      "description": "Knowledge/neural graph nodes and multi-hop links."
+    },
+    "index": {
+      "label": "Index",
+      "color_token": "retrieval_index",
+      "soft_token": "retrieval_index_soft",
+      "glyph": "\u25a4",
+      "ascii_glyph": "I",
+      "description": "Lexical/BM25 index shards and corpus postings."
+    }
+  },
+  "interaction_state_order": [
+    "default",
+    "hover",
+    "focus",
+    "active",
+    "selected",
+    "disabled",
+    "loading",
+    "error",
+    "empty"
+  ],
+  "interaction_states": {
+    "default": {
+      "label": "Default",
+      "fg_token": "text",
+      "bg_token": "surface",
+      "border_token": "border",
+      "glyph": "idle",
+      "ascii_marker": ".",
+      "focus_visible": false,
+      "interactive": true,
+      "description": "Idle, enabled control resting on the standard surface."
+    },
+    "hover": {
+      "label": "Hover",
+      "fg_token": "text",
+      "bg_token": "hover",
+      "border_token": "border_strong",
+      "glyph": "idle",
+      "ascii_marker": ".",
+      "focus_visible": false,
+      "interactive": true,
+      "description": "Pointer hover; never the only selection cue."
+    },
+    "focus": {
+      "label": "Focus",
+      "fg_token": "text",
+      "bg_token": "surface",
+      "border_token": "focus_ring",
+      "glyph": "focused",
+      "ascii_marker": ">",
+      "focus_visible": true,
+      "interactive": true,
+      "description": "Keyboard/pointer focus with a 2 px focus ring and marker."
+    },
+    "active": {
+      "label": "Active",
+      "fg_token": "text",
+      "bg_token": "active",
+      "border_token": "border_accent",
+      "glyph": "selected",
+      "ascii_marker": ">",
+      "focus_visible": true,
+      "interactive": true,
+      "description": "Pressed or current control with accent border."
+    },
+    "selected": {
+      "label": "Selected",
+      "fg_token": "text",
+      "bg_token": "selection",
+      "border_token": "accent_border",
+      "glyph": "selected",
+      "ascii_marker": ">",
+      "focus_visible": false,
+      "interactive": true,
+      "description": "Chosen row/item; paired with a marker and accessible state."
+    },
+    "disabled": {
+      "label": "Disabled",
+      "fg_token": "text_subtle",
+      "bg_token": "surface",
+      "border_token": "border_subtle",
+      "glyph": "disabled",
+      "ascii_marker": "-",
+      "focus_visible": false,
+      "interactive": false,
+      "description": "Unavailable control; label/help explains why."
+    },
+    "loading": {
+      "label": "Loading",
+      "fg_token": "text_muted",
+      "bg_token": "surface_raised",
+      "border_token": "border",
+      "glyph": "loading",
+      "ascii_marker": "...",
+      "focus_visible": false,
+      "interactive": false,
+      "description": "Pending content with meaningful text and stable layout."
+    },
+    "error": {
+      "label": "Error",
+      "fg_token": "error",
+      "bg_token": "error_soft",
+      "border_token": "error",
+      "glyph": "error",
+      "ascii_marker": "x",
+      "focus_visible": true,
+      "interactive": true,
+      "description": "Invalid/failed control naming cause and recovery action."
+    },
+    "empty": {
+      "label": "Empty",
+      "fg_token": "text_muted",
+      "bg_token": "surface",
+      "border_token": "border_subtle",
+      "glyph": "idle",
+      "ascii_marker": ".",
+      "focus_visible": false,
+      "interactive": true,
+      "description": "No data yet; explains what appears and offers a next action."
+    }
+  },
+  "interaction_aliases": {
+    "normal": "default",
+    "rest": "default",
+    "hovered": "hover",
+    "focused": "focus",
+    "pressed": "active",
+    "current": "active",
+    "chosen": "selected",
+    "invalid": "error",
+    "failed": "error",
+    "loading-state": "loading",
+    "empty-state": "empty"
+  }
+}

@@ -1,0 +1,413 @@
+{
+  "schema": "qwan.studio.tokens.type-scale/1",
+  "fonts": {
+    "sans": "Inter, \"SF Pro Text\", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+    "mono": "JetBrains Mono, \"SF Mono\", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", monospace"
+  },
+  "font_stacks": {
+    "sans": [
+      "Inter",
+      "SF Pro Text",
+      "ui-sans-serif",
+      "system-ui",
+      "-apple-system",
+      "BlinkMacSystemFont",
+      "Segoe UI",
+      "Roboto",
+      "Helvetica Neue",
+      "Arial",
+      "sans-serif"
+    ],
+    "mono": [
+      "JetBrains Mono",
+      "SF Mono",
+      "ui-monospace",
+      "SFMono-Regular",
+      "Menlo",
+      "Monaco",
+      "Consolas",
+      "Liberation Mono",
+      "monospace"
+    ]
+  },
+  "font_sizes": {
+    "2xs": "0.6875rem",
+    "xs": "0.75rem",
+    "sm": "0.8125rem",
+    "base": "0.875rem",
+    "md": "0.9375rem",
+    "lg": "1.0625rem",
+    "xl": "1.25rem",
+    "2xl": "1.5rem",
+    "3xl": "2rem",
+    "4xl": "clamp(2.25rem, 4vw, 3.25rem)"
+  },
+  "font_sizes_px": {
+    "2xs": 11,
+    "xs": 12,
+    "sm": 13,
+    "base": 14,
+    "md": 15,
+    "lg": 17,
+    "xl": 20,
+    "2xl": 24,
+    "3xl": 32,
+    "4xl": 36
+  },
+  "font_weights": {
+    "regular": 400,
+    "medium": 500,
+    "semibold": 600,
+    "bold": 700
+  },
+  "line_heights": {
+    "tight": 1.2,
+    "snug": 1.4,
+    "normal": 1.6
+  },
+  "letter_spacings": {
+    "tight": -0.02,
+    "normal": 0.0,
+    "wide": 0.08,
+    "wider": 0.14
+  },
+  "roles": {
+    "display": {
+      "size": "4xl",
+      "size_css": "clamp(2.25rem, 4vw, 3.25rem)",
+      "size_px": 36,
+      "font": "sans",
+      "weight": 700,
+      "line_height": 1.2,
+      "tracking_em": -0.02,
+      "transform": "none",
+      "tone": "accent",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Hero/empty-state display headline."
+    },
+    "title": {
+      "size": "2xl",
+      "size_css": "1.5rem",
+      "size_px": 24,
+      "font": "sans",
+      "weight": 700,
+      "line_height": 1.2,
+      "tracking_em": -0.02,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Screen or page title."
+    },
+    "heading": {
+      "size": "xl",
+      "size_css": "1.25rem",
+      "size_px": 20,
+      "font": "sans",
+      "weight": 600,
+      "line_height": 1.2,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Section heading."
+    },
+    "subheading": {
+      "size": "lg",
+      "size_css": "1.0625rem",
+      "size_px": 17,
+      "font": "sans",
+      "weight": 600,
+      "line_height": 1.4,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Card or panel subheading."
+    },
+    "body": {
+      "size": "base",
+      "size_css": "0.875rem",
+      "size_px": 14,
+      "font": "sans",
+      "weight": 400,
+      "line_height": 1.6,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [],
+      "description": "Default body and control text."
+    },
+    "body_sm": {
+      "size": "sm",
+      "size_css": "0.8125rem",
+      "size_px": 13,
+      "font": "sans",
+      "weight": 400,
+      "line_height": 1.6,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [],
+      "description": "Compact body text."
+    },
+    "label": {
+      "size": "sm",
+      "size_css": "0.8125rem",
+      "size_px": 13,
+      "font": "sans",
+      "weight": 500,
+      "line_height": 1.4,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Field, button and tab labels."
+    },
+    "eyebrow": {
+      "size": "xs",
+      "size_css": "0.75rem",
+      "size_px": 12,
+      "font": "sans",
+      "weight": 600,
+      "line_height": 1.2,
+      "tracking_em": 0.08,
+      "transform": "uppercase",
+      "tone": "text_muted",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Tiny uppercase group eyebrow."
+    },
+    "caption": {
+      "size": "xs",
+      "size_css": "0.75rem",
+      "size_px": 12,
+      "font": "sans",
+      "weight": 400,
+      "line_height": 1.4,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "text_subtle",
+      "terminal_attrs": [],
+      "description": "Non-essential captions and counts."
+    },
+    "code": {
+      "size": "sm",
+      "size_css": "0.8125rem",
+      "size_px": 13,
+      "font": "mono",
+      "weight": 400,
+      "line_height": 1.6,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "code_text",
+      "terminal_attrs": [],
+      "description": "Code blocks, hashes, paths and data."
+    },
+    "code_inline": {
+      "size": "base",
+      "size_css": "0.875rem",
+      "size_px": 14,
+      "font": "mono",
+      "weight": 400,
+      "line_height": 1.6,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "code_text",
+      "terminal_attrs": [],
+      "description": "Inline code tokens and identifiers."
+    },
+    "table_header": {
+      "size": "xs",
+      "size_css": "0.75rem",
+      "size_px": 12,
+      "font": "sans",
+      "weight": 600,
+      "line_height": 1.2,
+      "tracking_em": 0.08,
+      "transform": "uppercase",
+      "tone": "text_muted",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Table column headers."
+    },
+    "metric": {
+      "size": "2xl",
+      "size_css": "1.5rem",
+      "size_px": 24,
+      "font": "mono",
+      "weight": 600,
+      "line_height": 1.2,
+      "tracking_em": -0.02,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Large tabular metric value."
+    },
+    "keycap": {
+      "size": "xs",
+      "size_css": "0.75rem",
+      "size_px": 12,
+      "font": "mono",
+      "weight": 600,
+      "line_height": 1.2,
+      "tracking_em": 0.0,
+      "transform": "none",
+      "tone": "text",
+      "terminal_attrs": [
+        "bold",
+        "reverse"
+      ],
+      "description": "Keyboard key chip."
+    },
+    "brand": {
+      "size": "lg",
+      "size_css": "1.0625rem",
+      "size_px": 17,
+      "font": "sans",
+      "weight": 700,
+      "line_height": 1.2,
+      "tracking_em": 0.08,
+      "transform": "none",
+      "tone": "accent",
+      "terminal_attrs": [
+        "bold"
+      ],
+      "description": "Product brand / signal mark."
+    }
+  },
+  "terminal_roles": {
+    "brand": {
+      "tone": "accent",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Brand mark, preceded by the signal glyph.",
+      "sample": "\u25c6 QWAN"
+    },
+    "screen_title": {
+      "tone": "text",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Screen title in sentence case.",
+      "sample": "Training run"
+    },
+    "section_heading": {
+      "tone": "text",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Section heading with one blank row above.",
+      "sample": "Checks"
+    },
+    "eyebrow": {
+      "tone": "text_muted",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Tiny uppercase label; no body letter spacing.",
+      "sample": "WORKSPACE"
+    },
+    "body": {
+      "tone": "text",
+      "attrs": [],
+      "description": "Default body text and messages.",
+      "sample": "Description"
+    },
+    "secondary": {
+      "tone": "text_muted",
+      "attrs": [],
+      "description": "Metadata, timestamps and hints.",
+      "sample": "2m ago"
+    },
+    "caption": {
+      "tone": "text_subtle",
+      "attrs": [],
+      "description": "Non-essential caption or disabled hint only.",
+      "sample": "12 items"
+    },
+    "code": {
+      "tone": "code_text",
+      "attrs": [],
+      "description": "Hashes, paths, IDs and data aligned in columns.",
+      "sample": "a91f3c"
+    },
+    "code_muted": {
+      "tone": "code_muted",
+      "attrs": [],
+      "description": "Secondary code metadata/comments.",
+      "sample": "// note"
+    },
+    "table_header": {
+      "tone": "text_muted",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Table headers, uppercase optional.",
+      "sample": "NAME  KIND"
+    },
+    "numeric": {
+      "tone": "text",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Right-aligned metric value; unit uses secondary.",
+      "sample": "1.24 MiB"
+    },
+    "keycap": {
+      "tone": "text",
+      "attrs": [
+        "bold",
+        "reverse"
+      ],
+      "description": "Key cap with one-cell padding or [brackets] in ASCII.",
+      "sample": " Ctrl-K "
+    },
+    "link": {
+      "tone": "link",
+      "attrs": [
+        "underline"
+      ],
+      "description": "Inline action/link text.",
+      "sample": "Open run"
+    },
+    "error_lead": {
+      "tone": "error",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Error prefix only; error body stays text.primary.",
+      "sample": "\u2715 error[E42]"
+    },
+    "success_lead": {
+      "tone": "success",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Success prefix/glyph in status cells.",
+      "sample": "\u2713 ok"
+    },
+    "warning_lead": {
+      "tone": "warning",
+      "attrs": [
+        "bold"
+      ],
+      "description": "Warning prefix/glyph in status cells.",
+      "sample": "! warn"
+    }
+  }
+}
