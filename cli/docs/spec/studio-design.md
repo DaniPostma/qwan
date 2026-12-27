@@ -264,10 +264,88 @@ visual-bar failure.
 
 ## 4. Layout rules
 
-- **4/8/16/24/32** unit grid (same as spacing scale).
-- **Responsive**: mobile‑first breakpoints at 480px, 768px, 1024px.
-- **Split‑pane**: min/max constraints, drag‑resize, persistence per‑session.
-- **Constraint solver**: flex + grid hybrid; auto‑sized columns fill remaining space.
+### 4.1 Grid and rhythm
+
+- **Base unit:** 4 px. Every margin, padding, gap, control height, and icon
+  box lands on the 4 px grid; layout rhythm uses the 4/8/16/24/32 t-shirt
+  scale (`space.xs` … `space.xl`). Section gaps use `space.lg` (24 px) in
+  comfortable density and `space.md` (16 px) in compact.
+- **Columns:** 12-column fluid browser grid with 24 px gutters
+  (`space.lg`), max content width 1440 px; cards span 3/4/6/12 columns. Inside
+  dense inspection screens, sub-grids use 1 px hairline dividers instead of
+  heavy borders.
+- **Terminal cells:** terminal layouts snap to whole cells (0–4); never assume
+  sub-cell positioning. Box borders use rounded Unicode by default and ASCII
+  fallbacks in `--ascii`, 16-colour, or non-UTF-8 locales.
+
+### 4.2 Responsive breakpoints
+
+| Context | Token | Width | Behaviour |
+|---------|-------|-------|-----------|
+| Browser content | design tier | ≤ 480 px | Single column; stack cards; hide secondary columns; compact controls |
+| Browser content | design tier | 481–768 px | Two-column work grids; collapsible sidebar becomes drawer |
+| Browser content | design tier | 769–1024 px | Three-column grids; context pane overlays |
+| Browser shell | `BREAKPOINTS.mobile` | 820 px | Sidebar collapses to rail; context pane hidden |
+| Browser shell | `BREAKPOINTS.tablet` | 900 px | Context pane becomes overlay |
+| Browser shell | `BREAKPOINTS.panel_overlay` | 1100 px | Context pane docks inline |
+| Browser shell | `BREAKPOINTS.wide` | 1400 px | Full 3-pane workspace, wider gutters |
+| Terminal | `narrow` | < 60 cols | Sidebar hidden; single pane; breadcrumb only; key hints condensed |
+| Terminal | `compact` | 60–79 cols | 4-col sidebar rail; context hidden |
+| Terminal | `standard` | 80–99 cols | Full 26-col sidebar; context hidden |
+| Terminal | `comfortable` | 100–139 cols | 26-col sidebar + 34-col context pane |
+| Terminal | `wide` | ≥ 140 cols | 32-col sidebar + 40-col context pane |
+
+Terminal minimum viewport is 48 × 16 cells; below either dimension, render a
+single resize/help message rather than a broken layout. Terminal heights are
+`short` (< 16 rows), `normal` (16–29), `tall` (≥ 30). Layout must survive
+resize without losing focus, scroll position, or selection.
+
+### 4.3 Shell chrome (every screen)
+
+Every Studio screen is composed of three regions, never omitted:
+
+1. **Header:** brand/signal mark, screen title, breadcrumbs, tabs or view
+   switcher, and primary actions. Web top bar 56 px tall; terminal top bar 2
+   rows (title + breadcrumb/tabs).
+2. **Body:** primary workspace with optional left navigation rail/sidebar and
+   right context pane. Web sidebar 244 px (68 px collapsed), context pane
+   332 px; terminal sidebar 26 cols (minimum 24, maximum 32; 4-col rail below
+   100 cols), context pane 34 cols (min 32, max 40, only ≥ 110 cols), main
+   region minimum 40 cols.
+3. **Footer:** one-row status bar (28 px web / 1 terminal row) with mode,
+   selection summary, job state, theme/density indicator, plus one-row key
+   hints (and scrollback indicator when overflow exists).
+
+Overlay chrome: command palette 84 cols (min 24, viewport − 4), confirm modal
+72 cols, help modal 88 cols, toast 38 cols (min 16, viewport − 12); modals
+never exceed `viewport − 4` columns.
+
+### 4.4 Flex + grid constraint solver
+
+- Use a hybrid solver: flex rows/columns for linear distributions and CSS
+  grid / column tracks for tabular alignment. Fixed tracks keep min/max
+  constraints; flexible tracks share remaining space proportionally.
+- Auto-sized columns fill remaining space; numeric columns are right-aligned
+  and tabular; long text truncates with ellipsis while full text remains
+  available via tooltip/context pane.
+- Split panes enforce min/max sizes, clamp on resize, support drag-resize,
+  double-click reset, and persist per-session (not global). Panes remember
+  collapsed state per session.
+- Scroll regions own their scroll position; nested scrolling is forbidden.
+  Header/footer stay pinned; primary tables scroll with sticky headers and a
+  scrollbar thumb; overflow indicators (`overflow_up`/`overflow_down`) appear
+  when content extends off-screen.
+- No overlapping content: z-order is strictly tokenized — `base` 0, `sticky`
+  100, `sidebar` 200, `panel` 250, `topbar` 300, `popover` 600, `palette` 800,
+  `modal` 900, `toast` 1000, `tooltip` 1100.
+
+### 4.5 Density
+
+Layout metrics switch with the density token (`compact` / `comfortable`)
+without changing information hierarchy. Compact is for dense tables, small
+terminals, and power users; comfortable is the default for first-run and
+marketing-visible Studio screens. A density toggle must not lose focus or
+selection.
 
 ## 5. Motion spec
 
