@@ -43,10 +43,11 @@
 - A41: Reactive State Model - cli/src/studio/state
 - A42: Focus/Keybind/Mouse - cli/src/studio/input
 - A43: Persistence/Session - cli/src/studio/session
-- A44: First-Run/Onboarding - cli/src/studio/onboarding
-- A45: Project Wizard - cli/src/studio/views/wizard
+- A44: First-Run/Onboarding - cli/src/studio/onboarding (claimed by consolidated A25)
+- A45: Project Wizard - cli/src/studio/views/wizard (claimed by consolidated A25)
 - A46: Inline Help/Tours - cli/src/studio/tours
 - A47: Docs Integration - cli/src/studio/docs
-- A48: Settings Schema - cli/schema/qwan.schema.json
+- A48: Settings Schema - cli/schema/qwan.schema.json, cli/docs/spec/settings.md (claimed by consolidated A25)
 - A49: Project Command - cli/src/commands/wizard, cli/src/project
 - A50: Integration Captain/QA - cli/docs/swarm
+- A25 (consolidated Run A25): First-run onboarding + project wizard + settings schema. Owns `cli/src/studio/onboarding/`, `cli/src/studio/views/wizard/`, `cli/schema/qwan.schema.json`, `cli/docs/spec/settings.md`, and report `cli/docs/swarm/A25-report.md`. Published `cli/schema/qwan.schema.json` first with 1110 knobs, 37 sections, section aliases, presets, profiles, validation, and migration metadata.
