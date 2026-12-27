@@ -12,6 +12,19 @@ No rented intelligence. No third-party AI stack. No model trapped behind someone
 
 > **What makes it an RBNN?** Knowledge lives in a retrieval index instead of being frozen into giant weights. A small neural core reasons over what it retrieves, adapts in seconds, and calls tools when action beats memory. Intelligence becomes a system — memory + reasoning + adaptation + action — not just a parameter count.
 
+### The RBNN bet — nothing like this exists yet
+
+RBNN is not "an LLM with RAG bolted on." It is not a frozen foundation model waiting for a datacenter, and it is not a static search index pretending to think. It is a new architecture class: a **Retrieval-Based Neural Network** where memory, reasoning, adaptation, and tool use are designed as one local engine.
+
+The long-term target is deliberately extreme:
+
+- **Surpass the practical intelligence of the best cloud AI systems** — including frontier models from Anthropic/Claude, OpenAI, and Google — not by copying their compute-heavy path, but by inventing a better one.
+- **Run fully locally on the worst hardware you can find** — a cheap 2019 laptop, integrated graphics or no GPU, a few gigabytes of RAM, an ordinary consumer CPU.
+- **Generate hundreds to thousands of tokens per second** on that hardware, not one lab benchmark on a cluster.
+- **Learn your world in seconds** — retrieve the right knowledge, adapt immediately, and keep improving without a datacenter training run.
+
+That is the bet: intelligence does not have to be a bigger model behind someone else's API. It can be a retrieval-based neural system you own, inspect, train, and run anywhere. QWAN is the attempt to build it.
+
 We believe the next generation of AI will not be a tab in someone else's cloud. It will be a file you own.
 
 ![Version](https://img.shields.io/badge/version-3.0--dev-blue)

@@ -9,6 +9,11 @@ hundreds to thousands of tokens per second. The CLI drives local files and
 local native helpers only; it does not download models, call hosted inference,
 or send telemetry.
 
+RBNN is a new architecture class, not an LLM with retrieval bolted on. Its
+long-term target is to rival and surpass the practical intelligence of the
+best cloud AI systems while running entirely on a cheap local machine — no
+rented intelligence, no datacenter in the loop.
+
 ## Entry points
 
 | Entry point | Equivalent | Notes |
